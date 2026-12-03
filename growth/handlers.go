@@ -108,7 +108,7 @@ func getReport(h Hooks) gin.HandlerFunc {
 		switch {
 		case errors.Is(err, ErrNotFound):
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		case errors.Is(err, ErrBadRange), errors.Is(err, ErrRangeTooLarge):
+		case errors.Is(err, ErrBadRange), errors.Is(err, ErrRangeTooLarge), errors.Is(err, ErrNoUsers):
 			badRequest(c, err.Error())
 		case err != nil:
 			_ = c.Error(err)

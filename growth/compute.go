@@ -38,10 +38,11 @@ type Props map[string]any
 // Query selects who a report covers: people whose entry step happened in [From, To).
 type Query struct {
 	From, To time.Time
-	Scopes   []string          // empty = every scope
-	Filter   map[string]string // dimension → value; keeps people whose value matches
-	Group    string            // dimension to break results down by; "" = none
-	Links    map[string]string // extra anon id → user id links (stored links win)
+	Scopes   []string                     // empty = every scope
+	Filter   map[string]string            // dimension → value; keeps people whose value matches
+	Group    string                       // dimension to break results down by; "" = none
+	Links    map[string]string            // extra anon id → user id links (stored links win)
+	Users    map[string]map[string]string // user id → attribute → value, for "user.<key>" dimensions; Report fills it from Users(fn)
 }
 
 // Result is a funnel report.
@@ -85,6 +86,9 @@ var dims = []string{"client", "path", "ref_host", "utm_source", "utm_medium", "u
 
 func validDim(dim string) bool {
 	if k, ok := strings.CutPrefix(dim, "props."); ok {
+		return k != ""
+	}
+	if k, ok := strings.CutPrefix(dim, "user."); ok {
 		return k != ""
 	}
 	return dim == "source" || slices.Contains(dims, dim)
@@ -159,7 +163,14 @@ func personKey(e *Event, links map[string]string) (string, bool) {
 }
 
 // personDim is the first non-empty value along the reached steps, from the entry on.
-func personDim(dim string, mine []*Event, reached []int) string {
+// "user.<k>" is the attribute k of the person's user id (key "u:<id>"), else unknown.
+func personDim(dim, key string, mine []*Event, reached []int, users map[string]map[string]string) string {
+	if k, ok := strings.CutPrefix(dim, "user."); ok {
+		if uid, isUser := strings.CutPrefix(key, "u:"); isUser && users[uid][k] != "" {
+			return users[uid][k]
+		}
+		return groupUnknown
+	}
 	for _, i := range reached {
 		if v := dimValue(mine[i], dim); v != "" {
 			return v
@@ -256,7 +267,7 @@ people:
 			continue
 		}
 		for dim, want := range q.Filter {
-			if personDim(dim, mine, reached) != want {
+			if personDim(dim, key, mine, reached, q.Users) != want {
 				continue people
 			}
 		}
@@ -281,7 +292,7 @@ people:
 			total += value
 		}
 		if group != "" {
-			gk := personDim(group, mine, reached)
+			gk := personDim(group, key, mine, reached, q.Users)
 			g := groups[gk]
 			if g == nil {
 				g = &Group{Key: gk, Steps: make([]int, n)}

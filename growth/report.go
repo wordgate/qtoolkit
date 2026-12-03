@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 var (
 	ErrNotFound      = errors.New("growth: funnel not found")
 	ErrBadRange      = errors.New("growth: invalid date range (YYYY-MM-DD, from <= to, at most 90 days)")
+	ErrNoUsers       = errors.New("growth: no Users function set for a user.<key> dimension")
 	ErrRangeTooLarge = errors.New("growth: too many events in range; narrow the range or scope")
 )
 
@@ -23,6 +25,9 @@ const (
 	defaultRangeDays = 30
 	linkChunk        = 1000
 )
+
+// usersChunk is the most user ids passed to one UsersFunc call (a variable so tests can lower it).
+var usersChunk = 1000
 
 // maxLoad caps the events one report may load (a variable so tests can lower it).
 var maxLoad int64 = 500_000
@@ -44,6 +49,22 @@ func Facts(fn FactsFunc) {
 	factsMu.Unlock()
 }
 
+// UsersFunc returns the app's own attributes (key → value) for the given user ids.
+type UsersFunc func(ctx context.Context, userIDs []string) (map[string]map[string]string, error)
+
+var (
+	usersMu sync.RWMutex
+	usersFn UsersFunc
+)
+
+// Users sets where "user.<key>" attributes come from: the app's own tables, looked up
+// at query time for the user.<key> group and filter, never copied into growth tables.
+func Users(fn UsersFunc) {
+	usersMu.Lock()
+	usersFn = fn
+	usersMu.Unlock()
+}
+
 // Report loads the events funnel key needs and computes it for q.
 func Report(ctx context.Context, key string, q Query) (Result, error) {
 	f, ok := funnelByKey(key)
@@ -56,6 +77,16 @@ func Report(ctx context.Context, key string, q Query) (Result, error) {
 	factsMu.RLock()
 	facts := factsFn
 	factsMu.RUnlock()
+	usersMu.RLock()
+	users := usersFn
+	usersMu.RUnlock()
+	need := strings.HasPrefix(q.Group, "user.")
+	for dim := range q.Filter {
+		need = need || strings.HasPrefix(dim, "user.")
+	}
+	if need && users == nil {
+		return Result{}, ErrNoUsers
+	}
 
 	var stored, projected []string
 	for _, s := range f.Steps {
@@ -92,6 +123,28 @@ func Report(ctx context.Context, key string, q Query) (Result, error) {
 	for anon, uid := range q.Links {
 		if _, ok := links[anon]; !ok {
 			links[anon] = uid
+		}
+	}
+	if need {
+		var ids []string
+		for i := range events {
+			ids = append(ids, events[i].UserID)
+		}
+		for _, uid := range links {
+			ids = append(ids, uid)
+		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+		q.Users = map[string]map[string]string{}
+		for chunk := range slices.Chunk(ids, usersChunk) {
+			m, err := users(ctx, chunk)
+			if err != nil {
+				return Result{}, fmt.Errorf("growth: users: %w", err)
+			}
+			for uid, attrs := range m {
+				q.Users[uid] = attrs
+			}
 		}
 	}
 	return Compute(f, events, links, q), nil

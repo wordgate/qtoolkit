@@ -573,11 +573,32 @@ func TestCompute_GroupValuesSumToTotal(t *testing.T) {
 	assert.Equal(t, res.Value, sum)
 }
 
+func TestCompute_UserDims(t *testing.T) {
+	f := &FunnelDef{Key: "k", Steps: []StepDef{{Label: "a", Events: []string{"a"}}, {Label: "b", Events: []string{"b"}}}, Window: time.Hour}
+	ev := []Event{
+		{Name: "a", UserID: "1", At: t0}, {Name: "b", UserID: "1", At: t0.Add(time.Minute)},
+		{Name: "a", AnonID: "x", At: t0}, // linked to user 2
+		{Name: "a", AnonID: "y", At: t0}, // anon only
+		{Name: "a", UserID: "3", At: t0}, // user without attributes
+	}
+	q := Query{From: t0, To: t0.Add(time.Hour), Group: "user.plan",
+		Users: map[string]map[string]string{"1": {"plan": "pro"}, "2": {"plan": "free"}}}
+	r := Compute(f, ev, map[string]string{"x": "2"}, q)
+	got := map[string][]int{}
+	for _, g := range r.Groups {
+		got[g.Key] = g.Steps
+	}
+	assert.Equal(t, map[string][]int{"pro": {1, 1}, "free": {1, 0}, "unknown": {2, 0}}, got)
+	q.Group, q.Filter = "", map[string]string{"user.plan": "pro"}
+	assert.Equal(t, []int{1, 1}, counts(Compute(f, ev, map[string]string{"x": "2"}, q)))
+}
+
 // ---------- property tests over random fixtures, checked against a naive oracle ----------
 
 type fixture struct {
 	events   []Event
 	links    map[string]string
+	users    map[string]map[string]string
 	from, to time.Time
 }
 
@@ -593,7 +614,7 @@ func genFixture(seed int64, f *FunnelDef) fixture {
 	}
 	names = append(names, "noise")
 	pick := func(xs ...string) string { return xs[rng.Intn(len(xs))] }
-	fx := fixture{links: map[string]string{}, from: t0, to: t0.Add(10 * 24 * time.Hour)}
+	fx := fixture{links: map[string]string{}, users: map[string]map[string]string{}, from: t0, to: t0.Add(10 * 24 * time.Hour)}
 	type ident struct{ anon, user string }
 	people := make([]ident, 5+rng.Intn(25))
 	for i := range people {
@@ -629,6 +650,12 @@ func genFixture(seed int64, f *FunnelDef) fixture {
 			e.Client = "app"
 		}
 		fx.events = append(fx.events, e)
+	}
+	// Drawn after the event loop so existing fixtures keep their events.
+	for i, p := range people {
+		if p.user != "" {
+			fx.users[fmt.Sprint(1000+i)] = map[string]string{"plan": pick("", "gold", "silver")}
+		}
 	}
 	for i := 0; i < 5; i++ {
 		fx.events = append(fx.events, ev("", names[0], 31*minPerDay+i))
@@ -686,7 +713,13 @@ func oracle(f *FunnelDef, events []Event, links map[string]string, q Query) orac
 		}
 		return true
 	}
-	keyOf := func(dim string, walk []int) string {
+	keyOf := func(dim, who string, walk []int) string {
+		if k, ok := strings.CutPrefix(dim, "user."); ok {
+			if uid, isUser := strings.CutPrefix(who, "u:"); isUser && q.Users[uid][k] != "" {
+				return q.Users[uid][k]
+			}
+			return "unknown"
+		}
 		for _, i := range walk {
 			if v := dimValue(&events[i], dim); v != "" {
 				return v
@@ -697,7 +730,7 @@ func oracle(f *FunnelDef, events []Event, links map[string]string, q Query) orac
 		}
 		return "unknown"
 	}
-	for _, mine := range people {
+	for who, mine := range people {
 		var best []int
 		bestEntry := -1
 		for _, cand := range mine {
@@ -731,7 +764,7 @@ func oracle(f *FunnelDef, events []Event, links map[string]string, q Query) orac
 		}
 		skip := false
 		for dim, want := range q.Filter {
-			if keyOf(dim, best) != want {
+			if keyOf(dim, who, best) != want {
 				skip = true
 			}
 		}
@@ -761,7 +794,7 @@ func oracle(f *FunnelDef, events []Event, links map[string]string, q Query) orac
 		out.daily[day] = d
 		out.values[""] += v
 		if q.Group != "" {
-			k := keyOf(q.Group, best)
+			k := keyOf(q.Group, who, best)
 			if out.groups[k] == nil {
 				out.groups[k] = make([]int, n)
 			}
@@ -828,13 +861,17 @@ func TestComputeOracle_RandomFixtures(t *testing.T) {
 				q  Query
 			}{"exact": {fx, base}, "coarse": {coarse, base}, "narrow": {fx, narrow}} {
 				t.Run(fmt.Sprintf("%s/seed%d/%s", f.Key, seed, name), func(t *testing.T) {
-					for _, g := range []string{"", "source", "country", "props.plan", "path", "client"} {
+					for _, g := range []string{"", "source", "country", "props.plan", "path", "client", "user.plan"} {
 						q := c.q
+						q.Users = c.fx.users
 						q.Group = g
 						assertMatchesOracle(t, f, c.fx, q)
 					}
 					q := c.q
+					q.Users = c.fx.users
 					q.Filter = map[string]string{"country": "JP"}
+					assertMatchesOracle(t, f, c.fx, q)
+					q.Filter = map[string]string{"user.plan": "gold"}
 					assertMatchesOracle(t, f, c.fx, q)
 				})
 			}
@@ -851,8 +888,8 @@ func TestComputeProperty_ShuffleInvariant(t *testing.T) {
 	for _, f := range sampleFunnels {
 		for seed := int64(1); seed <= 10; seed++ {
 			fx := genFixture(seed, f)
-			for _, g := range []string{"", "source", "props.plan"} {
-				q := Query{From: fx.from, To: fx.to, Group: g}
+			for _, g := range []string{"", "source", "props.plan", "user.plan"} {
+				q := Query{From: fx.from, To: fx.to, Group: g, Users: fx.users}
 				want := Compute(f, fx.events, fx.links, q)
 				rng := rand.New(rand.NewSource(99))
 				for round := 0; round < 3; round++ {

@@ -116,3 +116,16 @@ func TestHandlers_BadRequests(t *testing.T) {
 	code, _ := get(r, "/growth/funnels/missing")
 	assert.Equal(t, http.StatusNotFound, code)
 }
+
+func TestHandlers_UserDims(t *testing.T) {
+	r := useHandlers(t, adminOf())
+	t.Cleanup(func() { Users(nil) })
+	for _, q := range []string{"group=user.tier", "filter=user.tier:t1"} {
+		code, out := get(r, "/growth/funnels/buy?from=2026-09-01&to=2026-09-02&"+q)
+		assert.Equal(t, http.StatusBadRequest, code, q)
+		assert.Contains(t, out["error"], "Users function", q)
+	}
+	code, out := get(r, "/growth/funnels/buy?group=user.")
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, out["error"], "unknown group dimension")
+}

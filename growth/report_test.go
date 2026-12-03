@@ -2,6 +2,8 @@ package growth
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -174,4 +176,70 @@ func TestParseRange(t *testing.T) {
 		_, _, err := parseRange(c[0], c[1], now)
 		assert.ErrorIs(t, err, ErrBadRange, "%q..%q", c[0], c[1])
 	}
+}
+
+// usersFixture: user 7 does a; anon p does a and is linked to user 8 by a stored link; anon q does a (query link q to 9).
+func usersFixture(t *testing.T) {
+	t.Helper()
+	useReport(t)
+	t.Cleanup(func() { Users(nil) })
+	Funnel("t", "T", Step("A", "a"), Step("B", "b"))
+	track(t, Event{Name: "a", UserID: "7", At: t0.Add(time.Hour)})
+	track(t, Event{Name: "a", AnonID: "p", At: t0.Add(time.Hour)})
+	track(t, Event{Name: "a", AnonID: "p", UserID: "8", At: t0.Add(time.Hour)})
+	track(t, Event{Name: "a", AnonID: "q", At: t0.Add(time.Hour)})
+	flush()
+}
+
+func TestReport_UsersFunc(t *testing.T) {
+	usersFixture(t)
+	old := usersChunk
+	usersChunk = 2
+	t.Cleanup(func() { usersChunk = old })
+	var calls [][]string
+	Users(func(_ context.Context, ids []string) (map[string]map[string]string, error) {
+		calls = append(calls, slices.Clone(ids))
+		return map[string]map[string]string{"7": {"tier": "t1"}, "8": {"tier": "t2"}}, nil
+	})
+	q := day(1)
+	q.Group = "user.tier"
+	q.Links = map[string]string{"q": "9"}
+	q.Users = map[string]map[string]string{"7": {"tier": "ignored"}}
+	res, err := Report(context.Background(), "t", q)
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"7", "8"}, {"9"}}, calls)
+	got := map[string]int{}
+	for _, g := range res.Groups {
+		got[g.Key] = g.Steps[0]
+	}
+	assert.Equal(t, map[string]int{"t1": 1, "t2": 1, "unknown": 1}, got)
+
+	q.Group = "source"
+	_, err = Report(context.Background(), "t", q)
+	require.NoError(t, err)
+	assert.Len(t, calls, 2, "no user dimension, no call")
+}
+
+func TestReport_NoUsersFunc(t *testing.T) {
+	usersFixture(t)
+	q := day(1)
+	q.Group = "user.tier"
+	_, err := Report(context.Background(), "t", q)
+	assert.ErrorIs(t, err, ErrNoUsers)
+	q = day(1)
+	q.Filter = map[string]string{"user.tier": "t1"}
+	_, err = Report(context.Background(), "t", q)
+	assert.ErrorIs(t, err, ErrNoUsers)
+}
+
+func TestReport_UsersFuncError(t *testing.T) {
+	usersFixture(t)
+	Users(func(context.Context, []string) (map[string]map[string]string, error) {
+		return nil, errors.New("boom")
+	})
+	q := day(1)
+	q.Group = "user.tier"
+	_, err := Report(context.Background(), "t", q)
+	assert.ErrorContains(t, err, "boom")
+	assert.NotErrorIs(t, err, ErrNoUsers)
 }
