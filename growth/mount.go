@@ -9,8 +9,8 @@ type Hooks struct {
 	// UserID is the logged-in user from the request's own auth, "" if none.
 	// The request body can never set a user.
 	UserID func(c *gin.Context) string
-	// Admin returns the scopes this request may read reports for; false = forbidden.
-	// Without it every report request is forbidden.
+	// Admin returns the scopes this request may read reports for (empty = every
+	// scope); false = forbidden. Without it every report request is forbidden.
 	Admin func(c *gin.Context) ([]string, bool)
 	// Enrich optionally fills fields from the request (country, app_version, ...).
 	Enrich func(c *gin.Context, e *Event)
@@ -19,4 +19,6 @@ type Hooks struct {
 // Mount registers POST /t (ingest), GET /funnels, GET /funnels/:key and GET /growth.js on g.
 func Mount(g *gin.RouterGroup, h Hooks) {
 	g.POST("/t", ingest(h))
+	g.GET("/funnels", listFunnels(h))
+	g.GET("/funnels/:key", getReport(h))
 }
