@@ -1,6 +1,13 @@
 package growth
 
-import "github.com/gin-gonic/gin"
+import (
+	_ "embed"
+
+	"github.com/gin-gonic/gin"
+)
+
+//go:embed growth.js
+var growthJS []byte
 
 // Hooks connect growth to the app's own request handling.
 type Hooks struct {
@@ -21,4 +28,8 @@ func Mount(g *gin.RouterGroup, h Hooks) {
 	g.POST("/t", ingest(h))
 	g.GET("/funnels", listFunnels(h))
 	g.GET("/funnels/:key", getReport(h))
+	g.GET("/growth.js", func(c *gin.Context) {
+		c.Header("Cache-Control", "public, max-age=300")
+		c.Data(200, "application/javascript; charset=utf-8", growthJS)
+	})
 }
