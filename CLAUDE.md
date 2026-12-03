@@ -468,6 +468,7 @@ Each module provides a `*_config.yml` configuration template in its own director
 | AWS CloudWatch | `aws/cloudwatch/cloudwatch_config.yml` |
 | AWS SSM | `aws/ssm/ssm_config.yml` |
 | Database | `db/db_config.yml` |
+| Growth | `growth/growth_config.yml` |
 | PostgreSQL (pgx) | `pg/pg_config.yml` |
 | River | `riverqueue/riverqueue_config.yml` |
 | slog | `slogger/slogger_config.yml` |
@@ -565,7 +566,7 @@ func main() {
 | **Chatwoot** | `chatwoot.*` | 1 level | `chatwoot.api_token`, `chatwoot.base_url`, `chatwoot.account_id` |
 | **Exchange** | `exchange.*` | 1 level | `exchange.api_key`, `exchange.base_url` |
 | **NextPay** | `nextpay.*` | 1 level | `nextpay.api_key`, `nextpay.api_secret` |
-| **Growth** | `database.*` (via db module) | 1 level | no own config; tables `growth_events`, `growth_links` |
+| **Growth** | `growth.*`, `database.*` (via db module) | 1 level | `growth.cookie_domain`, `growth.secret`; tables `growth_events`, `growth_links` |
 | **OpenAI File Search** | `openai.filesearch.*` → `ai.providers.openai.*` | 2 levels | `openai.filesearch.api_key` → `ai.providers.openai.api_key` |
 
 ## Asynq Async Task Module

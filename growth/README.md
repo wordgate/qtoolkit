@@ -4,8 +4,12 @@ Event tracking and conversion funnels for WordGate products: define funnels in G
 record events from the server (`Track`) and from clients (`POST /growth/t`), and show
 reports with one embedded script (`growth.js`) — no build step, no chart library.
 
-Storage is MySQL through [`qtoolkit/db`](../db) (`database.dsn`). growth has no
-configuration of its own.
+Storage is MySQL through [`qtoolkit/db`](../db) (`database.dsn`). Two optional keys
+(template: [`growth_config.yml`](growth_config.yml)):
+
+- `growth.cookie_domain` — domain of the `growth_anon` and `growth_touch` cookies, e.g.
+  `.example.com` to share them across subdomains; empty = this host only.
+- `growth.secret` — signs handoff tokens, at least 32 bytes (needed only for `Token`).
 
 ## Quick start: a checkout funnel
 
@@ -89,7 +93,9 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 ## Endpoints (under the mounted group)
 
 - `POST /t` — ingest; always `204`.
-- `GET /funnels` — funnel definitions and dimensions.
+- `GET /funnels` — funnel definitions, dimensions, and `dropped`: `{queue_full, rate_limited,
+  bot, invalid}` — counts of events dropped by this process since it started (not shared
+  between processes, reset on restart).
 - `GET /funnels/:key?from=YYYY-MM-DD&to=YYYY-MM-DD&scope=&filter=dim:v,dim:v&group=` —
   report JSON (`steps`, `daily`, `value`, `groups`). `to` is inclusive; default last 30 days;
   at most 90 days. `400` for a bad range or too many events, `403`, `404`.
@@ -98,16 +104,23 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 ### Ingest wire format (native apps)
 
 ```json
-{"events": [{"eid": "<uuid v4>", "name": "page_view", "anon": "<device id>", "at": 1764720000000,
-             "client": "ios", "path": "/pricing?utm_source=app", "ref": "https://t.co/x",
-             "props": {"plan": "pro"}}]}
+{"sent": 1764720000500, "gt": "<optional token>",
+ "events": [{"eid": "<uuid v4>", "name": "page_view", "anon": "<device id>", "at": 1764720000000,
+             "client": "ios", "path": "/pricing", "ref": "https://t.co/x",
+             "utm_source": "app", "props": {"plan": "pro"}}]}
 ```
 
 - Any Content-Type; body read as JSON, at most 64 KB and 50 events.
 - `eid` is required (UUID); a resent eid is stored once.
 - `at` is unix milliseconds, clamped to the last 7 days; missing = now.
 - `client` is required from native apps (growth.js sends `web`).
-- UTM fields are read from `path`'s query; only the host of `ref` is kept.
+- `eid` from clients must be a version-4 UUID (server `EID`s are v5, so a client cannot
+  take the eid of a server event).
+- Top-level `sent` (unix ms, the client clock at send time): when set, every `at` is shifted
+  by the server's clock difference, then clamped.
+- Top-level `gt`: a handoff token (see below).
+- UTM fields: explicit `utm_source`, `utm_medium`, `utm_campaign` on the item win, else they
+  are read from `path`'s query; only the host of `ref` is kept.
 - Dropped: unknown and `ServerOnly` events, bot user agents, anything over 120 events
   per IP per minute or 6000 per minute in total. `Sec-GPC: 1` keeps the event but drops
   anon and user.
@@ -116,9 +129,55 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 
 - `growth.track(name, props)` — batched; sent with `fetch(keepalive)` after 1 s or 20
   events, and with `sendBeacon` when the page is hidden.
+- On load it reads `growth_anon` from the cookie (else localStorage, else a new UUID), moves a
+  `gt` query parameter into sessionStorage and removes it from the URL, and stamps each batch
+  with `sent`. It never writes cookies.
 - `growth.optOut()` / `growth.optIn()` — while opted out nothing is sent.
 - `growth.headers = {Authorization: 'Bearer …'}` — extra headers for report requests.
 - `<growth-funnel funnel from to scope filter group>` — re-fetches when an attribute changes.
+
+## Accuracy and joining
+
+**Cookies.** The server is the only cookie writer, so mount growth on the same site as the
+pages. `growth_anon` (the anon id, 400 days) and `growth_touch` (the last non-direct
+campaign: UTM or external referrer host, 30 days) are set by `POST /t`. Cookies are written
+only for requests that are not `Sec-Fetch-Site: cross-site`, and an existing `growth_anon`
+is never overwritten. `Sec-GPC: 1` disables cookies, anon, user and links. An item with no
+UTM and no external referrer inherits the touch, so later pages and return visits keep their
+campaign; a referrer inside the site or `growth.cookie_domain` is not a source.
+
+**Server steps.**
+- `AnonID(c)` returns the request's `growth_anon` ("" if absent). Pass it to `Track` in
+  signup and checkout handlers to link the browser to the user at once:
+  `growth.Track(ctx, growth.Event{Name: "signup", UserID: uid, AnonID: growth.AnonID(c)})`.
+- `EID(kind, key)` is a deterministic UUID. A retried webhook is stored once:
+  `growth.Track(ctx, growth.Event{Name: "paid", EID: growth.EID("paid", orderID), ...})`.
+- `Close(ctx)` writes everything queued. Call it in your shutdown path after the HTTP server
+  has stopped; growth installs no signal handlers. It returns `ctx.Err()` on timeout.
+
+**Handoff tokens.** `Token(userID, ttl)` returns a signed token; append it to links from the
+app, email or SMS as `?gt=<token>`. growth.js sends it with the first batch, and the server
+links that browser's anon id to the user. A token is honored only when every item in the
+batch carries the same non-empty anon id (one token joins one browser). It proves only that
+the link was issued for that user and never authenticates; a forwarded link attributes the
+forwardee's browsing to that user. A page that tracks nothing sends nothing, so pages reached
+through token links must track at least a `page_view`.
+
+**Business attributes.** `Users(fn)` supplies `map[userID]map[key]value` (tier, cohort,
+owner) at query time; `fn` is called in chunks of 1000 ids, only when a report uses
+`user.<key>` in `group` or `filter` (not step `Where`). People without that key, and
+anon-only people, show as `unknown`. Without `Users`, such reports fail with `ErrNoUsers`
+(400 at the endpoint).
+
+**Erasure.** `Forget(ctx, userID)` deletes the user's events and links, and the anonymous
+events of browsers linked to that user and to no one else. Returns the events deleted;
+`ErrNoUserID` for an empty id.
+
+**Conventions.**
+- Record key steps (signup, checkout, paid) on the server with `Track` or `Facts`; ad
+  blockers drop 10-30 % of client events. Use client events for soft steps.
+- Put event-time state in `props`; get current state through `Users`.
+- Refunds: an event with a negative `value`, or via `Facts`.
 
 ## Go API for reports and jobs
 
