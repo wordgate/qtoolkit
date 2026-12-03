@@ -134,3 +134,16 @@ func TestTrack_LinksAnonAndUser(t *testing.T) {
 	assert.Equal(t, "7", links[0].UserID)
 	assert.Equal(t, "s", links[0].Scope)
 }
+
+// A client can backdate "at" by up to 7 days; the earliest link must not be winnable that way.
+func TestTrack_LinkTimeIsReceiveTime(t *testing.T) {
+	useDB(t)
+	resetRegistry()
+	Events("login")
+	require.True(t, Track(context.Background(), Event{Name: "login", AnonID: "a1", UserID: "7", At: time.Now().Add(-6 * 24 * time.Hour)}))
+	flush()
+	var links []linkRow
+	require.NoError(t, db.Get().Find(&links).Error)
+	require.Len(t, links, 1)
+	assert.WithinDuration(t, time.Now(), links[0].CreatedAt, time.Minute)
+}

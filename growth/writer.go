@@ -134,7 +134,7 @@ func writeBatch(rows []eventRow) {
 			seen = map[[2]string]struct{}{}
 		}
 		seen[k] = struct{}{}
-		links = append(links, linkRow{AnonID: r.AnonID, UserID: r.UserID, Scope: r.Scope, CreatedAt: r.At})
+		links = append(links, linkRow{AnonID: r.AnonID, UserID: r.UserID, Scope: r.Scope, CreatedAt: r.ReceivedAt})
 	}
 	seenMu.Unlock()
 	if len(links) > 0 {
