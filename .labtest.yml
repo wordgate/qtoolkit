@@ -38,3 +38,33 @@ suites:
       done
     mem: 1G
     timeout: 15m
+  # growth tests against a real MySQL 8.4 (minimal tarball, cached in ~/.cache),
+  # run as the ci user on a private port. Fails if any test skips.
+  # Quick rerun of one test: args="-run TestName".
+  growth:
+    run: >-
+      set -e; export GOTOOLCHAIN=go1.26.10 GOWORK=off;
+      V=8.4.7; MY="$HOME/.cache/qtoolkit-mysql-$V";
+      if [ ! -x "$MY/bin/mysqld" ]; then
+        rm -rf "$MY.tmp"; mkdir -p "$MY.tmp";
+        curl -fsSL "https://cdn.mysql.com/archives/mysql-8.4/mysql-$V-linux-glibc2.17-x86_64-minimal.tar.xz" | tar -xJ -C "$MY.tmp" --strip-components=1;
+        rm -rf "$MY"; mv "$MY.tmp" "$MY";
+      fi;
+      if [ ! -e "$MY/aio/libaio.so.1" ]; then
+        T=$(mktemp -d); curl -fsSL -o "$T/aio.deb" https://deb.debian.org/debian/pool/main/liba/libaio/libaio1_0.3.113-4_amd64.deb;
+        (cd "$T" && dpkg-deb -x aio.deb x); mkdir -p "$MY/aio"; cp -a "$T"/x/usr/lib/x86_64-linux-gnu/libaio.so.1* "$MY/aio/"; rm -rf "$T";
+      fi;
+      export LD_LIBRARY_PATH="$MY/aio";
+      DATA=$(mktemp -d); PORT=$((20000 + $$ % 20000));
+      "$MY/bin/mysqld" --no-defaults --initialize-insecure --datadir="$DATA/db" --basedir="$MY" >"$DATA/init.log" 2>&1 || { cat "$DATA/init.log"; false; };
+      "$MY/bin/mysqld" --no-defaults --datadir="$DATA/db" --basedir="$MY" --port=$PORT --bind-address=127.0.0.1
+      --socket="$DATA/my.sock" --mysqlx=OFF --log-error="$DATA/err.log" & MPID=$!;
+      trap 'kill $MPID; wait $MPID 2>/dev/null; rm -rf "$DATA"' EXIT;
+      for i in $(seq 60); do "$MY/bin/mysql" -uroot -h127.0.0.1 -P$PORT -e 'CREATE DATABASE IF NOT EXISTS growth' 2>/dev/null && break; sleep 1; done;
+      export GROWTH_TEST_DSN="root@tcp(127.0.0.1:$PORT)/growth?parseTime=true&charset=utf8mb4&loc=UTC";
+      cd growth; go vet ./...;
+      go test -race -count=1 -v ${LABTEST_ARGS:-} ./... > "$DATA/t.log" 2>&1 || { grep -v '^=== RUN' "$DATA/t.log" | tail -80; false; };
+      grep -E '^(--- |ok|FAIL)' "$DATA/t.log" | grep -v -- '--- PASS' ; grep -c -- '--- PASS' "$DATA/t.log";
+      if grep -q -- '--- SKIP' "$DATA/t.log"; then echo "unexpected SKIP"; false; fi
+    mem: 1200M
+    timeout: 15m

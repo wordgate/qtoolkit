@@ -21,6 +21,7 @@ use (
 	./geoip
 	./github/issue
 	./godaddy
+	./growth
 	./log
 	./mail
 	./nextpay
