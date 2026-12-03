@@ -14,6 +14,18 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
 
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: growth
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -30,6 +42,8 @@ jobs:
         run: go work sync
 
       - name: Run tests
+        env:
+          GROWTH_TEST_DSN: "root@tcp(127.0.0.1:3306)/growth?parseTime=true&charset=utf8mb4&loc=UTC"
         run: |
           # Test each module in the workspace
           for dir in $(find . -name "go.mod" -type f -exec dirname {} \; | grep -v "^\.$" | sort); do

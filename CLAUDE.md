@@ -72,10 +72,10 @@ qtoolkit/
 ```
 
 ### v1.0 Architecture (Completed/Modular)
-Modular architecture, independent per service - **25 independent modules**:
+Modular architecture, independent per service - **26 independent modules**:
 ```
 qtoolkit/
-├── go.work                  # Workspace configuration (includes all 25 modules)
+├── go.work                  # Workspace configuration (includes all 26 modules)
 ├── go.mod                   # Root module
 ├── core/                    # Core module
 │   ├── go.mod
@@ -155,6 +155,8 @@ qtoolkit/
 │   ├── go.mod
 │   └── slack_config.yml
 ├── appstore/                # App Store integration
+│   └── go.mod
+├── growth/                  # Event tracking + conversion funnels (MySQL, growth.js)
 │   └── go.mod
 ├── unred/                   # Anti-flagging short URL service
 │   └── go.mod
@@ -563,6 +565,7 @@ func main() {
 | **Chatwoot** | `chatwoot.*` | 1 level | `chatwoot.api_token`, `chatwoot.base_url`, `chatwoot.account_id` |
 | **Exchange** | `exchange.*` | 1 level | `exchange.api_key`, `exchange.base_url` |
 | **NextPay** | `nextpay.*` | 1 level | `nextpay.api_key`, `nextpay.api_secret` |
+| **Growth** | `database.*` (via db module) | 1 level | no own config; tables `growth_events`, `growth_links` |
 | **OpenAI File Search** | `openai.filesearch.*` → `ai.providers.openai.*` | 2 levels | `openai.filesearch.api_key` → `ai.providers.openai.api_key` |
 
 ## Asynq Async Task Module
@@ -770,7 +773,7 @@ func SetConfig(cfg *Config) {
 5. **Phase 5**: Documentation completion and v1.0 official release - ✅ Completed
 
 **v1.0 Migration Completion Status**:
-- ✅ All 25 independent modules completed
+- ✅ All 26 independent modules completed
 - ✅ Unified configuration auto-loading architecture implemented
 - ✅ Cascading configuration fallback system completed
 - ✅ Lazy-load + sync.Once initialization pattern applied to all modules

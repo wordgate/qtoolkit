@@ -19,6 +19,9 @@ func useDB(t *testing.T) {
 	t.Helper()
 	dsn := os.Getenv("GROWTH_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("GROWTH_TEST_DSN must be set in CI")
+		}
 		t.Skip("GROWTH_TEST_DSN not set")
 	}
 	if viper.GetString("database.dsn") != dsn {
