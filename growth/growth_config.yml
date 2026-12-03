@@ -1,0 +1,14 @@
+# Growth Configuration Template
+# Add this to your main config.yml file
+
+growth:
+  # Cookie domain for growth_anon and growth_touch.
+  # e.g. ".example.com" shares the anon id across subdomains; empty = this host only.
+  cookie_domain: ""
+
+  # Signs handoff tokens (at least 32 bytes).
+  secret: "YOUR_GROWTH_SECRET_AT_LEAST_32_BYTES"
+
+# Security Notes:
+# - Never commit real secrets to version control
+# - Rotate the secret regularly

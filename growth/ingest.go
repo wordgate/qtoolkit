@@ -3,6 +3,7 @@ package growth
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/spf13/viper"
 )
 
 const (
@@ -30,12 +32,24 @@ type wireEvent struct {
 	Client string `json:"client"`
 	Path   string `json:"path"` // page path with query; utm_* are read from it
 	Ref    string `json:"ref"`  // referrer URL; only its host is kept
-	Props  Props  `json:"props"`
+
+	UtmSource   string `json:"utm_source"`
+	UtmMedium   string `json:"utm_medium"`
+	UtmCampaign string `json:"utm_campaign"`
+	Props       Props  `json:"props"`
+}
+
+// ingestBody is the POST /t body. Sent is the client clock (unix ms) at send time.
+type ingestBody struct {
+	Sent   int64       `json:"sent"`
+	GT     string      `json:"gt"`
+	Events []wireEvent `json:"events"`
 }
 
 var (
-	botUA  = regexp.MustCompile(`(?i)bot|crawler|spider|headless|preview|monitor`)
-	uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	botUA   = regexp.MustCompile(`(?i)bot|crawler|spider|headless|preview|monitor`)
+	eidV4RE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
+	uuidRE  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
 func ingest(h Hooks) gin.HandlerFunc {
@@ -49,16 +63,14 @@ func ingest(h Hooks) gin.HandlerFunc {
 		if err != nil {
 			return
 		}
-		var req struct {
-			Events []wireEvent `json:"events"`
-		}
+		var req ingestBody
 		if json.Unmarshal(raw, &req) != nil {
 			return
 		}
 		items := req.Events[:min(len(req.Events), maxPerRequest)]
 		var valid []wireEvent
 		for _, w := range items {
-			if uuidRE.MatchString(w.EID) && eventAllowedFromClient(w.Name) {
+			if eidV4RE.MatchString(w.EID) && eventAllowedFromClient(w.Name) {
 				valid = append(valid, w)
 			}
 		}
@@ -80,28 +92,85 @@ func ingest(h Hooks) gin.HandlerFunc {
 		}
 		device, os := parseUA(ua)
 		now := time.Now()
+		shift := time.Duration(0)
+		if req.Sent > 0 {
+			shift = now.Sub(time.UnixMilli(req.Sent))
+		}
+		if first := valid[0].Anon; !gpc && uuidRE.MatchString(first) && AnonID(c) != first {
+			setCookie(c, anonCookie, first, 400*24*3600)
+		}
+		domain := strings.ToLower(strings.TrimPrefix(viper.GetString("growth.cookie_domain"), "."))
+		reqHost := strings.ToLower(c.Request.Host)
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		var cur touch
+		var have, started bool
+		var reqTouch string
+		if !gpc {
+			cur, have = readTouch(c)
+			if have {
+				reqTouch = cur.encode()
+			}
+		}
 		for _, w := range valid {
 			e := Event{
 				EID: w.EID, Name: w.Name, Scope: scope, Client: w.Client, AnonID: w.Anon, UserID: user,
-				At: clampAt(w.At, now), Device: device, OS: os, Props: w.Props,
+				At: clampAt(time.UnixMilli(w.At).Add(shift).UnixMilli(), now), Device: device, OS: os, Props: w.Props,
+			}
+			if w.At == 0 {
+				e.At = now
 			}
 			if gpc {
 				e.AnonID = ""
 			}
+			e.UtmSource, e.UtmMedium, e.UtmCampaign = w.UtmSource, w.UtmMedium, w.UtmCampaign
 			if u, err := url.Parse(w.Path); err == nil {
 				e.Path = u.Path
 				qs := u.Query()
-				e.UtmSource, e.UtmMedium, e.UtmCampaign = qs.Get("utm_source"), qs.Get("utm_medium"), qs.Get("utm_campaign")
+				if e.UtmSource == "" {
+					e.UtmSource = qs.Get("utm_source")
+				}
+				if e.UtmMedium == "" {
+					e.UtmMedium = qs.Get("utm_medium")
+				}
+				if e.UtmCampaign == "" {
+					e.UtmCampaign = qs.Get("utm_campaign")
+				}
 			}
 			if u, err := url.Parse(w.Ref); err == nil {
-				e.RefHost = strings.ToLower(u.Hostname())
+				if rh := strings.ToLower(u.Hostname()); !internalHost(rh, reqHost, domain) {
+					e.RefHost = rh
+				}
+			}
+			if !gpc {
+				if e.UtmSource != "" || e.UtmMedium != "" || e.UtmCampaign != "" || e.RefHost != "" {
+					cur = touch{e.UtmSource, e.UtmMedium, e.UtmCampaign, e.RefHost}
+					have, started = true, true
+				} else if have {
+					e.UtmSource, e.UtmMedium, e.UtmCampaign, e.RefHost = cur.Source, cur.Medium, cur.Campaign, cur.RefHost
+				}
 			}
 			if h.Enrich != nil {
 				h.Enrich(c, &e)
 			}
 			enqueue(toRow(&e, now))
 		}
+		if started && cur.encode() != reqTouch {
+			setCookie(c, touchCookie, cur.encode(), 30*24*3600)
+		}
 	}
+}
+
+// internalHost reports whether a referrer host is this site: the request host or inside the cookie domain.
+func internalHost(refHost, reqHost, domain string) bool {
+	if refHost == "" {
+		return false
+	}
+	if refHost == reqHost {
+		return true
+	}
+	return domain != "" && (refHost == domain || strings.HasSuffix(refHost, "."+domain))
 }
 
 func clampAt(ms int64, now time.Time) time.Time {
