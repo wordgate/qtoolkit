@@ -149,12 +149,25 @@ func writeBatch(rows []eventRow) {
 	}
 }
 
-// flush synchronously writes everything queued so far (tests).
-func flush() {
+// Close writes everything queued so far. Call it from the application's
+// shutdown path; Track still works afterwards.
+func Close(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	startOnce.Do(func() { go run() })
 	ack := make(chan struct{})
-	flushReq <- ack
-	<-ack
+	select {
+	case flushReq <- ack:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func resetSeen() {

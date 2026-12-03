@@ -150,3 +150,35 @@ func TestTrack_LinkTimeIsReceiveTime(t *testing.T) {
 	require.Len(t, links, 1)
 	assert.WithinDuration(t, time.Now(), links[0].CreatedAt, time.Minute)
 }
+
+// flush writes everything queued so far (tests).
+func flush() { _ = Close(context.Background()) }
+
+func TestClose_WritesQueued(t *testing.T) {
+	useDB(t)
+	resetRegistry()
+	Events("page_view")
+	for i := 0; i < 3; i++ {
+		require.True(t, Track(context.Background(), Event{Name: "page_view", AnonID: "a"}))
+	}
+	require.NoError(t, Close(context.Background()))
+	var n int64
+	require.NoError(t, db.Get().Model(&eventRow{}).Count(&n).Error)
+	assert.EqualValues(t, 3, n)
+}
+
+func TestClose_CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, Close(ctx), context.Canceled)
+}
+
+func TestTrack_EIDMakesRetriesIdempotent(t *testing.T) {
+	useDB(t)
+	resetRegistry()
+	Events("paid")
+	e := Event{Name: "paid", EID: EID("paid", "order-1"), UserID: "7", Value: 990}
+	Track(context.Background(), e)
+	Track(context.Background(), e)
+	assert.Len(t, storedEvents(t), 1)
+}
