@@ -425,7 +425,7 @@ func TestIngest_DropCounters(t *testing.T) {
 
 `handlers_test.go`: `GET /growth/funnels` with an Admin hook → JSON has `"dropped"` with the four keys (numbers).
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run TestIngest_DropCounters|TestListFunnels"` → `undefined: resetCounters`.
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestIngest_DropCounters|TestHandlers_ListFunnels"` → `undefined: resetCounters`.
 
 - [ ] **Step 3: Implement** — counters in `counters.go`; increments at each drop point in `ingest` (bot/empty UA: `len(events)` after decoding; bad JSON: 1; invalid item; items beyond `maxPerRequest`; `len(valid) - accepted` for the limiter) and in `enqueue` (queue full). `listFunnels` adds `"dropped": droppedCounts()`. Keep the existing queue-full log line.
 
