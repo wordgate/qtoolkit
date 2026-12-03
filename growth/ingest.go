@@ -83,6 +83,9 @@ func ingest(h Hooks) gin.HandlerFunc {
 		}
 
 		gpc := c.GetHeader("Sec-GPC") == "1"
+		// Cookies are written only for same-site requests: any page can POST here, and a
+		// cross-site one must not be able to plant an anon id or a campaign touch.
+		writeCookies := !gpc && c.GetHeader("Sec-Fetch-Site") != "cross-site"
 		var scope, user string
 		if h.Scope != nil {
 			scope = h.Scope(c)
@@ -92,7 +95,8 @@ func ingest(h Hooks) gin.HandlerFunc {
 		}
 		device, os := parseUA(ua)
 		now := time.Now()
-		if secret := []byte(viper.GetString("growth.secret")); !gpc && user == "" && req.GT != "" && len(secret) >= minSecret {
+		// A token joins exactly one browser: a batch carrying several anon ids is not trusted with it.
+		if secret := []byte(viper.GetString("growth.secret")); !gpc && user == "" && req.GT != "" && len(secret) >= minSecret && oneAnon(valid) {
 			if uid, ok := verifyToken(req.GT, now, secret); ok {
 				user = uid
 			}
@@ -101,7 +105,7 @@ func ingest(h Hooks) gin.HandlerFunc {
 		if req.Sent > 0 {
 			shift = now.Sub(time.UnixMilli(req.Sent))
 		}
-		if first := valid[0].Anon; !gpc && uuidRE.MatchString(first) && AnonID(c) != first {
+		if first := valid[0].Anon; writeCookies && uuidRE.MatchString(first) && AnonID(c) == "" { // never overwrite an existing id
 			setCookie(c, anonCookie, first, 400*24*3600)
 		}
 		domain := strings.ToLower(strings.TrimPrefix(viper.GetString("growth.cookie_domain"), "."))
@@ -161,7 +165,7 @@ func ingest(h Hooks) gin.HandlerFunc {
 			}
 			enqueue(toRow(&e, now))
 		}
-		if started && cur.encode() != reqTouch {
+		if writeCookies && started && cur.encode() != reqTouch {
 			setCookie(c, touchCookie, cur.encode(), 30*24*3600)
 		}
 	}
@@ -245,4 +249,14 @@ func resetLimiter() {
 	limiter.mu.Lock()
 	limiter.window, limiter.total, limiter.perIP = time.Time{}, 0, map[string]int{}
 	limiter.mu.Unlock()
+}
+
+// oneAnon reports whether every item carries the same non-empty anon id.
+func oneAnon(items []wireEvent) bool {
+	for _, w := range items {
+		if w.Anon == "" || w.Anon != items[0].Anon {
+			return false
+		}
+	}
+	return len(items) > 0
 }

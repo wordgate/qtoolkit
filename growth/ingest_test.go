@@ -487,3 +487,35 @@ func TestIngest_TokenIgnoredUnderGPC(t *testing.T) {
 	assert.Equal(t, "", rows[0].AnonID)
 	assert.Empty(t, storedLinks(t))
 }
+
+// A cross-site page can POST to /t (text/plain needs no preflight); it must not be able to
+// replace a visitor's anon id or campaign touch.
+func TestIngest_NeverOverwritesAnonCookie(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	const uuidB = "22222222-2222-4222-8222-222222222222"
+	w := postW(r, body(anonItem("page_view", uuidA)), "Cookie", "growth_anon="+uuidB)
+	assert.Empty(t, w.Header().Values("Set-Cookie"))
+}
+
+func TestIngest_NoCookiesCrossSite(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	it := fmt.Sprintf(`{"eid":%q,"name":"page_view","anon":%q,"client":"web","path":"/?utm_source=evil"}`, eid(), uuidA)
+	w := postW(r, body(it), "Sec-Fetch-Site", "cross-site")
+	assert.Empty(t, w.Header().Values("Set-Cookie"))
+	assert.Len(t, storedEvents(t), 1) // the event itself still counts
+}
+
+// A token holder must not be able to stitch many browsers to one user in one request.
+func TestIngest_TokenNeedsOneAnon(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	tok := useSecret(t)
+	const uuidB = "22222222-2222-4222-8222-222222222222"
+	post(r, fmt.Sprintf(`{"gt":%q,"events":[%s,%s]}`, tok, anonItem("page_view", uuidA), anonItem("page_view", uuidB)))
+	for _, row := range storedEvents(t) {
+		assert.Empty(t, row.UserID)
+	}
+	assert.Empty(t, storedLinks(t))
+}
