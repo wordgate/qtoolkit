@@ -67,9 +67,9 @@ This is GA's "last non-direct" model. Because the server keeps it in a cookie on
 - Without fn, Report returns `ErrNoUsers` when a `user.*` dim is used; the endpoint maps it to 400.
 
 **D9. `Forget(ctx, userID string) (int64, error)`** rejects an empty user id with `ErrNoUserID` (an empty id would match every anonymous row). It first flushes the queue (`Close(ctx)`), then in one transaction:
-1. `anons` = anon ids of links with `user_id = X`;
+1. `anons` = anon ids linked to X and to no other user (a shared browser's anonymous events cannot be attributed to X, and a user who links someone else's anon id must not be able to erase it);
 2. delete events with `user_id = X`;
-3. delete events with `anon_id IN anons AND user_id = ''` — anonymous events of those browsers only; a shared browser's events identified as another user stay;
+3. delete events with `anon_id IN anons AND user_id = ''`;
 4. delete links with `user_id = X`.
 Returns events deleted. Also removes `(anon, X)` pairs from the writer's in-process `seen` set so a later login re-creates the link. Adds index `idx_growth_anon_id` on `growth_events.anon_id`.
 

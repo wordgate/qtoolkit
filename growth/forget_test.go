@@ -19,11 +19,15 @@ func TestForget_SharedBrowserKeepsOtherUser(t *testing.T) {
 		{Name: "e", AnonID: "A", UserID: "7"}, // links A->7
 		{Name: "e", AnonID: "A", UserID: "9"}, // links A->9 (shared browser)
 		{Name: "e", UserID: "9"}, {Name: "e", AnonID: "B"},
+		{Name: "e", AnonID: "C"},              // anonymous, browser C
+		{Name: "e", AnonID: "C", UserID: "7"}, // links C->7 only (7's own browser)
 	} {
 		Track(bg, e)
 	}
 	n, err := Forget(bg, "7")
 	require.NoError(t, err)
+	// 7's two identified events and browser C's anonymous event. Browser A is shared with 9,
+	// so its anonymous events cannot be attributed to 7 and stay.
 	assert.EqualValues(t, 3, n)
 	var left []eventRow
 	require.NoError(t, db.Get().Order("id").Find(&left).Error)
@@ -31,7 +35,7 @@ func TestForget_SharedBrowserKeepsOtherUser(t *testing.T) {
 	for _, r := range left {
 		got = append(got, [2]string{r.AnonID, r.UserID})
 	}
-	assert.Equal(t, [][2]string{{"A", "9"}, {"", "9"}, {"B", ""}}, got)
+	assert.Equal(t, [][2]string{{"A", ""}, {"A", ""}, {"A", "9"}, {"", "9"}, {"B", ""}}, got)
 	var links []linkRow
 	require.NoError(t, db.Get().Find(&links).Error)
 	require.Len(t, links, 1)
