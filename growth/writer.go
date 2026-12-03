@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wordgate/qtoolkit/db"
@@ -22,7 +21,6 @@ var (
 	queue     = make(chan eventRow, queueCap)
 	flushReq  = make(chan chan struct{})
 	startOnce sync.Once
-	dropped   atomic.Int64
 
 	seenMu sync.Mutex
 	seen   = map[[2]string]struct{}{} // (anon, user) pairs already linked
@@ -48,8 +46,8 @@ func enqueue(r eventRow) bool {
 	case queue <- r:
 		return true
 	default:
-		if dropped.Add(1)%1000 == 1 {
-			slog.Warn("growth: queue full, dropping events", "dropped", dropped.Load())
+		if dropQueueFull.Add(1)%1000 == 1 {
+			slog.Warn("growth: queue full, dropping events", "dropped", dropQueueFull.Load())
 		}
 		return false
 	}

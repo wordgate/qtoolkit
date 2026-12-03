@@ -56,28 +56,35 @@ func ingest(h Hooks) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer c.Status(http.StatusNoContent)
 		ua := c.GetHeader("User-Agent")
-		if ua == "" || botUA.MatchString(ua) {
-			return
-		}
 		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBody))
 		if err != nil {
 			return
 		}
 		var req ingestBody
 		if json.Unmarshal(raw, &req) != nil {
+			dropInvalid.Add(1)
+			return
+		}
+		if ua == "" || botUA.MatchString(ua) {
+			dropBot.Add(int64(len(req.Events)))
 			return
 		}
 		items := req.Events[:min(len(req.Events), maxPerRequest)]
+		dropInvalid.Add(int64(len(req.Events) - len(items)))
 		var valid []wireEvent
 		for _, w := range items {
 			if eidV4RE.MatchString(w.EID) && eventAllowedFromClient(w.Name) {
 				valid = append(valid, w)
+			} else {
+				dropInvalid.Add(1)
 			}
 		}
 		if len(valid) == 0 {
 			return
 		}
-		valid = valid[:limiter.take(c.ClientIP(), len(valid), time.Now())]
+		accepted := limiter.take(c.ClientIP(), len(valid), time.Now())
+		dropRateLimited.Add(int64(len(valid) - accepted))
+		valid = valid[:accepted]
 		if len(valid) == 0 {
 			return
 		}

@@ -519,3 +519,20 @@ func TestIngest_TokenNeedsOneAnon(t *testing.T) {
 	}
 	assert.Empty(t, storedLinks(t))
 }
+
+func TestIngest_DropCounters(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	resetCounters()
+	post(r, body(item("page_view"), item("page_view")), "User-Agent", "Googlebot/2.1")
+	post(r, "{not json")
+	post(r, body(item("nope"), `{"eid":"bad","name":"page_view","anon":"a","client":"web"}`))
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = item("page_view")
+	}
+	post(r, body(many...))      // 50 accepted, 1 beyond the cap
+	post(r, body(many[:50]...)) // eids reused: still counted by the limiter
+	post(r, body(many[:30]...))
+	assert.Equal(t, map[string]int64{"queue_full": 0, "rate_limited": 10, "bot": 2, "invalid": 4}, droppedCounts())
+}

@@ -43,6 +43,11 @@ func TestHandlers_ListFunnels(t *testing.T) {
 		{"label":"Paid","events":["paid"],"where":[]}]}]`, string(raw))
 	assert.Contains(t, out["dims"], "source")
 	assert.Contains(t, out["dims"], "utm_campaign")
+	dropped, ok := out["dropped"].(map[string]any)
+	require.True(t, ok, out)
+	for _, k := range []string{"queue_full", "rate_limited", "bot", "invalid"} {
+		assert.IsType(t, float64(0), dropped[k], k)
+	}
 }
 
 func TestHandlers_Report(t *testing.T) {

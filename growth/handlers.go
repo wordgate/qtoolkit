@@ -64,7 +64,7 @@ func listFunnels(h Hooks) gin.HandlerFunc {
 			}
 			out = append(out, fj)
 		}
-		c.JSON(http.StatusOK, gin.H{"funnels": out, "dims": append(slices.Clone(dims), "source")})
+		c.JSON(http.StatusOK, gin.H{"funnels": out, "dims": append(slices.Clone(dims), "source"), "dropped": droppedCounts()})
 	}
 }
 
