@@ -18,7 +18,7 @@ type eventRow struct {
 	Scope       string    `gorm:"type:varchar(32);not null;default:''"`
 	Name        string    `gorm:"type:varchar(48);not null;index:idx_growth_name_at,priority:1"`
 	Client      string    `gorm:"type:varchar(16);not null;default:''"`
-	AnonID      string    `gorm:"type:varchar(64);not null;default:''"`
+	AnonID      string    `gorm:"type:varchar(64);not null;default:'';index:idx_growth_anon_id"`
 	UserID      string    `gorm:"type:varchar(64);not null;default:'';index:idx_growth_user_id"`
 	Value       int64     `gorm:"not null;default:0"`
 	Path        string    `gorm:"type:varchar(255);not null;default:''"`
