@@ -11,7 +11,7 @@ Success:
 - Viewing a funnel needs no frontend work: drop in `<growth-funnel>`.
 - k2app can move onto it and delete its compute / ingest / queue / admin code (k2app adapts; no compatibility knobs here).
 
-Non-goals (v1): Postgres, a separate service, ClickHouse, cohort/retention charts, web→app IP attribution, real-time streaming, projecting facts from business tables at query time.
+Non-goals (v1): Postgres, a separate service, ClickHouse, cohort/retention charts, web→app IP attribution, real-time streaming.
 
 Anti-goals: an options soup; app-specific vocabulary (brand, sid/did, paywall, cents-paid-vs-list) in the module; compatibility switches for k2app's current tables or wire formats.
 
@@ -42,6 +42,7 @@ growth.Mount(r.Group("/growth"), growth.Hooks{
     Scope:  func(c *gin.Context) string,          // which scope an incoming event belongs to
     UserID: func(c *gin.Context) string,          // logged-in user from the request's own auth, "" if none
     Admin:  func(c *gin.Context) ([]string, bool), // scopes this request may read; false = forbidden
+    Enrich: func(c *gin.Context, e *growth.Event), // optional: country, app_version, anything from the request
 })
 ```
 
@@ -62,7 +63,7 @@ growth.Mount(r.Group("/growth"), growth.Hooks{
 | `Step(label string, events ...string) StepDef` | a step: any of the events |
 | `(StepDef).Where(dim, value string)` | step filter; `value` ending in `*` is a prefix match (`Where("path", "/guides/*")`) |
 | `ServerOnly(events ...string)` | events clients may not send (facts) |
-| `Track(ctx, Event) bool` | non-blocking server-side record |
+| `Track(ctx, Event) bool` | non-blocking server-side record. `Event` exposes every stored field (EID, AnonID, Client, At, Path, …), so adapters for old client endpoints keep dedup and timestamps |
 | `Mount(*gin.RouterGroup, Hooks)` | `POST /t`, `GET /funnels`, `GET /funnels/:key`, `GET /growth.js` |
 | `Report(ctx, key string, Query) (Result, error)` | the same query as the endpoint, for Go callers (MCP tools, jobs). `Query.Links` adds extra anon→user links (k2app's inferred attribution); stored links win |
 | `Facts(fn FactsFunc)` | optional: `ServerOnly` events projected from the app's own tables at query time instead of (never in addition to) `Track` |
@@ -116,6 +117,7 @@ Limits: range ≤ 90 days; ≤ 500k events loaded per query (counted first; the 
 ### growth.js (embedded, no build step, no dependencies)
 
 - `growth.track(name, props)`: anon id in localStorage (or a random in-memory id if storage is blocked); an eid per event; batched, sent as `text/plain` JSON (no CORS preflight) with `sendBeacon` on `pagehide` and `fetch` otherwise; client, page path and referrer attached automatically.
+- `growth.optOut()` / `growth.optIn()`: a localStorage flag; while opted out the tracker sends nothing and drops its queue.
 - `growth.headers = {...}`: extra headers for report requests, for consoles that authenticate with bearer tokens.
 - `<growth-funnel funnel from to scope filter group>`: a custom element that fetches `/growth/funnels/:key` (credentials included, plus `growth.headers`) and renders step bars (count, rates, median time), a daily strip and a group table. Shadow DOM, inherits font; no chart library.
 
