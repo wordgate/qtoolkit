@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wordgate/qtoolkit/db"
 )
 
 const (
@@ -416,4 +417,73 @@ func TestAnonID(t *testing.T) {
 		}
 		assert.Equal(t, want, AnonID(c), cookie)
 	}
+}
+
+func useSecret(t *testing.T) string {
+	t.Helper()
+	viper.Set("growth.secret", string(testSecret))
+	t.Cleanup(func() { viper.Set("growth.secret", "") })
+	tok, err := Token("42", time.Hour)
+	require.NoError(t, err)
+	return tok
+}
+
+func tokenBody(gt string) string {
+	return fmt.Sprintf(`{"gt":%q,"events":[%s]}`, gt, anonItem("page_view", uuidA))
+}
+
+func storedLinks(t *testing.T) []linkRow {
+	t.Helper()
+	flush()
+	var links []linkRow
+	require.NoError(t, db.Get().Find(&links).Error)
+	return links
+}
+
+func TestIngest_TokenLinksAnon(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	post(r, tokenBody(useSecret(t)))
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "42", rows[0].UserID)
+	links := storedLinks(t)
+	require.Len(t, links, 1)
+	assert.Equal(t, uuidA, links[0].AnonID)
+	assert.Equal(t, "42", links[0].UserID)
+}
+
+func TestIngest_HookUserWinsOverToken(t *testing.T) {
+	r := useIngest(t, Hooks{UserID: func(*gin.Context) string { return "7" }})
+	Events("page_view")
+	post(r, tokenBody(useSecret(t)))
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "7", rows[0].UserID)
+	links := storedLinks(t)
+	require.Len(t, links, 1)
+	assert.Equal(t, uuidA, links[0].AnonID)
+	assert.Equal(t, "7", links[0].UserID)
+}
+
+func TestIngest_InvalidTokenIgnored(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	useSecret(t)
+	post(r, tokenBody("NDI.t85s00.AAAAAAAAAAAAAAAAAAAAAA"))
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "", rows[0].UserID)
+	assert.Empty(t, storedLinks(t))
+}
+
+func TestIngest_TokenIgnoredUnderGPC(t *testing.T) {
+	r := useIngest(t, Hooks{})
+	Events("page_view")
+	post(r, tokenBody(useSecret(t)), "Sec-GPC", "1")
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "", rows[0].UserID)
+	assert.Equal(t, "", rows[0].AnonID)
+	assert.Empty(t, storedLinks(t))
 }

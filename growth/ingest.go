@@ -92,6 +92,11 @@ func ingest(h Hooks) gin.HandlerFunc {
 		}
 		device, os := parseUA(ua)
 		now := time.Now()
+		if secret := []byte(viper.GetString("growth.secret")); !gpc && user == "" && req.GT != "" && len(secret) >= minSecret {
+			if uid, ok := verifyToken(req.GT, now, secret); ok {
+				user = uid
+			}
+		}
 		shift := time.Duration(0)
 		if req.Sent > 0 {
 			shift = now.Sub(time.UnixMilli(req.Sent))
