@@ -17,7 +17,7 @@
 - No backward compatibility: change APIs in place, no deprecated aliases.
 - All file content in English. Commits: conventional style, no AI attribution, no Co-Authored-By.
 - Tests that touch MySQL use `useDB(t)` (skips locally without `GROWTH_TEST_DSN`, fails in CI).
-- **How to run tests** (local heavy go test is blocked by a hook): call `mcp__labtest__test_run(path="/Users/david/projects/wordgate/qtoolkit", suites="growth", args="-run '<regex>'", wait_s=50)`; if still running, `mcp__labtest__test_wait(job=<id>)`; read failures with `mcp__labtest__test_logs(job=<id>)`. Load the schemas first with ToolSearch `select:mcp__labtest__test_run,mcp__labtest__test_wait,mcp__labtest__test_logs`. The suite runs `go vet` and fails on any SKIP. The working tree is uploaded as is — no commit needed before a run.
+- **How to run tests** (local heavy go test is blocked by a hook): call `mcp__labtest__test_run(path="/Users/david/projects/wordgate/qtoolkit", suites="growth", args="-run <regex>", wait_s=50)` — **never put quotes in args** (they are not stripped and become part of the regex, so tests silently do not run); the log's last line is the number of passed tests, check it matches the tests you selected; if still running, `mcp__labtest__test_wait(job=<id>)`; read failures with `mcp__labtest__test_logs(job=<id>)`. Load the schemas first with ToolSearch `select:mcp__labtest__test_run,mcp__labtest__test_wait,mcp__labtest__test_logs`. The suite runs `go vet` and fails on any SKIP. The working tree is uploaded as is — no commit needed before a run.
 - Light local checks are allowed: `cd growth && LOCAL_OK=1 GOTOOLCHAIN=go1.26.10 GOWORK=off go vet ./... && LOCAL_OK=1 GOTOOLCHAIN=go1.26.10 GOWORK=off go vet -tags example ./example`.
 
 ## Review Focus
@@ -78,7 +78,7 @@ func TestTrack_EIDMakesRetriesIdempotent(t *testing.T) {
 ```
 Move `flush` into `store_test.go`: `func flush() { _ = Close(context.Background()) }`.
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestEID_|TestClose_|TestTrack_EID'"` → build failure: `undefined: EID`, `undefined: Close`.
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestEID_|TestClose_|TestTrack_EID"` → build failure: `undefined: EID`, `undefined: Close`.
 
 - [ ] **Step 3: Implement**
 - `eid.go`: namespace `var eidNS = [16]byte{0x40,0x2b,0x90,0x65,0xa3,0xf8,0x50,0x0f,0x91,0x4c,0x7b,0xaf,0x21,0xff,0xc1,0xa8}`; `EID` = RFC 4122 v5: `sha1(ns || kind+":"+key)[:16]`, set `b[6] = b[6]&0x0f | 0x50`, `b[8] = b[8]&0x3f | 0x80`, format `%x-%x-%x-%x-%x` over `b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]`. Doc comment: deterministic eid for server events derived from a business record, so retries are stored once.
@@ -173,6 +173,12 @@ func TestIngest_TouchIgnoredUnderGPC(t *testing.T) {
 	/* Sec-GPC 1 + touch cookie s=tw, item "/pricing" → row UtmSource ""; no Set-Cookie at all */
 }
 
+func TestIngest_RejectsNonV4EID(t *testing.T) {
+	/* a client eid must be a version-4 UUID: an item with eid EID("paid","order-1") (version 5) and name
+	   page_view is dropped; an item with eid eid() (version 4) is stored → exactly 1 row. Server EIDs are
+	   version 5, so a client can never pre-empt a server event's eid. */
+}
+
 func TestAnonID(t *testing.T) {
 	for cookie, want := range map[string]string{"growth_anon=" + uuidA: uuidA, "growth_anon=nope": "", "": ""} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -184,10 +190,11 @@ func TestAnonID(t *testing.T) {
 ```
 Write every stub-commented test out in full in the same style. Existing tests that assert a stored `RefHost` keep passing because their refs are external hosts.
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestIngest_|TestAnonID'"` → build failure (`postW`, `AnonID` undefined); after adding only `postW`, the new assertions fail.
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestIngest_|TestAnonID"` → build failure (`postW`, `AnonID` undefined); after adding only `postW`, the new assertions fail.
 
 - [ ] **Step 3: Implement**
 - Decode into `ingestBody`. After computing `now`: `shift := time.Duration(0); if body.Sent > 0 { shift = now.Sub(time.UnixMilli(body.Sent)) }`; for an item with `At != 0` use `clampAt(time.UnixMilli(w.At).Add(shift).UnixMilli(), now)`; `At == 0` stays `now`.
+- Client eids: replace the `uuidRE` check on `w.EID` with `eidV4RE = ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`.
 - UTM per field: explicit item field if non-empty, else the query value from `path`.
 - External ref and touch exactly as spec D4: `internalHost(refHost, reqHost, domain string) bool` (reqHost from `c.Request.Host` with `net.SplitHostPort` when it has a port; domain = `strings.TrimPrefix(viper.GetString("growth.cookie_domain"), ".")`, lower-cased). `cur, have := readTouch(c)` unless GPC; per item: UTM or external ref → `cur = touch{...}; have = true; started = true`; else if `have` copy all four fields into the event; else leave them empty. After the loop, if `started && !gpc && cur.encode() != <request cookie value>` → `setCookie(c, touchCookie, cur.encode(), 30*24*3600)`. `encode` = `url.Values{"s": {..}, "m": {..}, "c": {..}, "r": {..}}.Encode()`; `readTouch` parses with `url.ParseQuery`.
 - `cookie.go`: `AnonID` returns the cookie value when it matches `uuidRE`, else `""`. `setCookie` uses `http.SetCookie(c.Writer, &http.Cookie{Name: name, Value: value, Path: "/", Domain: viper.GetString("growth.cookie_domain"), MaxAge: maxAge, SameSite: http.SameSiteLaxMode, Secure: c.Request.TLS != nil})`.
@@ -256,7 +263,7 @@ func TestToken_Secret(t *testing.T) {
 - `TestIngest_InvalidTokenIgnored`: `gt` = `"NDI.t85s00.AAAAAAAAAAAAAAAAAAAAAA"` → row user `""`, no link.
 - `TestIngest_TokenIgnoredUnderGPC`: valid token + header `Sec-GPC: 1` → row user `""`, anon `""`, no link.
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestToken_|TestVerifyToken|TestIngest_Token|TestIngest_HookUser|TestIngest_InvalidToken'"` → `undefined: tokenFor` etc.
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestToken_|TestVerifyToken|TestIngest_Token|TestIngest_HookUser|TestIngest_InvalidToken"` → `undefined: tokenFor` etc.
 
 - [ ] **Step 3: Implement**
 - `token.go`: encoding `base64.RawURLEncoding`; expiry `strconv.FormatInt(exp.Unix(), 36)`; MAC `hmac.New(sha256.New, secret)` over the payload string, first 16 bytes. `verifyToken`: exactly 3 parts; compare MAC with `hmac.Equal`; decode user (non-empty) and expiry (`strconv.ParseInt(s, 36, 64)`); valid only when `now.Before(time.Unix(exp, 0))`. `Token` reads `viper.GetString("growth.secret")`, `len < minSecret` → `ErrNoSecret`. Doc comment: the token says "this link was issued for user X"; it never authenticates.
@@ -309,7 +316,7 @@ Every Report test using `Users` adds `t.Cleanup(func() { Users(nil) })`.
 
 `handlers_test.go`: `GET /growth/funnels/<key>?group=user.tier` without fn → 400; with `filter=user.tier:t1` → 400; `group=user.` (empty key) → 400 "unknown group dimension".
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestCompute|TestReport_|TestGetReport|TestHandlers'"` → build errors (`Query.Users`, `Users`, `ErrNoUsers` undefined).
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestCompute|TestReport_|TestGetReport|TestHandlers"` → build errors (`Query.Users`, `Users`, `ErrNoUsers` undefined).
 
 - [ ] **Step 3: Implement**
 - `validDim`: `user.<k>` with `k != ""` is valid.
@@ -418,7 +425,7 @@ func TestIngest_DropCounters(t *testing.T) {
 
 `handlers_test.go`: `GET /growth/funnels` with an Admin hook → JSON has `"dropped"` with the four keys (numbers).
 
-- [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestIngest_DropCounters|TestListFunnels'"` → `undefined: resetCounters`.
+- [ ] **Step 2: Run, expect FAIL** — `args="-run TestIngest_DropCounters|TestListFunnels"` → `undefined: resetCounters`.
 
 - [ ] **Step 3: Implement** — counters in `counters.go`; increments at each drop point in `ingest` (bot/empty UA: `len(events)` after decoding; bad JSON: 1; invalid item; items beyond `maxPerRequest`; `len(valid) - accepted` for the limiter) and in `enqueue` (queue full). `listFunnels` adds `"dropped": droppedCounts()`. Keep the existing queue-full log line.
 
