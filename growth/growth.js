@@ -10,8 +10,24 @@
   const uuid = () => crypto.randomUUID ? crypto.randomUUID()
     : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 
-  let anon = store && store.getItem('growth_anon');
-  if (!anon) { anon = uuid(); store && store.setItem('growth_anon', anon); }
+  // The server is the only cookie writer; here the cookie is only read.
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const cookieAnon = (document.cookie.match(/(?:^|;\s*)growth_anon=([^;]*)/) || [])[1];
+  let anon = cookieAnon && UUID.test(cookieAnon) ? cookieAnon : store && store.getItem('growth_anon');
+  if (!anon) anon = uuid();
+  store && store.setItem('growth_anon', anon);
+
+  // Handoff token: keep it for this tab session, strip it from the address bar.
+  const session = (() => { try { return sessionStorage; } catch { return null; } })();
+  try {
+    const u = new URL(location.href);
+    const gt = u.searchParams.get('gt');
+    if (gt !== null) {
+      if (gt && session) session.setItem('growth_gt', gt);
+      u.searchParams.delete('gt');
+      history.replaceState(history.state, '', u);
+    }
+  } catch {}
 
   let queue = [];
   let timer = 0;
@@ -23,8 +39,10 @@
     if (!queue.length) return;
     const url = new URL('t', base);
     while (queue.length) {
+      const gt = session && session.getItem('growth_gt');
       // A string body is sent as text/plain: no CORS preflight, allowed by sendBeacon.
-      const body = JSON.stringify({ events: queue.splice(0, MAX_BATCH) });
+      const body = JSON.stringify({ sent: Date.now(), gt: gt || undefined, events: queue.splice(0, MAX_BATCH) });
+      if (gt) session.removeItem('growth_gt');
       if (!(beacon && navigator.sendBeacon && navigator.sendBeacon(url, body))) {
         fetch(url, { method: 'POST', body, keepalive: true, credentials: 'include' }).catch(() => {});
       }
