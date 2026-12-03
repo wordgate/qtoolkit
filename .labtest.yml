@@ -9,7 +9,7 @@ suites:
         (cd "$m" && go vet ./... && go test ./... -count=1 -short) || fail="$fail $m";
       done;
       [ -z "$fail" ] || { echo "FAILED:$fail"; false; }
-    mem: 3G
+    mem: 4400M
     timeout: 30m
   # pg/riverqueue integration tests against a real PostgreSQL. k2ci has no
   # Docker or root, so this runs the zonky embedded-postgres binaries (cached
