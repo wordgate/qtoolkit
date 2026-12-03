@@ -31,12 +31,18 @@ Out of scope on purpose: device fingerprinting and IP-based identity (illegal in
 
 **D3. Clock correction.** The ingest body gets a top-level `sent` (unix ms, the client clock when the batch was sent). When `sent > 0` the server shifts every item: `at = at + (now − sent)`, then clamps as before. growth.js sets `sent` at send time. Network latency adds a small positive bias (≈ RTT/2), accepted. Items without `at` still get `now`.
 
-**D4. Last campaign touch (UTM persistence).** Wire items get explicit `utm_source`, `utm_medium`, `utm_campaign`. Server rule per field: explicit item field if non-empty, else the value from `path`'s query. growth.js keeps the last campaign touch — set when the page URL has any `utm_*` or the referrer is external — as `{utm_source, utm_medium, utm_campaign, ref}` for 30 days, and attaches it to every event (the page's own UTM, if present, is the new touch). `ref` sent is the touch's referrer. This is GA's "last non-direct" model. Native apps may send their install campaign in the same fields.
+**D4. Last campaign touch (UTM persistence), kept by the server.** Wire items get explicit `utm_source`, `utm_medium`, `utm_campaign` (native apps send their install campaign here). Per item, the server computes:
+- UTM: explicit item field if non-empty, else the value from `path`'s query.
+- External ref host: the ref's host unless it equals the request host (port stripped) or lies under `growth.cookie_domain` (equal to the domain without its leading dot, or ending in `.` + it); an internal ref host is stored as `""` — internal navigation is not a source.
+- Touch: an item with any UTM or an external ref host starts a new touch `{utm_source, utm_medium, utm_campaign, ref_host}`. An item with neither takes all four from the current touch: the one started earlier in the same batch, else the request's `growth_touch` cookie.
+- Cookie `growth_touch`: value `url.Values{s, m, c, r}.Encode()`, same attributes as the anon cookie but `Max-Age` 30 days; written when the batch started a touch that differs from the request's cookie.
+- `Sec-GPC: 1`: the touch cookie is neither read nor written.
+This is GA's "last non-direct" model. Because the server keeps it in a cookie on `growth.cookie_domain`, a visit landing on `www.` with UTM keeps its campaign on `app.`. growth.js keeps no touch of its own.
 
 **D5. Shared anon id via cookie.**
 - Name `growth_anon`, value the anon UUID, `Path=/`, `SameSite=Lax`, `Max-Age` 400 days, not HttpOnly (growth.js reads it), `Secure` when the request is TLS.
 - Domain: viper `growth.cookie_domain` (e.g. `.example.com`); empty = host-only. Read with `viper.GetString` on each ingest request (cheap; no lazy-init state needed). This is growth's first config key → `growth/growth_config.yml`, which replaces the first plan's "no config file" ruling.
-- growth.js: anon = cookie, else localStorage, else new UUID; then writes both (rolling refresh on every page load; the script tag's `data-cookie-domain` attribute gives the domain to JS).
+- growth.js: anon = cookie (if a UUID), else localStorage, else new UUID; it saves the anon to localStorage and never writes the cookie. The server is the only cookie writer, so there is one domain setting (viper) and Safari's 7-day cap on script-written cookies never applies.
 - Server: `POST /t` responds with `Set-Cookie` carrying the anon id of the first accepted item, when that id is a UUID and the request had no `growth_anon` cookie or a different one. Guaranteed only when growth is mounted on the same site as the page (same registrable domain); cross-site mounts rely on growth.js's own cookie write. README says so. A server-set cookie is not subject to Safari's 7-day cap on script-written storage when growth is served first-party.
 - GPC (`Sec-GPC: 1`): no cookie set, anon dropped (as today).
 
@@ -54,12 +60,12 @@ Out of scope on purpose: device fingerprinting and IP-based identity (illegal in
 **D8. `Users(fn UsersFunc)` — business attributes at query time.**
 - `type UsersFunc func(ctx context.Context, userIDs []string) (map[string]map[string]string, error)`.
 - New dimension family `user.<key>` for `group` and `filter` (not for step `Where`, which is per event).
-- Report calls fn once, only when `q.Group` or a `q.Filter` key starts with `user.`, with the sorted, de-duplicated user ids from: event `UserID`s, stored link targets, and `q.Links` targets. The result replaces any caller-supplied `q.Users` (`map[userID]map[key]value`), which Compute reads. Compute itself never calls out.
+- Report calls fn in chunks of at most 1000 ids (MySQL placeholder limits) and merges the maps, only when `q.Group` or a `q.Filter` key starts with `user.`, with the sorted, de-duplicated user ids from: event `UserID`s, stored link targets, and `q.Links` targets. The result replaces any caller-supplied `q.Users` (`map[userID]map[key]value`), which Compute reads. Compute itself never calls out.
 - Compute: the per-person dimension function receives the person key; for `user.<k>` it returns `q.Users[uid][k]` when the key is `u:<uid>`, else "" (→ `unknown`). `validDim` accepts `user.<k>` with non-empty k. The oracle in compute_test.go gets the same rule and a `user.plan` grouping in its random runs.
 - A person's `user.<key>` = attribute of their user id; anon-only people and missing keys → `unknown`.
 - Without fn, Report returns `ErrNoUsers` when a `user.*` dim is used; the endpoint maps it to 400.
 
-**D9. `Forget(ctx, userID string) (int64, error)`** first flushes the queue (`Close(ctx)`), then in one transaction:
+**D9. `Forget(ctx, userID string) (int64, error)`** rejects an empty user id with `ErrNoUserID` (an empty id would match every anonymous row). It first flushes the queue (`Close(ctx)`), then in one transaction:
 1. `anons` = anon ids of links with `user_id = X`;
 2. delete events with `user_id = X`;
 3. delete events with `anon_id IN anons AND user_id = ''` — anonymous events of those browsers only; a shared browser's events identified as another user stay;
@@ -81,4 +87,4 @@ Returns events deleted. Also removes `(anon, X)` pairs from the writer's in-proc
 
 ## Public API added
 
-`Close`, `EID`, `AnonID`, `Token`, `Users` + `UsersFunc`, `Forget`, `Query.Users`, errors `ErrNoSecret`, `ErrNoUsers`. Config keys `growth.cookie_domain`, `growth.secret`.
+`Close`, `EID`, `AnonID`, `Token`, `Users` + `UsersFunc`, `Forget`, `Query.Users`, errors `ErrNoSecret`, `ErrNoUsers`, `ErrNoUserID`. Cookies `growth_anon`, `growth_touch`. Config keys `growth.cookie_domain`, `growth.secret`.

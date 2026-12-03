@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Close the accuracy gaps L1–L10 of the growth module: flush on shutdown, idempotent server events, clock correction, persistent campaign touch, shared anon cookie, signed handoff token, business attributes at query time, erasure, drop counters.
+**Goal:** Close the accuracy gaps L1–L10 of the growth module: flush on shutdown, idempotent server events, clock correction, server-kept campaign touch, shared anon cookie, signed handoff token, business attributes at query time, erasure, drop counters.
 
 **Architecture:** Same module `growth/`. Server work is split by file so tasks never edit the same code at once; tasks run strictly in order in one worktree. growth.js changes are one task, verified in a real browser by the controller.
 
@@ -27,6 +27,8 @@
 3. Garbage `sent` (e.g. `1`, i.e. 1970) must not push events outside [now−7d, now] → Task 2 `TestIngest_SentGarbageStillClamped`.
 4. `UsersFunc` returning an error must fail the report (500 at the endpoint), not silently group everything as `unknown` → Task 4 `TestReport_UsersFuncError`.
 5. A request whose `growth_anon` cookie already equals the anon must not get a new `Set-Cookie` (no header churn), and a non-UUID anon must never be written into a cookie → Task 2 `TestIngest_NoCookieWhenSame`, `TestIngest_NoCookieForNonUUIDAnon`.
+6. `Forget(ctx, "")` must delete nothing (an empty id matches every anonymous row) → Task 5 `TestForget_EmptyUserIDDeletesNothing`.
+7. A visit landing on `www.` with UTM, then moving to `app.` (ref host `www.x.com`, inside `growth.cookie_domain`), must keep the campaign → Task 2 `TestIngest_TouchSurvivesSubdomainHop`.
 
 ---
 
@@ -88,7 +90,7 @@ Move `flush` into `store_test.go`: `func flush() { _ = Close(context.Background(
 
 ---
 
-### Task 2: Ingest wire — clock correction, explicit UTM, anon cookie, AnonID (ingest.go, cookie.go)
+### Task 2: Ingest wire — clock correction, UTM and campaign touch, anon cookie, AnonID (ingest.go, cookie.go)
 
 **Files:**
 - Modify: `growth/ingest.go`
@@ -97,7 +99,7 @@ Move `flush` into `store_test.go`: `func flush() { _ = Close(context.Background(
 
 **Interfaces:**
 - Consumes: `uuidRE` (ingest.go).
-- Produces: request body type `ingestBody{Sent int64 "sent"; GT string "gt"; Events []wireEvent "events"}` (GT used in Task 3); `wireEvent` gains `UtmSource "utm_source"`, `UtmMedium "utm_medium"`, `UtmCampaign "utm_campaign"`; `const anonCookie = "growth_anon"`; `func AnonID(c *gin.Context) string`; `func setAnonCookie(c *gin.Context, anon string)`; test helper `postW(r, body, header...) *httptest.ResponseRecorder` (make `post` call it).
+- Produces: request body type `ingestBody{Sent int64 "sent"; GT string "gt"; Events []wireEvent "events"}` (GT used in Task 3); `wireEvent` gains `UtmSource "utm_source"`, `UtmMedium "utm_medium"`, `UtmCampaign "utm_campaign"`; `const anonCookie = "growth_anon"`, `touchCookie = "growth_touch"`; `type touch struct{ Source, Medium, Campaign, RefHost string }`; `func AnonID(c *gin.Context) string`; `func setCookie(c *gin.Context, name, value string, maxAge int)`; `func readTouch(c *gin.Context) (touch, bool)`; `func (t touch) encode() string`; test helper `postW(r, body, header...) *httptest.ResponseRecorder` (make `post` call it).
 
 - [ ] **Step 1: Write the failing tests** (in `ingest_test.go`; `uuidA := "11111111-1111-4111-8111-111111111111"`)
 ```go
@@ -145,6 +147,32 @@ func TestIngest_NoCookieWhenSame(t *testing.T) { /* same request plus header "Co
 func TestIngest_NoCookieForNonUUIDAnon(t *testing.T) { /* item(...) uses anon "anon1" → Set-Cookie empty; the event is still stored */ }
 func TestIngest_NoCookieUnderGPC(t *testing.T) { /* uuid anon, header "Sec-GPC","1" → Set-Cookie empty, stored AnonID "" */ }
 
+// Touch tests: hooks {}, Events("page_view"), anon uuidA; requests go to Host "app.x.com" (set header "Host"
+// or req.Host via postW's header pairs: postW must apply a "Host" pair to req.Host); viper growth.cookie_domain ".x.com".
+func TestIngest_TouchStartsAndCarriesInBatch(t *testing.T) {
+	/* one body: item 1 path "/?utm_source=tw&utm_campaign=launch", item 2 path "/pricing" with no ref →
+	   both rows UtmSource "tw", UtmCampaign "launch"; response sets growth_touch whose value parses
+	   (url.ParseQuery) to s=tw, c=launch, Max-Age 30*24*3600, Domain "x.com" */
+}
+func TestIngest_TouchSurvivesSubdomainHop(t *testing.T) {
+	/* request Cookie "growth_touch=s=tw&c=launch&m=&r=", item path "/pricing", ref "https://www.x.com/" →
+	   row UtmSource "tw", UtmCampaign "launch", RefHost "" (internal ref dropped); no Set-Cookie for growth_touch */
+}
+func TestIngest_NewCampaignReplacesTouch(t *testing.T) {
+	/* request Cookie touch s=tw; item path "/?utm_source=fb" → row UtmSource "fb", UtmCampaign "";
+	   Set-Cookie growth_touch with s=fb */
+}
+func TestIngest_ExternalRefStartsTouch(t *testing.T) {
+	/* request Cookie touch s=tw; item ref "https://news.example.org/a", no UTM → row UtmSource "",
+	   RefHost "news.example.org"; Set-Cookie growth_touch with s= and r=news.example.org */
+}
+func TestIngest_SameHostRefIsInternal(t *testing.T) {
+	/* viper cookie_domain ""; Host "app.x.com"; ref "https://app.x.com/x", no touch cookie → RefHost "" */
+}
+func TestIngest_TouchIgnoredUnderGPC(t *testing.T) {
+	/* Sec-GPC 1 + touch cookie s=tw, item "/pricing" → row UtmSource ""; no Set-Cookie at all */
+}
+
 func TestAnonID(t *testing.T) {
 	for cookie, want := range map[string]string{"growth_anon=" + uuidA: uuidA, "growth_anon=nope": "", "": ""} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -154,15 +182,16 @@ func TestAnonID(t *testing.T) {
 	}
 }
 ```
-Write the three stub-commented tests out in full in the same style.
+Write every stub-commented test out in full in the same style. Existing tests that assert a stored `RefHost` keep passing because their refs are external hosts.
 
 - [ ] **Step 2: Run, expect FAIL** — `args="-run 'TestIngest_|TestAnonID'"` → build failure (`postW`, `AnonID` undefined); after adding only `postW`, the new assertions fail.
 
 - [ ] **Step 3: Implement**
 - Decode into `ingestBody`. After computing `now`: `shift := time.Duration(0); if body.Sent > 0 { shift = now.Sub(time.UnixMilli(body.Sent)) }`; for an item with `At != 0` use `clampAt(time.UnixMilli(w.At).Add(shift).UnixMilli(), now)`; `At == 0` stays `now`.
 - UTM per field: explicit item field if non-empty, else the query value from `path`.
-- `cookie.go`: `AnonID` returns the cookie value when it matches `uuidRE`, else `""`. `setAnonCookie` uses `http.SetCookie(c.Writer, &http.Cookie{Name: anonCookie, Value: anon, Path: "/", Domain: viper.GetString("growth.cookie_domain"), MaxAge: 400*24*3600, SameSite: http.SameSiteLaxMode, Secure: c.Request.TLS != nil})`.
-- In `ingest`, after the rate limiter: when not GPC, `first := valid[0].Anon`; if `uuidRE.MatchString(first) && AnonID(c) != first` call `setAnonCookie`. Headers must be written before `c.Status(204)` runs (it is deferred, so this holds).
+- External ref and touch exactly as spec D4: `internalHost(refHost, reqHost, domain string) bool` (reqHost from `c.Request.Host` with `net.SplitHostPort` when it has a port; domain = `strings.TrimPrefix(viper.GetString("growth.cookie_domain"), ".")`, lower-cased). `cur, have := readTouch(c)` unless GPC; per item: UTM or external ref → `cur = touch{...}; have = true; started = true`; else if `have` copy all four fields into the event; else leave them empty. After the loop, if `started && !gpc && cur.encode() != <request cookie value>` → `setCookie(c, touchCookie, cur.encode(), 30*24*3600)`. `encode` = `url.Values{"s": {..}, "m": {..}, "c": {..}, "r": {..}}.Encode()`; `readTouch` parses with `url.ParseQuery`.
+- `cookie.go`: `AnonID` returns the cookie value when it matches `uuidRE`, else `""`. `setCookie` uses `http.SetCookie(c.Writer, &http.Cookie{Name: name, Value: value, Path: "/", Domain: viper.GetString("growth.cookie_domain"), MaxAge: maxAge, SameSite: http.SameSiteLaxMode, Secure: c.Request.TLS != nil})`.
+- In `ingest`, after the rate limiter: when not GPC, `first := valid[0].Anon`; if `uuidRE.MatchString(first) && AnonID(c) != first` call `setCookie(c, anonCookie, first, 400*24*3600)`. Headers must be written before `c.Status(204)` runs (it is deferred, so this holds).
 - `growth_config.yml`: template with `growth:` → `cookie_domain: ""` (comment: e.g. ".example.com" shares the anon id across subdomains; empty = this host only) and `secret: "YOUR_GROWTH_SECRET_AT_LEAST_32_BYTES"` (comment: signs handoff tokens, Task 3), plus the standard security note.
 
 - [ ] **Step 4: Run, expect PASS** — same args, then full suite `args=""` → PASS.
@@ -246,7 +275,7 @@ func TestToken_Secret(t *testing.T) {
 - Modify: `growth/compute_test.go`, `growth/report_test.go`, `growth/handlers_test.go`
 
 **Interfaces:**
-- Produces: `Query.Users map[string]map[string]string` (user id → key → value); `type UsersFunc func(ctx context.Context, userIDs []string) (map[string]map[string]string, error)`; `func Users(fn UsersFunc)`; `var ErrNoUsers`; `personDim(dim, key string, mine []*Event, reached []int, users map[string]map[string]string) string`.
+- Produces: `Query.Users map[string]map[string]string` (user id → key → value); `type UsersFunc func(ctx context.Context, userIDs []string) (map[string]map[string]string, error)`; `func Users(fn UsersFunc)`; `var ErrNoUsers`; `var usersChunk = 1000`; `personDim(dim, key string, mine []*Event, reached []int, users map[string]map[string]string) string`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -273,7 +302,7 @@ func TestCompute_UserDims(t *testing.T) {
 Oracle: add `users map[string]map[string]string` to `fixture`; in `genFixture`, after the event loop (so existing fixtures keep their events), for each person `i` with a user id set `fx.users[fmt.Sprint(1000+i)] = map[string]string{"plan": pick("", "gold", "silver")}` — keys are bare user ids, as in `fx.links` values. `oracle` gets `who` into `keyOf(dim, who, walk)`: for `user.<k>` return `q.Users[strings.TrimPrefix(who, "u:")][k]` when `who` starts with `u:` and the value is non-empty, else `"unknown"`. `TestComputeOracle_RandomFixtures` sets `q.Users = c.fx.users`, adds `"user.plan"` to the group list and one more filter run with `{"user.plan": "gold"}`; `TestComputeProperty_ShuffleInvariant` adds `"user.plan"` with `Users: fx.users`.
 
 `report_test.go` (DB): a funnel with steps `a`→`b`; stored events: user `7` does `a`; anon `p` does `a` together with an event `a` carrying anon `p` and user `8` (creates the stored link); anon `q` does `a` (query link `q`→`9`).
-- `TestReport_UsersFunc`: `Users(fn)` where fn records its argument and returns `{"7": {"tier": "t1"}, "8": {"tier": "t2"}}`; `Report(ctx, key, Query{..., Group: "user.tier", Links: map[string]string{"q": "9"}, Users: map[string]map[string]string{"7": {"tier": "ignored"}}})` → fn called once with `[]string{"7", "8", "9"}`; groups `t1:1, t2:1, unknown:1`. A second Report with `Group: "source"` → fn not called again.
+- `TestReport_UsersFunc`: `Users(fn)` where fn records its argument and returns `{"7": {"tier": "t1"}, "8": {"tier": "t2"}}`; `Report(ctx, key, Query{..., Group: "user.tier", Links: map[string]string{"q": "9"}, Users: map[string]map[string]string{"7": {"tier": "ignored"}}})` with `usersChunk = 2` (restored in cleanup) → fn called twice, with `[]string{"7", "8"}` then `[]string{"9"}`; groups `t1:1, t2:1, unknown:1`. A second Report with `Group: "source"` → fn not called again.
 - `TestReport_NoUsersFunc`: no fn, `Group: "user.tier"` → `ErrNoUsers`; `Filter: {"user.tier": "t1"}` → `ErrNoUsers`.
 - `TestReport_UsersFuncError`: fn returns `errors.New("boom")` → error wraps it (`assert.ErrorContains(t, err, "boom")`), and it is not `ErrNoUsers`.
 Every Report test using `Users` adds `t.Cleanup(func() { Users(nil) })`.
@@ -285,7 +314,7 @@ Every Report test using `Users` adds `t.Cleanup(func() { Users(nil) })`.
 - [ ] **Step 3: Implement**
 - `validDim`: `user.<k>` with `k != ""` is valid.
 - `personDim(dim, key, mine, reached, users)`: if `k, ok := strings.CutPrefix(dim, "user."); ok` → `uid, isUser := strings.CutPrefix(key, "u:")`; return `users[uid][k]` when `isUser` and non-empty, else `groupUnknown`. Otherwise unchanged. Both call sites in `Compute` pass `key, q.Users`.
-- `report.go`: `usersMu sync.RWMutex`, `usersFn UsersFunc`, `Users(fn)` setter (doc: attributes from the app's own tables, looked up at query time for `user.<key>` group and filter; never copied into growth tables). In `Report`, after the funnel and range checks: `need := strings.HasPrefix(q.Group, "user.") || any filter key with that prefix`; `need && fn == nil` → `ErrNoUsers`. After links are built, when `need`: collect ids from every event's `UserID`, every value of `links` (stored + query), sort + `slices.Compact`, drop `""`; `users, err := fn(ctx, ids)`; error → `fmt.Errorf("growth: users: %w", err)`; `q.Users = users`.
+- `report.go`: `usersMu sync.RWMutex`, `usersFn UsersFunc`, `Users(fn)` setter (doc: attributes from the app's own tables, looked up at query time for `user.<key>` group and filter; never copied into growth tables). In `Report`, after the funnel and range checks: `need := strings.HasPrefix(q.Group, "user.") || any filter key with that prefix`; `need && fn == nil` → `ErrNoUsers`. After links are built, when `need`: collect ids from every event's `UserID`, every value of `links` (stored + query), sort + `slices.Compact`, drop `""`; call `fn` for each chunk of at most `usersChunk` ids and merge the maps into a fresh `q.Users`; any error → `fmt.Errorf("growth: users: %w", err)`.
 - `handlers.go`: `errors.Is(err, ErrNoUsers)` → 400 with the error text.
 
 - [ ] **Step 4: Run, expect PASS** — same args, then full suite → PASS.
@@ -302,7 +331,7 @@ Every Report test using `Users` adds `t.Cleanup(func() { Users(nil) })`.
 
 **Interfaces:**
 - Consumes: `Close(ctx)` (Task 1), `seenMu`/`seen` (writer.go).
-- Produces: `func Forget(ctx context.Context, userID string) (int64, error)`.
+- Produces: `func Forget(ctx context.Context, userID string) (int64, error)`; `var ErrNoUserID = errors.New("growth: empty user id")`.
 
 - [ ] **Step 1: Write the failing tests** (`forget_test.go`, DB; `resetRegistry(); Events("e")`; `bg := context.Background()`)
 ```go
@@ -321,6 +350,14 @@ func TestForget_SharedBrowserKeepsOtherUser(t *testing.T) {
 	assert.Equal(t, [][2]string{{"A", "9"}, {"", "9"}, {"B", ""}}, got)
 	var links []linkRow; require.NoError(t, db.Get().Find(&links).Error)
 	require.Len(t, links, 1); assert.Equal(t, "9", links[0].UserID)
+}
+
+func TestForget_EmptyUserIDDeletesNothing(t *testing.T) {
+	useDB(t); resetRegistry(); Events("e")
+	Track(bg, Event{Name: "e", AnonID: "A"}); Track(bg, Event{Name: "e", AnonID: "B"}); flush()
+	_, err := Forget(bg, "")
+	assert.ErrorIs(t, err, ErrNoUserID)
+	assert.Len(t, storedEvents(t), 2)
 }
 
 func TestForget_FlushesQueueFirst(t *testing.T) {
@@ -344,7 +381,7 @@ func TestForget_RelinkAfterForget(t *testing.T) {
 
 - [ ] **Step 3: Implement**
 - `store.go`: `AnonID` tag gains `;index:idx_growth_anon_id`.
-- `forget.go`: `Close(ctx)` first (return its error); `db.Get()` nil → `fmt.Errorf("growth: database unavailable: %w", db.GetError())`; `g.WithContext(ctx).Transaction(...)` doing the spec's four statements in order (`Pluck("anon_id")` from `linkRow` where `user_id = ?`; delete `eventRow` where `user_id = ?`; if anons non-empty delete `eventRow` where `anon_id IN ? AND user_id = ''`; delete `linkRow` where `user_id = ?`), summing `RowsAffected` of the two event deletes. After commit: under `seenMu`, delete every key whose second element equals `userID`. Doc comment: erases a user's events, the anonymous events of browsers linked to them, and their links; events another user made on a shared browser stay.
+- `forget.go`: `userID == ""` → `ErrNoUserID`; then `Close(ctx)` (return its error); `db.Get()` nil → `fmt.Errorf("growth: database unavailable: %w", db.GetError())`; `g.WithContext(ctx).Transaction(...)` doing the spec's four statements in order (`Pluck("anon_id")` from `linkRow` where `user_id = ?`; delete `eventRow` where `user_id = ?`; if anons non-empty delete `eventRow` where `anon_id IN ? AND user_id = ''`; delete `linkRow` where `user_id = ?`), summing `RowsAffected` of the two event deletes. After commit: under `seenMu`, delete every key whose second element equals `userID`. Doc comment: erases a user's events, the anonymous events of browsers linked to them, and their links; events another user made on a shared browser stay.
 
 - [ ] **Step 4: Run, expect PASS** — same args, then full suite → PASS.
 
@@ -391,7 +428,7 @@ func TestIngest_DropCounters(t *testing.T) {
 
 ---
 
-### Task 7: growth.js — touch, cookie, sent, gt
+### Task 7: growth.js — read the anon cookie, sent, gt
 
 **Files:**
 - Modify: `growth/growth.js` (tracker part only; the `<growth-funnel>` element is unchanged)
@@ -400,9 +437,8 @@ func TestIngest_DropCounters(t *testing.T) {
 - Consumes: wire format of Tasks 2–3 (`sent`, `gt`, `utm_*`), cookie `growth_anon`.
 
 - [ ] **Step 1: Implement** (no JS unit tests exist; verification is Step 2 and the controller's browser run)
-- `cookieDomain = script?.dataset.cookieDomain || ''`. `readCookie(name)` via `document.cookie.split('; ')`. Anon: cookie value if it matches the UUID pattern, else localStorage `growth_anon`, else `uuid()`. Then write localStorage and — unless `navigator.globalPrivacyControl` — the cookie `growth_anon=<v>; Path=/; Max-Age=34560000; SameSite=Lax` + `; Domain=<d>` when set + `; Secure` on https.
-- Touch, localStorage key `growth_touch`, JSON `{utm_source, utm_medium, utm_campaign, ref, exp}`. On load: when the page URL has any non-empty `utm_source|utm_medium|utm_campaign` or `externalRef()` is non-empty, the touch becomes `{page utm values ('' if absent), ref: externalRef(), exp: Date.now() + 30*864e5}` and is saved; else the stored touch if `exp > Date.now()`; else none.
-- Every tracked item: `utm_source`, `utm_medium`, `utm_campaign`, `ref` come from the touch (`''`/omitted when none); `path` stays the current path + search.
+- Anon: `growth_anon` from `document.cookie` if it matches the UUID pattern, else localStorage `growth_anon`, else `uuid()`; save it to localStorage. Never write `document.cookie` (the server is the only cookie writer).
+- No campaign touch in JS: items keep sending `path` (with query) and `ref`; the server keeps the touch.
 - `gt`: on load, if the URL has `gt`, save it to sessionStorage `growth_gt`, delete it from the URL and `history.replaceState(history.state, '', url)`. Pending token = sessionStorage `growth_gt`.
 - `send()`: body `JSON.stringify({ sent: Date.now(), gt: pending || undefined, events: chunk })`; after the first chunk carrying the token is handed to `sendBeacon`/`fetch`, clear the pending token and remove `growth_gt`.
 - Opt-out behaviour unchanged.
@@ -411,7 +447,7 @@ func TestIngest_DropCounters(t *testing.T) {
 
 - [ ] **Step 3: Commit** — `feat(growth.js): last campaign touch, shared anon cookie, clock stamp, handoff token`
 
-- [ ] **Step 4 (controller): real browser run** with the Task 8 example — landing with `?utm_source=tw&utm_campaign=launch`, second page without UTM, reload → stored rows keep `tw/launch`; `document.cookie` has `growth_anon` equal to the stored anon; a `?gt=<token>` visit links the anon to the user and the URL loses `gt`; a page with `Sec-GPC`/opt-out sends nothing identifying.
+- [ ] **Step 4 (controller): real browser run** with the Task 8 example — landing with `?utm_source=tw&utm_campaign=launch`, second page without UTM, reload → stored rows keep `tw/launch` and the browser holds `growth_touch`; after clearing localStorage the anon comes back from the `growth_anon` cookie; a `?gt=<token>` visit links the anon to the user and the URL loses `gt`; opt-out sends nothing.
 
 ---
 
@@ -420,7 +456,7 @@ func TestIngest_DropCounters(t *testing.T) {
 **Files:**
 - Modify: `growth/README.md`, `growth/example/main.go`, `CLAUDE.md` (config table row for Growth: `growth.*` → `growth.cookie_domain`, `growth.secret`; module table row for `growth/growth_config.yml`)
 
-- [ ] **Step 1: README** — replace "growth has no configuration of its own" with the two keys and a pointer to `growth_config.yml`; document `Close` (call in shutdown), `EID`, `AnonID`, `Token` + `gt` links (what the token proves, forwarded links, pages reached by token links must track at least a `page_view`), `Users`/`user.<key>`, `Forget`, the `dropped` counters (per process); wire format gains `sent`, `gt`, `utm_*` (explicit wins over path); the cookie (same-site mounts get `Set-Cookie`; `data-cookie-domain` on the script tag); the D11 conventions: key steps on the server (`Track`/`Facts`) because ad blockers drop 10–30 % of client events, event-time state in `props`, current state via `Users`, refunds as negative `value` or via Facts.
+- [ ] **Step 1: README** — replace "growth has no configuration of its own" with the two keys and a pointer to `growth_config.yml`; document `Close` (call in shutdown), `EID`, `AnonID`, `Token` + `gt` links (what the token proves, forwarded links, pages reached by token links must track at least a `page_view`), `Users`/`user.<key>`, `Forget`, the `dropped` counters (per process); wire format gains `sent`, `gt`, `utm_*` (explicit wins over path); the cookies `growth_anon` (400 days) and `growth_touch` (30 days, last non-direct campaign) — written only by the server, so growth must be mounted on the same site as the pages; `growth.cookie_domain` shares both across subdomains; the D11 conventions: key steps on the server (`Track`/`Facts`) because ad blockers drop 10–30 % of client events, event-time state in `props`, current state via `Users`, refunds as negative `value` or via Facts.
 - [ ] **Step 2: Example** — viper `growth.secret` from a `-secret` flag (default a 32-byte demo string); `/pay` uses `EID("paid", <order id>)` and `AnonID(c)`; `GET /link?uid=42` returns a page link with `?gt=<Token("42", time.Hour)>`; run the server with `http.Server` and on SIGINT/SIGTERM call `srv.Shutdown` then `growth.Close` with a 5 s timeout; the script tag stays `<script src="/growth/growth.js">`.
 - [ ] **Step 3: Check** — `cd growth && LOCAL_OK=1 GOTOOLCHAIN=go1.26.10 GOWORK=off go vet ./... && LOCAL_OK=1 GOTOOLCHAIN=go1.26.10 GOWORK=off go vet -tags example ./example` → no output; full suite → PASS.
 - [ ] **Step 4: Commit** — `docs(growth): accuracy features, config template, example`
