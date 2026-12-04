@@ -30,7 +30,7 @@ type wireEvent struct {
 	Anon   string `json:"anon"`
 	At     int64  `json:"at"` // unix milliseconds; 0 = now
 	Client string `json:"client"`
-	Path   string `json:"path"` // page path with query; utm_* are read from it
+	Path   string `json:"path"` // page path; utm_* are read from its query, the rest is dropped
 	Ref    string `json:"ref"`  // referrer URL; only its host is kept
 
 	UtmSource   string `json:"utm_source"`

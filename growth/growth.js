@@ -49,8 +49,16 @@
     }
   }
 
+  // Only what the server keeps leaves the browser: the path plus utm_* (never the rest of the
+  // query, which may hold login or invite tokens), and the referrer's origin (never its path).
+  function pagePath() {
+    const q = new URLSearchParams();
+    for (const [k, v] of new URLSearchParams(location.search)) if (k.startsWith('utm_')) q.append(k, v);
+    const qs = q.toString();
+    return location.pathname + (qs ? '?' + qs : '');
+  }
   function externalRef() {
-    try { const r = new URL(document.referrer); return r.host === location.host ? '' : document.referrer; } catch { return ''; }
+    try { const r = new URL(document.referrer); return r.host === location.host ? '' : r.origin + '/'; } catch { return ''; }
   }
 
   const growth = {
@@ -59,7 +67,7 @@
       if (optedOut()) return;
       queue.push({
         eid: uuid(), name, anon, at: Date.now(), client: 'web',
-        path: location.pathname + location.search, ref: externalRef(), props: props || undefined,
+        path: pagePath(), ref: externalRef(), props: props || undefined,
       });
       if (queue.length >= MAX_BATCH) send(false);
       else if (!timer) timer = setTimeout(() => send(false), 1000);

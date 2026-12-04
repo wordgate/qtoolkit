@@ -135,6 +135,8 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 - On load it reads `growth_anon` from the cookie (else localStorage, else a new UUID), moves a
   `gt` query parameter into sessionStorage and removes it from the URL, and stamps each batch
   with `sent`. It never writes cookies.
+- It sends only what the server keeps: the page path plus its `utm_*` parameters (the rest of
+  the query, e.g. login or invite tokens, never leaves the browser) and the referrer's origin.
 - `growth.optOut()` / `growth.optIn()` — while opted out nothing is sent.
 - `growth.headers = {Authorization: 'Bearer …'}` — extra headers for report requests.
 - `<growth-funnel funnel from to scope filter group show>` — re-fetches when a query attribute

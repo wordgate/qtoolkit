@@ -33,3 +33,11 @@ func TestMount_ServesECharts(t *testing.T) {
 	assert.Equal(t, "public, max-age=31536000, immutable", w.Header().Get("Cache-Control"))
 	assert.Contains(t, w.Body.String(), "echarts")
 }
+
+// Query strings may hold login or invite tokens; growth.js must not send them.
+func TestGrowthJS_NoRawQueryOrReferrer(t *testing.T) {
+	js := string(growthJS)
+	assert.NotContains(t, js, "location.search, ref")
+	assert.NotContains(t, js, "location.pathname + location.search")
+	assert.NotContains(t, js, ": document.referrer")
+}
