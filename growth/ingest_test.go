@@ -519,6 +519,17 @@ func TestIngest_NoUserCrossSite(t *testing.T) {
 	assert.Empty(t, storedLinks(t))
 }
 
+// App webviews (capacitor://localhost, Tauri) post cross-site with a bearer token, which
+// another site cannot forge: their user stays.
+func TestIngest_UserCrossSiteWithBearer(t *testing.T) {
+	r := useIngest(t, Hooks{UserID: func(*gin.Context) string { return "u1" }})
+	Events("page_view")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Authorization", "Bearer x")
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "u1", rows[0].UserID)
+}
+
 // A token holder must not be able to stitch many browsers to one user in one request.
 func TestIngest_TokenNeedsOneAnon(t *testing.T) {
 	r := useIngest(t, Hooks{})
