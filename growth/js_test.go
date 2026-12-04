@@ -19,4 +19,17 @@ func TestMount_ServesJS(t *testing.T) {
 	assert.Equal(t, "application/javascript; charset=utf-8", w.Header().Get("Content-Type"))
 	assert.Equal(t, "public, max-age=300", w.Header().Get("Cache-Control"))
 	assert.Contains(t, w.Body.String(), "customElements.define('growth-funnel'")
+	assert.Contains(t, w.Body.String(), "'"+echartsFile+"'", "growth.js must load the bundle Mount serves")
+}
+
+func TestMount_ServesECharts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	Mount(r.Group("/growth"), Hooks{})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/growth/echarts-6.1.0-common.min.js", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "application/javascript; charset=utf-8", w.Header().Get("Content-Type"))
+	assert.Equal(t, "public, max-age=31536000, immutable", w.Header().Get("Cache-Control"))
+	assert.Contains(t, w.Body.String(), "echarts")
 }

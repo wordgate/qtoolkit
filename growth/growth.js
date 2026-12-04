@@ -73,30 +73,63 @@
   addEventListener('pagehide', () => send(true));
 
   // ---------- <growth-funnel funnel from to scope filter group> ----------
+  // Charts use the vendored Apache ECharts bundle, loaded on first use so tracking-only
+  // pages never download it. Without it the element still shows the numbers and tables.
+  const ECHARTS = 'echarts-6.1.0-common.min.js';
+  let echartsP = null;
+  const loadECharts = () => echartsP || (echartsP = new Promise((resolve, reject) => {
+    if (window.echarts) return resolve(window.echarts);
+    const s = document.createElement('script');
+    s.src = new URL(ECHARTS, base);
+    s.onload = () => window.echarts ? resolve(window.echarts) : reject(new Error('no echarts'));
+    s.onerror = () => { echartsP = null; reject(new Error('chart library failed to load')); };
+    document.head.append(s);
+  }));
+
+  // Palette validated with the dataviz checker (categorical slots 1-2, light and dark).
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const theme = () => dark.matches
+    ? { ink: '#efefef', ink2: '#9c9c9c', grid: '#303030', axis: '#474747', track: '#1c2a3d', s1: '#338ced', s2: '#e76624', tip: '#262626' }
+    : { ink: '#191919', ink2: '#666666', grid: '#e7e7e7', axis: '#c2c2c2', track: '#e6f0fc', s1: '#257de0', s2: '#f47230', tip: '#ffffff' };
+
   const css = `
-    :host { display: block; font: inherit; color: inherit; }
+    :host { display: block; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919;
+            --ink2: #666; --line: #e7e7e7; --card: #fff; --plane: #f9f9f9; }
+    @media (prefers-color-scheme: dark) { :host { color: #efefef; --ink2: #9c9c9c; --line: #303030; --card: #191919; --plane: #0b0b0b; } }
     :host([hidden]) { display: none; }
-    .err { color: #b3261e; }
-    .muted { opacity: .65; }
-    .step { display: grid; grid-template-columns: minmax(8em, 14em) 1fr; gap: .25em 1em; align-items: center; margin: .35em 0; }
-    .bar { height: 1.4em; background: color-mix(in srgb, currentColor 10%, transparent); border-radius: 3px; position: relative; }
-    .fill { height: 100%; background: #3b6fd8; border-radius: 3px; min-width: 2px; }
-    .stats { grid-column: 2; font-size: .85em; }
-    .daily { display: flex; align-items: flex-end; gap: 2px; height: 48px; margin: 1em 0 .25em; }
-    .day { flex: 1; background: color-mix(in srgb, #3b6fd8 35%, transparent); position: relative; min-height: 1px; }
-    .day > i { position: absolute; bottom: 0; left: 0; right: 0; background: #3b6fd8; }
-    table { border-collapse: collapse; margin-top: 1em; font-size: .9em; }
-    th, td { padding: .2em .6em; text-align: right; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+    [aria-busy=true] > * { opacity: .5; transition: opacity .2s; }
+    .err { color: #dc3c3d; }
+    .muted { color: var(--ink2); }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; margin-bottom: .75rem; }
+    .kpi, figure { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .kpi { padding: .75rem 1rem; }
+    .kpi span { display: block; font-size: .8rem; color: var(--ink2); }
+    .kpi b { display: block; font-size: 1.75rem; font-weight: 600; margin-top: .15rem; }
+    figure { margin: 0 0 .75rem; padding: .75rem 1rem; }
+    figcaption { font-weight: 600; margin-bottom: .25rem; }
+    figcaption small { font-weight: 400; color: var(--ink2); margin-left: .5rem; }
+    .chart { width: 100%; }
+    details { margin-top: .25rem; font-size: .85rem; }
+    summary { cursor: pointer; color: var(--ink2); }
+    table { border-collapse: collapse; margin-top: .5rem; width: 100%; font-variant-numeric: tabular-nums; }
+    th, td { padding: .3rem .6rem; text-align: right; border-bottom: 1px solid var(--line); }
+    th { font-weight: 600; color: var(--ink2); }
     th:first-child, td:first-child { text-align: left; }`;
 
   const pct = x => (x * 100).toFixed(1) + '%';
+  const num = n => n.toLocaleString();
   const dur = s => s == null ? '—' : s < 90 ? s + 's' : s < 5400 ? Math.round(s / 60) + 'm' : s < 172800 ? (s / 3600).toFixed(1) + 'h' : (s / 86400).toFixed(1) + 'd';
+  // Labels are visitor-controlled (utm_source, props.*): escape before any HTML tooltip.
+  const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const el = (tag, attrs, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) k === 'style' ? e.style.cssText = v : e.setAttribute(k, v);
     e.append(...kids);
     return e;
   };
+  const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...head.map(h => el('th', {}, h)))),
+    el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c))))));
+  const figure = (title, note, ...kids) => el('figure', {}, el('figcaption', {}, title, note ? el('small', {}, note) : ''), ...kids);
 
   class GrowthFunnel extends HTMLElement {
     static observedAttributes = ['funnel', 'from', 'to', 'scope', 'filter', 'group'];
@@ -104,6 +137,10 @@
     #out;
     #pending = false;
     #seq = 0;
+    #charts = [];
+    #last = null;
+    #resize = new ResizeObserver(() => this.#charts.forEach(c => c.resize()));
+    #retheme = () => this.#last && this.#draw(this.#last);
 
     constructor() {
       super();
@@ -113,7 +150,16 @@
       this.#root.append(this.#out);
     }
 
-    connectedCallback() { this.#schedule(); }
+    connectedCallback() {
+      this.#resize.observe(this);
+      dark.addEventListener('change', this.#retheme);
+      this.#schedule();
+    }
+    disconnectedCallback() {
+      this.#resize.disconnect();
+      dark.removeEventListener('change', this.#retheme);
+      this.#dispose();
+    }
     attributeChangedCallback(_, oldVal, newVal) { if (oldVal !== newVal) this.#schedule(); }
 
     // Batch several attribute changes into one request.
@@ -132,13 +178,17 @@
         if (v) url.searchParams.set(a, v);
       }
       const seq = ++this.#seq;
-      this.#out.setAttribute('aria-busy', 'true');
+      this.#out.setAttribute('aria-busy', 'true'); // the previous render stays, dimmed
       try {
-        const res = await fetch(url, { credentials: 'include', headers: growth.headers });
+        const [res, ec] = await Promise.all([
+          fetch(url, { credentials: 'include', headers: growth.headers }),
+          loadECharts().catch(() => null),
+        ]);
         const data = await res.json().catch(() => ({}));
         if (seq !== this.#seq) return;
         if (!res.ok) throw new Error(data.error || res.status + ' ' + res.statusText);
-        this.#show(this.#render(data));
+        this.#last = { r: data, ec };
+        this.#draw(this.#last);
       } catch (e) {
         if (seq === this.#seq) this.#show(el('p', { class: 'err' }, 'Could not load funnel: ' + e.message));
       } finally {
@@ -146,39 +196,104 @@
       }
     }
 
-    #show(node) { this.#out.replaceChildren(node); }
+    #dispose() { this.#charts.forEach(c => c.dispose()); this.#charts = []; }
+    #show(node) { this.#dispose(); this.#out.replaceChildren(node); }
 
-    #render(r) {
-      const first = r.steps[0]?.count || 0;
+    #draw({ r, ec }) {
+      const t = theme();
+      const steps = r.steps || [], daily = r.daily || [], groups = r.groups || [];
+      const first = steps[0]?.count || 0, last = steps.at(-1);
       const frag = el('div', { part: 'report' });
-      for (const [i, s] of r.steps.entries()) {
-        const w = first ? s.count / first : 0;
-        frag.append(el('div', { class: 'step' },
-          el('strong', {}, s.label),
-          el('div', { class: 'bar', role: 'img', 'aria-label': `${s.label}: ${s.count}` },
-            el('div', { class: 'fill', style: `width:${(w * 100).toFixed(2)}%` })),
-          el('span', { class: 'stats muted' },
-            `${s.count.toLocaleString()} · ${pct(s.rateFromFirst)} of first` +
-            (i ? ` · ${pct(s.rateFromPrev)} of previous · median ${dur(s.medianSecFromPrev)}` : ''))));
-      }
-      if (r.value) frag.append(el('p', {}, 'Value: ' + r.value.toLocaleString()));
+      const plots = []; // [container, option] pairs, initialised once in the DOM
 
-      const peak = Math.max(1, ...r.daily.map(d => d.entered));
-      const strip = el('div', { class: 'daily', role: 'img', 'aria-label': 'Entered and completed per day' });
-      for (const d of r.daily) {
-        const bar = el('div', { class: 'day', title: `${d.date}: ${d.entered} entered, ${d.completed} completed`, style: `height:${d.entered / peak * 100}%` },
-          el('i', { style: `height:${d.entered ? d.completed / d.entered * 100 : 0}%` }));
-        strip.append(bar);
-      }
-      if (r.daily.length) frag.append(strip, el('div', { class: 'muted' }, `${r.daily[0].date} – ${r.daily.at(-1).date} (UTC, by entry day)`));
+      const kpi = (label, value) => el('div', { class: 'kpi' }, el('span', {}, label), el('b', {}, value));
+      frag.append(el('div', { class: 'kpis' },
+        kpi('Entered', num(first)),
+        kpi('Completed', num(last?.count || 0)),
+        kpi('Conversion', first ? pct(last.rateFromFirst) : '—'),
+        ...(r.value ? [kpi('Value', num(r.value))] : [])));
 
-      if (r.groups.length) {
-        const head = el('tr', {}, el('th', {}, this.getAttribute('group') || ''), ...r.steps.map(s => el('th', {}, s.label)), el('th', {}, 'Conv.'));
-        const rows = r.groups.map(g => el('tr', {}, el('td', {}, g.key), ...g.steps.map(c => el('td', {}, c.toLocaleString())),
-          el('td', {}, g.steps[0] ? pct(g.steps.at(-1) / g.steps[0]) : '—')));
-        frag.append(el('table', {}, el('thead', {}, head), el('tbody', {}, ...rows)));
+      const common = {
+        animationDuration: 300,
+        textStyle: { fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif', color: t.ink2 },
+        tooltip: { backgroundColor: t.tip, borderColor: t.grid, textStyle: { color: t.ink }, confine: true },
+      };
+      const plot = (height, option) => {
+        const div = el('div', { class: 'chart', style: `height:${height}px` });
+        plots.push([div, { ...common, ...option, tooltip: { ...common.tooltip, ...option.tooltip } }]);
+        return div;
+      };
+
+      // Steps: one horizontal bar per step on a track of the whole entry count.
+      const stepTable = table(['Step', 'People', 'Of first', 'Of previous', 'Median from previous'],
+        steps.map((s, i) => [s.label, num(s.count), pct(s.rateFromFirst), i ? pct(s.rateFromPrev) : '—', dur(s.medianSecFromPrev)]));
+      frag.append(figure('Steps', 'people who reached each step', ec && steps.length ? plot(steps.length * 48 + 24, {
+        grid: { left: 8, right: 120, top: 8, bottom: 8, containLabel: true },
+        xAxis: { type: 'value', max: Math.max(first, 1), show: false },
+        yAxis: { type: 'category', inverse: true, data: steps.map(s => s.label), axisLine: { show: false }, axisTick: { show: false },
+                 axisLabel: { color: t.ink, fontSize: 13, width: 160, overflow: 'truncate' } },
+        tooltip: { trigger: 'item', formatter: p => {
+          const s = steps[p.dataIndex];
+          return `<b>${num(s.count)}</b> ${esc(s.label)}<br>${pct(s.rateFromFirst)} of first` +
+            (p.dataIndex ? `<br>${pct(s.rateFromPrev)} of previous · median ${dur(s.medianSecFromPrev)}` : '');
+        } },
+        series: [{ type: 'bar', data: steps.map(s => s.count), barWidth: 24, itemStyle: { color: t.s1, borderRadius: [0, 4, 4, 0] },
+                   showBackground: true, backgroundStyle: { color: t.track, borderRadius: 4 },
+                   label: { show: true, position: 'right', color: t.ink, formatter: p => `${num(p.value)}  ${pct(steps[p.dataIndex].rateFromFirst)}` },
+                   emphasis: { itemStyle: { opacity: .85 } } }],
+      }) : '', el('details', ec ? {} : { open: '' }, el('summary', {}, 'Table'), stepTable)));
+
+      // Daily: entered vs completed by entry day.
+      if (daily.length) {
+        const range = `${daily[0].date} – ${daily.at(-1).date}, UTC, by entry day`;
+        const dots = daily.length <= 14;
+        frag.append(figure('Per day', range, ec ? plot(240, {
+          color: [t.s1, t.s2],
+          legend: { top: 0, right: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 3, textStyle: { color: t.ink2 } },
+          grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
+          tooltip: { trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.axis } } },
+          xAxis: { type: 'category', boundaryGap: false, data: daily.map(d => d.date.slice(5)),
+                   axisLine: { lineStyle: { color: t.axis } }, axisTick: { show: false }, axisLabel: { color: t.ink2, hideOverlap: true } },
+          yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: t.grid } }, axisLabel: { color: t.ink2 } },
+          series: [
+            { name: 'Entered', type: 'line', data: daily.map(d => d.entered), showSymbol: dots, symbolSize: 8, lineStyle: { width: 2 },
+              areaStyle: { opacity: .1 }, itemStyle: { borderColor: t.tip, borderWidth: 2 } },
+            { name: 'Completed', type: 'line', data: daily.map(d => d.completed), showSymbol: dots, symbolSize: 8, lineStyle: { width: 2 },
+              itemStyle: { borderColor: t.tip, borderWidth: 2 } },
+          ],
+        }) : '', el('details', ec ? {} : { open: '' }, el('summary', {}, 'Table'),
+          table(['Day', 'Entered', 'Completed'], daily.map(d => [d.date, num(d.entered), num(d.completed)])))));
       }
-      return frag;
+
+      // Groups: conversion per group, ranked; the table keeps every count.
+      if (groups.length) {
+        const name = this.getAttribute('group') || 'group';
+        const conv = g => g.steps[0] ? g.steps.at(-1) / g.steps[0] : 0;
+        const ranked = [...groups].sort((a, b) => conv(b) - conv(a) || b.steps[0] - a.steps[0]).slice(0, 15);
+        frag.append(figure('Conversion by ' + name, groups.length > 15 ? 'top 15 by conversion' : '', ec ? plot(ranked.length * 34 + 16, {
+          grid: { left: 8, right: 110, top: 8, bottom: 8, containLabel: true },
+          xAxis: { type: 'value', max: 1, show: false },
+          yAxis: { type: 'category', inverse: true, data: ranked.map(g => g.key), axisLine: { show: false }, axisTick: { show: false },
+                   axisLabel: { color: t.ink, width: 160, overflow: 'truncate' } },
+          tooltip: { trigger: 'item', formatter: p => {
+            const g = ranked[p.dataIndex];
+            return `<b>${pct(conv(g))}</b> ${esc(g.key)}<br>${num(g.steps.at(-1))} of ${num(g.steps[0])} completed`;
+          } },
+          series: [{ type: 'bar', data: ranked.map(conv), barWidth: 18, itemStyle: { color: t.s1, borderRadius: [0, 4, 4, 0] },
+                     showBackground: true, backgroundStyle: { color: t.track, borderRadius: 4 },
+                     label: { show: true, position: 'right', color: t.ink,
+                              formatter: p => `${pct(p.value)}  (${num(ranked[p.dataIndex].steps[0])})` } }],
+        }) : '', table([name, ...steps.map(s => s.label), 'Conv.'],
+          groups.map(g => [g.key, ...g.steps.map(num), g.steps[0] ? pct(conv(g)) : '—']))));
+      }
+
+      if (!first) frag.append(el('p', { class: 'muted' }, 'Nobody entered this funnel in the range.'));
+      this.#show(frag);
+      for (const [div, option] of plots) {
+        const chart = ec.init(div, null, { renderer: 'canvas' });
+        chart.setOption(option);
+        this.#charts.push(chart);
+      }
     }
   }
   customElements.define('growth-funnel', GrowthFunnel);

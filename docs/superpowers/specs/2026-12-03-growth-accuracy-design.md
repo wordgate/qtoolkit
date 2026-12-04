@@ -89,3 +89,7 @@ Returns events deleted. Also removes `(anon, X)` pairs from the writer's in-proc
 ## Public API added
 
 `Close`, `EID`, `AnonID`, `Token`, `Users` + `UsersFunc`, `Forget`, `Query.Users`, errors `ErrNoSecret`, `ErrNoUsers`, `ErrNoUserID`. Cookies `growth_anon`, `growth_touch`. Config keys `growth.cookie_domain`, `growth.secret`.
+
+## Report charts (owner request, 2026-12-04)
+
+`<growth-funnel>` draws its report with Apache ECharts 6.1.0 ("common" bundle: line, bar, legend, tooltip; Apache-2.0, LICENSE and NOTICE kept in `growth/assets/echarts/`). Ruling: the bundle is embedded and served by `Mount` at `<group>/echarts-6.1.0-common.min.js` (immutable cache), not loaded from a CDN, because public CDNs are unreliable from mainland China and add a third-party request to admin pages. It is loaded only when a `<growth-funnel>` connects; if it fails to load, the element shows the numbers and tables. Tooltips are HTML, so every visitor-controlled string (group keys, step labels) is escaped before it is inserted.

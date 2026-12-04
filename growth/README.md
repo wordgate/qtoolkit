@@ -2,7 +2,9 @@
 
 Event tracking and conversion funnels for WordGate products: define funnels in Go,
 record events from the server (`Track`) and from clients (`POST /growth/t`), and show
-reports with one embedded script (`growth.js`) — no build step, no chart library.
+reports with one embedded script (`growth.js`) — no build step. Charts use a vendored
+[Apache ECharts](https://echarts.apache.org) bundle (`assets/echarts/`, Apache-2.0), served by
+`Mount` and loaded only by pages that show a `<growth-funnel>`.
 
 Storage is MySQL through [`qtoolkit/db`](../db) (`database.dsn`). Two optional keys
 (template: [`growth_config.yml`](growth_config.yml)):
@@ -100,6 +102,7 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
   report JSON (`steps`, `daily`, `value`, `groups`). `to` is inclusive; default last 30 days;
   at most 90 days. `400` for a bad range or too many events, `403`, `404`.
 - `GET /growth.js` — tracker and `<growth-funnel>`.
+- `GET /echarts-6.1.0-common.min.js` — the chart library, cached for a year.
 
 ### Ingest wire format (native apps)
 
@@ -135,6 +138,9 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 - `growth.optOut()` / `growth.optIn()` — while opted out nothing is sent.
 - `growth.headers = {Authorization: 'Bearer …'}` — extra headers for report requests.
 - `<growth-funnel funnel from to scope filter group>` — re-fetches when an attribute changes.
+  Shows totals (entered, completed, conversion, value), a bar per step, entered and completed
+  per day, and conversion per group, each with a table view; follows the system light/dark
+  setting. Group keys and labels come from visitors and are escaped in tooltips.
 
 ## Accuracy and joining
 
