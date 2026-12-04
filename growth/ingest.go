@@ -90,14 +90,15 @@ func ingest(h Hooks) gin.HandlerFunc {
 		}
 
 		gpc := c.GetHeader("Sec-GPC") == "1"
-		// Cookies are written only for same-site requests: any page can POST here, and a
-		// cross-site one must not be able to plant an anon id or a campaign touch.
-		writeCookies := !gpc && c.GetHeader("Sec-Fetch-Site") != "cross-site"
+		// Any page can POST here. A cross-site one must not be able to plant an anon id or a
+		// campaign touch, nor link an anon id of its choice to the visitor's logged-in user.
+		crossSite := c.GetHeader("Sec-Fetch-Site") == "cross-site"
+		writeCookies := !gpc && !crossSite
 		var scope, user string
 		if h.Scope != nil {
 			scope = h.Scope(c)
 		}
-		if h.UserID != nil && !gpc {
+		if h.UserID != nil && !gpc && !crossSite {
 			user = h.UserID(c)
 		}
 		device, os := parseUA(ua)

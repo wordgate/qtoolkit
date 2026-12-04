@@ -507,6 +507,18 @@ func TestIngest_NoCookiesCrossSite(t *testing.T) {
 	assert.Len(t, storedEvents(t), 1) // the event itself still counts
 }
 
+// A cross-site page can make a logged-in browser post events with an anon id of its choice;
+// the request's user must not be applied, or that anon would be linked to the victim.
+func TestIngest_NoUserCrossSite(t *testing.T) {
+	r := useIngest(t, Hooks{UserID: func(*gin.Context) string { return "victim" }})
+	Events("page_view")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site")
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Empty(t, rows[0].UserID)
+	assert.Empty(t, storedLinks(t))
+}
+
 // A token holder must not be able to stitch many browsers to one user in one request.
 func TestIngest_TokenNeedsOneAnon(t *testing.T) {
 	r := useIngest(t, Hooks{})
