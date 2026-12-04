@@ -37,6 +37,9 @@ const page = `<!doctype html><meta charset=utf-8><title>growth demo</title>
 <p><button id=pricing>View pricing</button> <button id=pay>Pay</button>
 <button id=login>Log in as user 42</button> <button id=out>Opt out</button></p>
 <growth-funnel funnel="checkout" group="source"></growth-funnel>
+<h2>Funnel only, custom colors</h2>
+<growth-funnel funnel="checkout" show="funnel" style="--growth-bg:#0f2a24;--growth-border:#0f2a24;
+  --growth-text:#e8f5f0;--growth-muted:#9cc5b8;--growth-color:#2fbf8f;--growth-track:#1d4a3f"></growth-funnel>
 <script>
 growth.track('page_view');
 const f = document.querySelector('growth-funnel');

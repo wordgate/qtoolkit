@@ -137,10 +137,26 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
   with `sent`. It never writes cookies.
 - `growth.optOut()` / `growth.optIn()` — while opted out nothing is sent.
 - `growth.headers = {Authorization: 'Bearer …'}` — extra headers for report requests.
-- `<growth-funnel funnel from to scope filter group>` — re-fetches when an attribute changes.
-  Shows totals (entered, completed, conversion, value), a bar per step, entered and completed
-  per day, and conversion per group, each with a table view; follows the system light/dark
-  setting. Group keys and labels come from visitors and are escaped in tooltips.
+- `<growth-funnel funnel from to scope filter group show>` — re-fetches when a query attribute
+  changes. Parts: `totals` (entered, completed, conversion, value), `funnel` (a bar per step),
+  `daily` (entered and completed per day), `groups` (conversion per group); each chart has a
+  table view. `show` lists the parts to display, e.g. `show="funnel"`; absent = all. Group keys
+  and labels come from visitors and are escaped in tooltips.
+- Colors are CSS custom properties, set on the element or any ancestor; unset ones follow the
+  system light/dark default:
+
+  ```html
+  <growth-funnel funnel="checkout" show="funnel" style="--growth-bg: #0f2a24;
+    --growth-text: #e8f5f0; --growth-color: #2fbf8f; --growth-track: #1d4a3f"></growth-funnel>
+  ```
+
+  | Property | Used for |
+  |---|---|
+  | `--growth-bg`, `--growth-border` | card background and border (`transparent` for none) |
+  | `--growth-text`, `--growth-muted` | labels and values; captions and axes |
+  | `--growth-grid` | gridlines and axis lines |
+  | `--growth-color`, `--growth-color-2` | step and group bars, "entered" line; "completed" line |
+  | `--growth-track` | the bar track (the whole) behind each bar |
 
 ## Accuracy and joining
 

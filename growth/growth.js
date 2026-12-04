@@ -86,34 +86,41 @@
     document.head.append(s);
   }));
 
-  // Palette validated with the dataviz checker (categorical slots 1-2, light and dark).
+  // Colors are CSS custom properties, settable on the element or any ancestor:
+  // --growth-bg, --growth-border, --growth-text, --growth-muted, --growth-grid,
+  // --growth-color, --growth-color-2, --growth-track. The defaults below (palette validated
+  // with the dataviz checker, light and dark) apply when one is unset; the charts read the
+  // resolved values, so CSS is the single source.
   const dark = matchMedia('(prefers-color-scheme: dark)');
-  const theme = () => dark.matches
-    ? { ink: '#efefef', ink2: '#9c9c9c', grid: '#303030', axis: '#474747', track: '#1c2a3d', s1: '#338ced', s2: '#e76624', tip: '#262626' }
-    : { ink: '#191919', ink2: '#666666', grid: '#e7e7e7', axis: '#c2c2c2', track: '#e6f0fc', s1: '#257de0', s2: '#f47230', tip: '#ffffff' };
+  const VARS = ['bg', 'border', 'text', 'muted', 'grid', 'c1', 'c2', 'track'];
 
   const css = `
-    :host { display: block; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919;
-            --ink2: #666; --line: #e7e7e7; --card: #fff; --plane: #f9f9f9; }
-    @media (prefers-color-scheme: dark) { :host { color: #efefef; --ink2: #9c9c9c; --line: #303030; --card: #191919; --plane: #0b0b0b; } }
+    :host { display: block; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--_text);
+      --_bg: var(--growth-bg, #fff); --_border: var(--growth-border, #e7e7e7); --_text: var(--growth-text, #191919);
+      --_muted: var(--growth-muted, #666); --_grid: var(--growth-grid, #e7e7e7); --_c1: var(--growth-color, #257de0);
+      --_c2: var(--growth-color-2, #f47230); --_track: var(--growth-track, #e6f0fc); }
+    @media (prefers-color-scheme: dark) { :host {
+      --_bg: var(--growth-bg, #191919); --_border: var(--growth-border, #303030); --_text: var(--growth-text, #efefef);
+      --_muted: var(--growth-muted, #9c9c9c); --_grid: var(--growth-grid, #303030); --_c1: var(--growth-color, #338ced);
+      --_c2: var(--growth-color-2, #e76624); --_track: var(--growth-track, #1c2a3d); } }
     :host([hidden]) { display: none; }
     [aria-busy=true] > * { opacity: .5; transition: opacity .2s; }
     .err { color: #dc3c3d; }
-    .muted { color: var(--ink2); }
+    .muted { color: var(--_muted); }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; margin-bottom: .75rem; }
-    .kpi, figure { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .kpi, figure { background: var(--_bg); border: 1px solid var(--_border); border-radius: 10px; }
     .kpi { padding: .75rem 1rem; }
-    .kpi span { display: block; font-size: .8rem; color: var(--ink2); }
+    .kpi span { display: block; font-size: .8rem; color: var(--_muted); }
     .kpi b { display: block; font-size: 1.75rem; font-weight: 600; margin-top: .15rem; }
     figure { margin: 0 0 .75rem; padding: .75rem 1rem; }
     figcaption { font-weight: 600; margin-bottom: .25rem; }
-    figcaption small { font-weight: 400; color: var(--ink2); margin-left: .5rem; }
+    figcaption small { font-weight: 400; color: var(--_muted); margin-left: .5rem; }
     .chart { width: 100%; }
     details { margin-top: .25rem; font-size: .85rem; }
-    summary { cursor: pointer; color: var(--ink2); }
+    summary { cursor: pointer; color: var(--_muted); }
     table { border-collapse: collapse; margin-top: .5rem; width: 100%; font-variant-numeric: tabular-nums; }
-    th, td { padding: .3rem .6rem; text-align: right; border-bottom: 1px solid var(--line); }
-    th { font-weight: 600; color: var(--ink2); }
+    th, td { padding: .3rem .6rem; text-align: right; border-bottom: 1px solid var(--_border); }
+    th { font-weight: 600; color: var(--_muted); }
     th:first-child, td:first-child { text-align: left; }`;
 
   const pct = x => (x * 100).toFixed(1) + '%';
@@ -132,7 +139,7 @@
   const figure = (title, note, ...kids) => el('figure', {}, el('figcaption', {}, title, note ? el('small', {}, note) : ''), ...kids);
 
   class GrowthFunnel extends HTMLElement {
-    static observedAttributes = ['funnel', 'from', 'to', 'scope', 'filter', 'group'];
+    static observedAttributes = ['funnel', 'from', 'to', 'scope', 'filter', 'group', 'show'];
     #root;
     #out;
     #pending = false;
@@ -140,7 +147,7 @@
     #charts = [];
     #last = null;
     #resize = new ResizeObserver(() => this.#charts.forEach(c => c.resize()));
-    #retheme = () => this.#last && this.#draw(this.#last);
+    #redraw = () => this.#last && this.#draw(this.#last);
 
     constructor() {
       super();
@@ -152,15 +159,19 @@
 
     connectedCallback() {
       this.#resize.observe(this);
-      dark.addEventListener('change', this.#retheme);
+      dark.addEventListener('change', this.#redraw);
       this.#schedule();
     }
     disconnectedCallback() {
       this.#resize.disconnect();
-      dark.removeEventListener('change', this.#retheme);
+      dark.removeEventListener('change', this.#redraw);
       this.#dispose();
     }
-    attributeChangedCallback(_, oldVal, newVal) { if (oldVal !== newVal) this.#schedule(); }
+    attributeChangedCallback(name, oldVal, newVal) {
+      if (oldVal === newVal) return;
+      if (name === 'show') this.#redraw(); // display only: redraw, no refetch
+      else this.#schedule();
+    }
 
     // Batch several attribute changes into one request.
     #schedule() {
@@ -200,14 +211,18 @@
     #show(node) { this.#dispose(); this.#out.replaceChildren(node); }
 
     #draw({ r, ec }) {
-      const t = theme();
+      const cs = getComputedStyle(this);
+      const t = Object.fromEntries(VARS.map(k => [k, cs.getPropertyValue('--_' + k).trim()]));
+      // show="totals funnel daily groups" (any subset, any order of words); absent = all.
+      const shown = (this.getAttribute('show') || 'totals funnel daily groups').split(/\s+/);
+      const on = part => shown.includes(part);
       const steps = r.steps || [], daily = r.daily || [], groups = r.groups || [];
       const first = steps[0]?.count || 0, last = steps.at(-1);
       const frag = el('div', { part: 'report' });
       const plots = []; // [container, option] pairs, initialised once in the DOM
 
       const kpi = (label, value) => el('div', { class: 'kpi' }, el('span', {}, label), el('b', {}, value));
-      frag.append(el('div', { class: 'kpis' },
+      if (on('totals')) frag.append(el('div', { class: 'kpis' },
         kpi('Entered', num(first)),
         kpi('Completed', num(last?.count || 0)),
         kpi('Conversion', first ? pct(last.rateFromFirst) : '—'),
@@ -215,8 +230,8 @@
 
       const common = {
         animationDuration: 300,
-        textStyle: { fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif', color: t.ink2 },
-        tooltip: { backgroundColor: t.tip, borderColor: t.grid, textStyle: { color: t.ink }, confine: true },
+        textStyle: { fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif', color: t.muted },
+        tooltip: { backgroundColor: t.bg, borderColor: t.grid, textStyle: { color: t.text }, confine: true },
       };
       const plot = (height, option) => {
         const div = el('div', { class: 'chart', style: `height:${height}px` });
@@ -227,46 +242,46 @@
       // Steps: one horizontal bar per step on a track of the whole entry count.
       const stepTable = table(['Step', 'People', 'Of first', 'Of previous', 'Median from previous'],
         steps.map((s, i) => [s.label, num(s.count), pct(s.rateFromFirst), i ? pct(s.rateFromPrev) : '—', dur(s.medianSecFromPrev)]));
-      frag.append(figure('Steps', 'people who reached each step', ec && steps.length ? plot(steps.length * 48 + 24, {
+      if (on('funnel')) frag.append(figure('Steps', 'people who reached each step', ec && steps.length ? plot(steps.length * 48 + 24, {
         grid: { left: 8, right: 120, top: 8, bottom: 8, containLabel: true },
         xAxis: { type: 'value', max: Math.max(first, 1), show: false },
         yAxis: { type: 'category', inverse: true, data: steps.map(s => s.label), axisLine: { show: false }, axisTick: { show: false },
-                 axisLabel: { color: t.ink, fontSize: 13, width: 160, overflow: 'truncate' } },
+                 axisLabel: { color: t.text, fontSize: 13, width: 160, overflow: 'truncate' } },
         tooltip: { trigger: 'item', formatter: p => {
           const s = steps[p.dataIndex];
           return `<b>${num(s.count)}</b> ${esc(s.label)}<br>${pct(s.rateFromFirst)} of first` +
             (p.dataIndex ? `<br>${pct(s.rateFromPrev)} of previous · median ${dur(s.medianSecFromPrev)}` : '');
         } },
-        series: [{ type: 'bar', data: steps.map(s => s.count), barWidth: 24, itemStyle: { color: t.s1, borderRadius: [0, 4, 4, 0] },
+        series: [{ type: 'bar', data: steps.map(s => s.count), barWidth: 24, itemStyle: { color: t.c1, borderRadius: [0, 4, 4, 0] },
                    showBackground: true, backgroundStyle: { color: t.track, borderRadius: 4 },
-                   label: { show: true, position: 'right', color: t.ink, formatter: p => `${num(p.value)}  ${pct(steps[p.dataIndex].rateFromFirst)}` },
+                   label: { show: true, position: 'right', color: t.text, formatter: p => `${num(p.value)}  ${pct(steps[p.dataIndex].rateFromFirst)}` },
                    emphasis: { itemStyle: { opacity: .85 } } }],
       }) : '', el('details', ec ? {} : { open: '' }, el('summary', {}, 'Table'), stepTable)));
 
       // Daily: entered vs completed by entry day.
-      if (daily.length) {
+      if (on('daily') && daily.length) {
         const range = `${daily[0].date} – ${daily.at(-1).date}, UTC, by entry day`;
         const dots = daily.length <= 14;
         frag.append(figure('Per day', range, ec ? plot(240, {
-          color: [t.s1, t.s2],
-          legend: { top: 0, right: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 3, textStyle: { color: t.ink2 } },
+          color: [t.c1, t.c2],
+          legend: { top: 0, right: 0, icon: 'roundRect', itemWidth: 14, itemHeight: 3, textStyle: { color: t.muted } },
           grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
-          tooltip: { trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.axis } } },
+          tooltip: { trigger: 'axis', axisPointer: { type: 'line', lineStyle: { color: t.grid } } },
           xAxis: { type: 'category', boundaryGap: false, data: daily.map(d => d.date.slice(5)),
-                   axisLine: { lineStyle: { color: t.axis } }, axisTick: { show: false }, axisLabel: { color: t.ink2, hideOverlap: true } },
-          yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: t.grid } }, axisLabel: { color: t.ink2 } },
+                   axisLine: { lineStyle: { color: t.grid } }, axisTick: { show: false }, axisLabel: { color: t.muted, hideOverlap: true } },
+          yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: t.grid } }, axisLabel: { color: t.muted } },
           series: [
             { name: 'Entered', type: 'line', data: daily.map(d => d.entered), showSymbol: dots, symbolSize: 8, lineStyle: { width: 2 },
-              areaStyle: { opacity: .1 }, itemStyle: { borderColor: t.tip, borderWidth: 2 } },
+              areaStyle: { opacity: .1 }, itemStyle: { borderColor: t.bg, borderWidth: 2 } },
             { name: 'Completed', type: 'line', data: daily.map(d => d.completed), showSymbol: dots, symbolSize: 8, lineStyle: { width: 2 },
-              itemStyle: { borderColor: t.tip, borderWidth: 2 } },
+              itemStyle: { borderColor: t.bg, borderWidth: 2 } },
           ],
         }) : '', el('details', ec ? {} : { open: '' }, el('summary', {}, 'Table'),
           table(['Day', 'Entered', 'Completed'], daily.map(d => [d.date, num(d.entered), num(d.completed)])))));
       }
 
       // Groups: conversion per group, ranked; the table keeps every count.
-      if (groups.length) {
+      if (on('groups') && groups.length) {
         const name = this.getAttribute('group') || 'group';
         const conv = g => g.steps[0] ? g.steps.at(-1) / g.steps[0] : 0;
         const ranked = [...groups].sort((a, b) => conv(b) - conv(a) || b.steps[0] - a.steps[0]).slice(0, 15);
@@ -274,14 +289,14 @@
           grid: { left: 8, right: 110, top: 8, bottom: 8, containLabel: true },
           xAxis: { type: 'value', max: 1, show: false },
           yAxis: { type: 'category', inverse: true, data: ranked.map(g => g.key), axisLine: { show: false }, axisTick: { show: false },
-                   axisLabel: { color: t.ink, width: 160, overflow: 'truncate' } },
+                   axisLabel: { color: t.text, width: 160, overflow: 'truncate' } },
           tooltip: { trigger: 'item', formatter: p => {
             const g = ranked[p.dataIndex];
             return `<b>${pct(conv(g))}</b> ${esc(g.key)}<br>${num(g.steps.at(-1))} of ${num(g.steps[0])} completed`;
           } },
-          series: [{ type: 'bar', data: ranked.map(conv), barWidth: 18, itemStyle: { color: t.s1, borderRadius: [0, 4, 4, 0] },
+          series: [{ type: 'bar', data: ranked.map(conv), barWidth: 18, itemStyle: { color: t.c1, borderRadius: [0, 4, 4, 0] },
                      showBackground: true, backgroundStyle: { color: t.track, borderRadius: 4 },
-                     label: { show: true, position: 'right', color: t.ink,
+                     label: { show: true, position: 'right', color: t.text,
                               formatter: p => `${pct(p.value)}  (${num(ranked[p.dataIndex].steps[0])})` } }],
         }) : '', table([name, ...steps.map(s => s.label), 'Conv.'],
           groups.map(g => [g.key, ...g.steps.map(num), g.steps[0] ? pct(conv(g)) : '—']))));
