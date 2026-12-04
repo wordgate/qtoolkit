@@ -164,9 +164,9 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 pages. `growth_anon` (the anon id, 400 days) and `growth_touch` (the last non-direct
 campaign: UTM or external referrer host, 30 days) are set by `POST /t`. Cookies are written
 only for requests that are not `Sec-Fetch-Site: cross-site`, and an existing `growth_anon`
-is never overwritten. Cross-site requests without an `Authorization` header also get no user (the
-`UserID` hook is not applied), so another site cannot use the visitor's cookies to link an anon
-id of its choice to them; app webviews that send a bearer token keep their user. `Sec-GPC: 1` disables cookies, anon, user and links. An item with no
+is never overwritten. Cross-site requests are handled as if they had no cookies: the `UserID` hook
+sees only what the request itself carries (an app webview's bearer token), so another site
+cannot use the visitor's session cookie to link an anon id of its choice to them. `Sec-GPC: 1` disables cookies, anon, user and links. An item with no
 UTM and no external referrer inherits the touch, so later pages and return visits keep their
 campaign; a referrer inside the site or `growth.cookie_domain` is not a source.
 

@@ -510,9 +510,9 @@ func TestIngest_NoCookiesCrossSite(t *testing.T) {
 // A cross-site page can make a logged-in browser post events with an anon id of its choice;
 // the request's user must not be applied, or that anon would be linked to the victim.
 func TestIngest_NoUserCrossSite(t *testing.T) {
-	r := useIngest(t, Hooks{UserID: func(*gin.Context) string { return "victim" }})
+	r := useIngest(t, Hooks{UserID: func(c *gin.Context) string { v, _ := c.Cookie("uid"); return v }})
 	Events("page_view")
-	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Cookie", "uid=victim")
 	rows := storedEvents(t)
 	require.Len(t, rows, 1)
 	assert.Empty(t, rows[0].UserID)
@@ -522,12 +522,35 @@ func TestIngest_NoUserCrossSite(t *testing.T) {
 // App webviews (capacitor://localhost, Tauri) post cross-site with a bearer token, which
 // another site cannot forge: their user stays.
 func TestIngest_UserCrossSiteWithBearer(t *testing.T) {
-	r := useIngest(t, Hooks{UserID: func(*gin.Context) string { return "u1" }})
+	r := useIngest(t, Hooks{UserID: func(c *gin.Context) string {
+		if c.GetHeader("Authorization") == "Bearer good" {
+			return "u1"
+		}
+		return ""
+	}})
 	Events("page_view")
-	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Authorization", "Bearer x")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Authorization", "Bearer good")
 	rows := storedEvents(t)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "u1", rows[0].UserID)
+}
+
+// A cross-site page can add any Authorization header itself. A hook that falls back to the
+// session cookie when the bearer token is invalid must not see the visitor's cookies.
+func TestIngest_CrossSiteJunkBearerNoCookieUser(t *testing.T) {
+	r := useIngest(t, Hooks{UserID: func(c *gin.Context) string {
+		if c.GetHeader("Authorization") == "Bearer good" {
+			return "u1"
+		}
+		v, _ := c.Cookie("uid")
+		return v
+	}})
+	Events("page_view")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Authorization", "Bearer junk", "Cookie", "uid=victim")
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Empty(t, rows[0].UserID)
+	assert.Empty(t, storedLinks(t))
 }
 
 // A token holder must not be able to stitch many browsers to one user in one request.
