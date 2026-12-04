@@ -553,6 +553,25 @@ func TestIngest_CrossSiteJunkBearerNoCookieUser(t *testing.T) {
 	assert.Empty(t, storedLinks(t))
 }
 
+// Session middleware ahead of growth reads the cookie before growth can drop it. A plain
+// cross-site POST (no custom header, no preflight) must still get no user.
+func TestIngest_CrossSiteSessionMiddlewareNoUser(t *testing.T) {
+	useIngest(t, Hooks{})
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		if v, err := c.Cookie("uid"); err == nil {
+			c.Set("uid", v)
+		}
+	})
+	Mount(r.Group("/growth"), Hooks{UserID: func(c *gin.Context) string { return c.GetString("uid") }})
+	Events("page_view")
+	post(r, body(anonItem("page_view", uuidA)), "Sec-Fetch-Site", "cross-site", "Cookie", "uid=victim")
+	rows := storedEvents(t)
+	require.Len(t, rows, 1)
+	assert.Empty(t, rows[0].UserID)
+	assert.Empty(t, storedLinks(t))
+}
+
 // A token holder must not be able to stitch many browsers to one user in one request.
 func TestIngest_TokenNeedsOneAnon(t *testing.T) {
 	r := useIngest(t, Hooks{})

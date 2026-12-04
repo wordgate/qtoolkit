@@ -55,15 +55,17 @@ var (
 func ingest(h Hooks) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer c.Status(http.StatusNoContent)
-		// Any page can POST here, and the browser attaches the visitor's cookies. A cross-site
-		// request is therefore treated as cookieless before anything reads it: the UserID hook
-		// can only authenticate it from credentials the request itself carries (an app
-		// webview's bearer token), never from an ambient session cookie, and growth reads
-		// neither its anon nor its touch cookie.
+		// Any page can POST here, and the browser attaches the visitor's ambient credentials
+		// (cookies, cached Basic auth). A cross-site request gets a user only when it carries a
+		// bearer token, which no other site can attach for the visitor (app webviews:
+		// capacitor://localhost, Tauri); its cookies are removed so neither the UserID hook nor
+		// growth (anon, touch) reads them. Session middleware that already ran is the app's
+		// concern: the hook must authenticate the bearer token itself (see Hooks.UserID).
 		crossSite := c.GetHeader("Sec-Fetch-Site") == "cross-site"
 		if crossSite {
 			c.Request.Header.Del("Cookie")
 		}
+		bearer := len(c.GetHeader("Authorization")) > 7 && strings.EqualFold(c.GetHeader("Authorization")[:7], "Bearer ")
 		ua := c.GetHeader("User-Agent")
 		raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBody))
 		if err != nil {
@@ -105,7 +107,7 @@ func ingest(h Hooks) gin.HandlerFunc {
 		if h.Scope != nil {
 			scope = h.Scope(c)
 		}
-		if h.UserID != nil && !gpc {
+		if h.UserID != nil && !gpc && (!crossSite || bearer) {
 			user = h.UserID(c)
 		}
 		device, os := parseUA(ua)

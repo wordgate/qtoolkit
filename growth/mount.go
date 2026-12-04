@@ -21,7 +21,10 @@ type Hooks struct {
 	// Scope names the scope (tenant, brand, site) an incoming event belongs to.
 	Scope func(c *gin.Context) string
 	// UserID is the logged-in user from the request's own auth, "" if none.
-	// The request body can never set a user.
+	// The request body can never set a user. It is not called for cross-site requests
+	// (Sec-Fetch-Site: cross-site) unless they carry "Authorization: Bearer ...", and for
+	// those it must authenticate that token itself, never fall back to a session cookie or
+	// to context set by session middleware: a hostile page can add a junk bearer header.
 	UserID func(c *gin.Context) string
 	// Admin returns the scopes this request may read reports for (empty = every
 	// scope); false = forbidden. Without it every report request is forbidden.
