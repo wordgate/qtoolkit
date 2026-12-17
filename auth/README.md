@@ -54,7 +54,9 @@ with an empty `ID` or `Email` is a 500, never a login. Several brands: give each
 and the same address gets separate codes and limits.
 
 `SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
-An error or a panic in `mail` is logged with `slog`; the kit adds neither address nor code, but the text of your error is logged as it is, so keep both out of it. Set up your slog handler.
+An error or a panic in `mail` is logged with `slog`; the address and the code are replaced by `[redacted]` in the text of the error or panic when they appear literally,
+whatever the ASCII case. `mail` must respect its context, or the 30 second limit does not work. Set up your slog handler. GORM's default logger prints failed and slow statements with their parameters, so the typed
+address can reach the SQL log: set `ParameterizedQueries` in your GORM logger if you do not want that.
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
@@ -69,11 +71,16 @@ then all users share one counter: check what it returns first.
 2. Read a size-limited JSON body (Gin's `ShouldBindJSON` has no limit and does not insist on a JSON content type).
 3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** address, not the typed one. The kit folds
    only ASCII case and spaces; a database collation folds more (`é` = `e`), and with the typed address someone who owns
-   a look-alike domain would get a code by mail for the real user. A missing account is counted by what was typed.
+   a look-alike domain would get a code by mail for the real user. A missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
+   `CodeLogin` checks and then answers 422 even when the code is right (a sign-up code may exist for that address).
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
    password; the same 401 or 422 either way.
 5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
-6. `Login`, then `SetCookies` or the body, with `Cache-Control: no-store`.
+6. `Login`, then **look the account up again**: if it is gone, or its ID or password hash differ, or the lookup fails,
+   end the new session and answer 401 (500 for the failed lookup), with no token or cookie sent. A password change
+   between the first lookup and `Login` would otherwise leave a session of the old password (see "Changing a password";
+   `spec/PasswordChange.tla`). So `find` must read the primary database, not a replica. Then `SetCookies` or the body,
+   with `Cache-Control: no-store`.
 7. Mail in the background: sending inside the request takes longer than answering without an account.
 
 
@@ -88,10 +95,10 @@ then all users share one counter: check what it returns first.
   within 10 seconds (double click, lost response).
 - A wrong, expired, killed or never issued code is the same 422, so the answer says nothing about the cause. Redis holds
   a random nonce, not the code, so a redis dump gives no codes.
-- **Account existence is not fully hidden.** `sendCode` answers the same with and without an account, but an address that has
-  one answers 429 after 5 issues an hour, and `loginCode` answers 429 after 10 wrong checks where a missing account
-  always answers 422. Someone who tries enough times can tell. Hide it fully only by counting for the typed address
-  too, which brings back the look-alike problem above; most services accept this.
+- **What a 429 tells.** An address with an account and one without answer the same: both count, with the same
+  limits, in redis, and `SendCode` and `CodeLogin` give the same 200, 422, 429 or 503, in the same time. The one
+  difference is that spellings your database treats as one account share a counter, and spellings of a missing account
+  do not.
 - Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
 - **Known cost:** anyone can use up a stranger's limits by asking for codes or guessing for their address, which blocks
   e-mail login for that address for up to a day. Other ways of signing in are not affected.
