@@ -16,7 +16,7 @@ import (
 // Security review: the README counts attempts per c.ClientIP(). A Gin engine trusts
 // every proxy unless it is told otherwise, so ClientIP is whatever the client writes
 // in X-Forwarded-For, and the limit per IP (100 logins in 15 minutes, 20 codes an
-// hour) counts nothing. No README, example or comment of the kit says so.
+// hour) counts nothing. The README therefore asks for SetTrustedProxies.
 
 // reviewPost sends a form from one fixed address. forwarded is X-Forwarded-For.
 func reviewPost(h http.Handler, path string, form url.Values, forwarded string) int {

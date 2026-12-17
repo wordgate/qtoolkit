@@ -11,10 +11,9 @@ import (
 	"github.com/wordgate/qtoolkit/api"
 )
 
-// Security review: loginPassword and loginCode of the README read a form, call
-// SetCookies and have no cross-site check. The README asks for one 100 lines further
-// down ("Your login route"), but the snippets are what a service copies. A form on
-// another site then signs the visitor in to the attacker's account.
+// Security review: loginPassword and loginCode of the README read a form and have no
+// cross-site check of their own. SetCookies has it, or a form on another site could
+// sign the visitor in to the attacker's account.
 func TestReview_ReadmeLoginAcceptsAnotherSite(t *testing.T) {
 	kit, _, _, r := httpKit(t, nil)
 	hash, err := HashPassword("attacker's own")
@@ -31,18 +30,6 @@ func TestReview_ReadmeLoginAcceptsAnotherSite(t *testing.T) {
 			return
 		}
 		tokens, err := kit.Login(ctx, "attacker")
-		if err != nil {
-			api.Fail(c, err)
-			return
-		}
-		if err := kit.SetCookies(c, tokens); err != nil {
-			api.Fail(c, err)
-			return
-		}
-	})
-
-	r.GET("/login/callback", func(c *gin.Context) { // a social login: the provider sends the visitor here
-		tokens, err := kit.Login(c.Request.Context(), "u")
 		if err != nil {
 			api.Fail(c, err)
 			return
