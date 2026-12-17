@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -410,4 +411,28 @@ func TestRemote_CachedKeysSurviveOutage(t *testing.T) {
 	down.Store(true)
 	_, err = v.Verify(context.Background(), tok)
 	require.NoError(t, err)
+}
+
+// A JWKS may list keys of other types; only ES256 tokens count.
+func TestRemote_OtherAlgorithmRejected(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	url := jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &p384.PublicKey, KeyID: "p384", Algorithm: "ES384", Use: "sig"}}})
+	})
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES384,
+		Key: jose.JSONWebKey{Key: p384, KeyID: "p384"}}, nil)
+	require.NoError(t, err)
+	now := time.Now()
+	raw, err := jwt.Signed(signer).Claims(jwt.Claims{
+		Issuer: "https://accounts.example.com", Subject: "u1", Audience: jwt.Audience{"example"},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(time.Minute)),
+	}).Serialize()
+	require.NoError(t, err)
+
+	_, err = remoteVerifier(t, url).Verify(context.Background(), raw)
+	var e *api.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, http.StatusUnauthorized, e.Code)
 }
