@@ -50,6 +50,12 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 - With an `Authorization` header the cookie is ignored. A request that authenticates with a cookie passes
   `http.CrossOriginProtection`: a state-changing request from another site gets 403, unless its origin is in
   `auth.trusted_origins`. Bearer requests need no such check.
+- **Your login route** calls `SetCookies`, so it must refuse requests from other sites too, or a form on another site
+  can sign the visitor in to the attacker's account (Gin's `ShouldBindJSON` does not insist on a JSON content type). The
+  standard library does it: `cop := http.NewCrossOriginProtection()` once, `if err := cop.Check(c.Request); err != nil`
+  → 403 at the top of the handler. See `example/main.go`.
+- `/auth/refresh` and `/auth/logout` do this themselves, also for a request without cookies: a refresh token in a JSON
+  body or an `Authorization` header marks an app, which another site cannot imitate.
 - The refresh cookie travels on every request to the site (`Path=/` is required by `__Host-`). It is `HttpOnly` and
   rotated on every use.
 - Refresh and logout answer `Cache-Control: no-store`. A refresh that fails with 401 clears the cookies; one that fails

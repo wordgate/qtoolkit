@@ -50,7 +50,15 @@ func main() {
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
 
 	// Log in. A browser asks for cookies, an app takes the tokens from the body.
+	// A route that sets cookies must refuse requests from other sites: a form there
+	// could otherwise sign the visitor in to somebody else's account (ShouldBindJSON
+	// does not insist on a JSON content type).
+	cop := http.NewCrossOriginProtection()
 	r.POST("/login", func(c *gin.Context) {
+		if err := cop.Check(c.Request); err != nil {
+			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
+			return
+		}
 		var in struct {
 			User string `json:"user"`
 		}

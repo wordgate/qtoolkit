@@ -58,7 +58,13 @@ func (k *Kit) Mount(r gin.IRouter) {
 // access cookie.
 type credentials struct {
 	refresh, access string
-	viaCookie       bool
+	refreshInCookie bool // where the answer goes: cookies if the refresh token came in one
+	// An app sends a refresh token in a JSON body or an Authorization header. A
+	// form on another site can send neither, so such a request needs no cross-site
+	// check. Anything else does, even with no cookie at all: SameSite=Lax keeps
+	// our cookies off a cross-site form post, but the response to a top-level
+	// navigation may still set or clear cookies.
+	fromApp bool
 }
 
 func readCredentials(c *gin.Context) credentials {
@@ -73,23 +79,26 @@ func readCredentials(c *gin.Context) credentials {
 		_ = json.NewDecoder(io.LimitReader(c.Request.Body, 4096)).Decode(&body)
 	}
 	cr.refresh = body.RefreshToken
+	cr.fromApp = body.RefreshToken != "" || c.Request.Header.Get("Authorization") != ""
 	if cr.refresh == "" {
 		if ck, err := c.Request.Cookie(refreshName); err == nil && ck.Value != "" {
-			cr.refresh, cr.viaCookie = ck.Value, true
+			cr.refresh, cr.refreshInCookie = ck.Value, true
 		}
 	}
-	if raw, viaCookie, ok := token(c.Request, accessName); ok {
-		cr.access = raw
-		cr.viaCookie = cr.viaCookie || viaCookie
-	}
+	cr.access, _, _ = token(c.Request, accessName)
 	return cr
+}
+
+// crossSite reports whether the request must be refused as a forgery.
+func (cr credentials) crossSite(cop *http.CrossOriginProtection, r *http.Request) bool {
+	return !cr.fromApp && cop.Check(r) != nil
 }
 
 func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		cr := readCredentials(c)
-		if cr.viaCookie && cop.Check(c.Request) != nil {
+		if cr.crossSite(cop, c.Request) {
 			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
 			return
 		}
@@ -112,7 +121,7 @@ func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
 			api.Fail(c, err)
 			return
 		}
-		if cr.viaCookie {
+		if cr.refreshInCookie {
 			k.SetCookies(c, tokens)
 			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
 			return
@@ -128,7 +137,7 @@ func (k *Kit) logout(cop *http.CrossOriginProtection) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		cr := readCredentials(c)
-		if cr.viaCookie && cop.Check(c.Request) != nil {
+		if cr.crossSite(cop, c.Request) {
 			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
 			return
 		}

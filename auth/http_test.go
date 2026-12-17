@@ -393,3 +393,64 @@ func TestMount_OnlyItsRoutes(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"POST /auth/refresh", "POST /auth/logout", "GET /.well-known/jwks.json"}, got)
 }
+
+// A page on another site can submit a form to us. SameSite=Lax keeps our cookies
+// off that request, but the response of a top-level navigation may still set
+// cookies: answering 200 and clearing them would sign the user out.
+func TestCrossSiteWithoutCookies_Is403AndSetsNothing(t *testing.T) {
+	_, _, _, h := httpKit(t, nil)
+	cross := map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+	for _, path := range []string{"/auth/logout", "/auth/refresh"} {
+		t.Run(path, func(t *testing.T) {
+			w := req{path: path, header: cross}.do(h)
+			assert.Equal(t, 403, w.Code, w.Body.String())
+			assert.Empty(t, w.Result().Cookies(), "a forged request must not touch the user's cookies")
+			assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+
+			// the same request as a form would send it: no JSON, no Authorization header
+			w = req{path: path, body: "x=1", header: map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example", "Content-Type": "application/x-www-form-urlencoded"}}.do(h)
+			assert.Equal(t, 403, w.Code)
+			assert.Empty(t, w.Result().Cookies())
+		})
+	}
+	// no browser headers (curl, a server): nothing to protect, same answers as before
+	assert.Equal(t, 200, req{path: "/auth/logout"}.do(h).Code)
+	assert.Equal(t, 401, req{path: "/auth/refresh"}.do(h).Code)
+}
+
+// An app is not a form: a refresh token in a JSON body, or an Authorization header,
+// cannot be sent by another site, so cross-site headers do not matter.
+func TestCrossSite_AppRequestsAreNotChecked(t *testing.T) {
+	k, _, _, h := httpKit(t, nil)
+	cross := map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+	first, p := login(t, k)
+	bearer := map[string]string{"Authorization": "Bearer " + first.AccessToken, "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+	assert.Equal(t, 200, req{path: "/auth/logout", header: bearer}.do(h).Code)
+	assert.True(t, revoked(t, k, p.SessionID))
+
+	second, p2 := login(t, k)
+	assert.Equal(t, 200, req{path: "/auth/logout", body: `{"refresh_token":"` + second.RefreshToken + `"}`, header: cross}.do(h).Code)
+	assert.True(t, revoked(t, k, p2.SessionID))
+}
+
+// The refresh token decides how the answer goes out, not any other cookie.
+func TestRefresh_BodyTokenWinsOverCookies(t *testing.T) {
+	k, _, _, h := httpKit(t, nil)
+	app, _ := login(t, k)
+	browser, _ := login(t, k)
+	w := req{path: "/auth/refresh", body: `{"refresh_token":"` + app.RefreshToken + `"}`, cookies: cookiesOf(browser)}.do(h)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Empty(t, w.Result().Cookies(), "the answer goes where the refresh token came from")
+	data := body(t, w)["data"].(map[string]any)
+	assert.NotEmpty(t, data["access_token"])
+	assert.NotEmpty(t, data["refresh_token"])
+	assert.NotEqual(t, app.RefreshToken, data["refresh_token"])
+
+	// and only the access cookie next to a body token
+	app2, _ := login(t, k)
+	a, _ := cookieNames("")
+	w = req{path: "/auth/refresh", body: `{"refresh_token":"` + app2.RefreshToken + `"}`, cookies: map[string]string{a: browser.AccessToken}}.do(h)
+	require.Equal(t, 200, w.Code)
+	assert.Empty(t, w.Result().Cookies())
+	assert.NotEmpty(t, body(t, w)["data"].(map[string]any)["refresh_token"])
+}
