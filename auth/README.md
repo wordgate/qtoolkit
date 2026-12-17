@@ -35,6 +35,10 @@ service's business; the kit has the pieces for the usual ways. `users` below sta
 `Codes`, and mail codes there. The kit folds only ASCII case and spaces; a database collation folds much more (`é` = `e`).
 With the typed address, someone who owns a look-alike domain gets a code by mail, and the lookup then finds the real user.
 
+**Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
+`X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
+without a proxy in front, or with the addresses of your load balancer.
+
 **Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
 against an empty hash, so that it takes as long as a wrong password:
 

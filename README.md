@@ -8,6 +8,8 @@ This directory contains reusable modules for the WordGate platform. Before using
 - [`tenant`](tenant): one tenant per row, enforced under GORM for every request.
 - [`auth`](auth): passwords, e-mail codes, sessions, social login and Gin middleware.
 
+[`example`](example) is a small service on all of them: copy from it.
+
 The Claude Code plugin gives Claude the generator as a tool (`make_api`) and a skill that says where a change goes:
 
 ```bash
