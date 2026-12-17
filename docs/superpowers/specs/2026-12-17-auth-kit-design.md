@@ -5,8 +5,8 @@ Status: scope and both simplifications approved by the owner on 2026-12-17.
 ## Scope of this plan
 
 Phase 1: passwords, e-mail codes, sessions and tokens, social login, Gin middleware (board items 1, 2, 4, 6).
-Phase 2: TOTP and recovery codes, Casbin (items 3, 7). Item 5 (OIDC provider) waits for the
-first second application and gets its own plan.
+Phase 2: TOTP and recovery codes, Casbin (items 3, 7). Item 5 (OIDC provider) follows phase 1
+with its own spec and plan.
 
 ## Boundary with the CRUD kit (board #2)
 
