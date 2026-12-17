@@ -46,12 +46,7 @@ func (v *Verifier) Optional() gin.HandlerFunc { return v.handler(false) }
 // bearer token cannot be sent by another site on its own, so it needs no check.
 // It panics at setup when auth.trusted_origins holds a bad origin.
 func (v *Verifier) handler(required bool) gin.HandlerFunc {
-	cop := http.NewCrossOriginProtection()
-	for _, o := range viper.GetStringSlice("auth.trusted_origins") {
-		if err := cop.AddTrustedOrigin(o); err != nil {
-			panic(fmt.Sprintf("auth.trusted_origins: invalid origin %q", o))
-		}
-	}
+	cop := newCrossOrigin()
 	cookie, _ := cookieNames(viper.GetString("auth.cookie_domain"))
 
 	return func(c *gin.Context) {
@@ -82,6 +77,19 @@ func (v *Verifier) handler(required bool) gin.HandlerFunc {
 		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), principalKey{}, p))
 		c.Next()
 	}
+}
+
+// newCrossOrigin is the check for requests that authenticate with a cookie:
+// auth.trusted_origins may send them from another origin. It panics when an
+// entry is not an origin.
+func newCrossOrigin() *http.CrossOriginProtection {
+	cop := http.NewCrossOriginProtection()
+	for _, o := range viper.GetStringSlice("auth.trusted_origins") {
+		if err := cop.AddTrustedOrigin(o); err != nil {
+			panic(fmt.Sprintf("auth.trusted_origins: invalid origin %q", o))
+		}
+	}
+	return cop
 }
 
 // token finds the access token. ok is false for an Authorization header that is

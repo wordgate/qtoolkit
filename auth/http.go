@@ -1,0 +1,189 @@
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/spf13/viper"
+	"github.com/wordgate/qtoolkit/api"
+)
+
+var errSessionStore = api.NewError(http.StatusServiceUnavailable, "session store unavailable")
+
+// SetCookies puts the tokens in cookies for a browser: HttpOnly, Secure,
+// SameSite=Lax, Path=/. Without auth.cookie_domain the names carry the __Host-
+// prefix and the cookies have no Domain, as the browser demands for that prefix.
+func (k *Kit) SetCookies(c *gin.Context, t Tokens) {
+	domain := viper.GetString("auth.cookie_domain")
+	access, refresh := cookieNames(domain)
+	setCookie(c, access, t.AccessToken, t.ExpiresIn, domain)
+	setCookie(c, refresh, t.RefreshToken, int(k.sessionTTL.Seconds()), domain)
+}
+
+func clearCookies(c *gin.Context) {
+	domain := viper.GetString("auth.cookie_domain")
+	access, refresh := cookieNames(domain)
+	setCookie(c, access, "", -1, domain)
+	setCookie(c, refresh, "", -1, domain)
+}
+
+func setCookie(c *gin.Context, name, value string, maxAge int, domain string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name: name, Value: value, Path: "/", Domain: domain, MaxAge: maxAge,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// Mount adds POST /auth/refresh, POST /auth/logout and GET /.well-known/jwks.json.
+//
+// A browser sends its refresh token in a cookie and gets new cookies back, with
+// nothing in the body. An app sends {"refresh_token": "..."} and gets the tokens
+// in the body, without cookies. A request that authenticates with a cookie passes
+// http.CrossOriginProtection. Both endpoints answer Cache-Control: no-store.
+func (k *Kit) Mount(r gin.IRouter) {
+	cop := newCrossOrigin()
+	r.POST("/auth/refresh", k.refresh(cop))
+	r.POST("/auth/logout", k.logout(cop))
+	r.GET("/.well-known/jwks.json", func(c *gin.Context) { c.JSON(http.StatusOK, k.keys.jwks()) })
+}
+
+// credentials is what a refresh or logout request carries. A refresh token in the
+// body wins over the one in the cookie, as an Authorization header wins over the
+// access cookie.
+type credentials struct {
+	refresh, access string
+	viaCookie       bool
+}
+
+func readCredentials(c *gin.Context) credentials {
+	var cr credentials
+	domain := viper.GetString("auth.cookie_domain")
+	accessName, refreshName := cookieNames(domain)
+
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if c.Request.Body != nil && strings.HasPrefix(c.ContentType(), "application/json") {
+		_ = json.NewDecoder(io.LimitReader(c.Request.Body, 4096)).Decode(&body)
+	}
+	cr.refresh = body.RefreshToken
+	if cr.refresh == "" {
+		if ck, err := c.Request.Cookie(refreshName); err == nil && ck.Value != "" {
+			cr.refresh, cr.viaCookie = ck.Value, true
+		}
+	}
+	if raw, viaCookie, ok := token(c.Request, accessName); ok {
+		cr.access = raw
+		cr.viaCookie = cr.viaCookie || viaCookie
+	}
+	return cr
+}
+
+func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		cr := readCredentials(c)
+		if cr.viaCookie && cop.Check(c.Request) != nil {
+			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
+			return
+		}
+		tokens, err := Tokens{}, error(errInvalidToken)
+		if cr.refresh != "" {
+			tokens, err = k.Refresh(c.Request.Context(), cr.refresh)
+		}
+		if err != nil {
+			var e *api.Error
+			switch {
+			case errors.As(err, &e) && e.Code == http.StatusUnauthorized:
+				clearCookies(c) // the token is dead: stop sending it
+			case errors.As(err, &e):
+			default:
+				// The store failed, the token may be fine: keep the cookies, so
+				// that a database hiccup does not log the user out.
+				_ = c.Error(err)
+				err = errSessionStore
+			}
+			api.Fail(c, err)
+			return
+		}
+		if cr.viaCookie {
+			k.SetCookies(c, tokens)
+			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
+			return
+		}
+		api.OK(c, gin.H{"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "expires_in": tokens.ExpiresIn})
+	}
+}
+
+// logout ends the session of the refresh token and of the access token it
+// finds; either one is enough, because the access token may have expired. It
+// succeeds, and clears the cookies, when there is nothing to end.
+func (k *Kit) logout(cop *http.CrossOriginProtection) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		cr := readCredentials(c)
+		if cr.viaCookie && cop.Check(c.Request) != nil {
+			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
+			return
+		}
+		ctx := c.Request.Context()
+		var err error
+		if cr.refresh != "" {
+			err = k.revokeByRefreshToken(ctx, cr.refresh)
+		}
+		if err == nil && cr.access != "" {
+			if p, verr := k.Verify(ctx, cr.access); verr == nil {
+				err = k.Revoke(ctx, p.SessionID)
+			}
+		}
+		if err != nil {
+			_ = c.Error(err)
+			api.Fail(c, errSessionStore) // not a success: the session may still be alive
+			return
+		}
+		clearCookies(c)
+		api.OK(c, nil)
+	}
+}
+
+func (k *Kit) revokeByRefreshToken(ctx context.Context, token string) error {
+	hash := sha256.Sum256([]byte(token))
+	return k.store.Tx(ctx, func(tx SessionTx) error {
+		s, _, err := tx.LockByToken(hash)
+		if err != nil || s == nil {
+			return err
+		}
+		return tx.Revoke(s.ID, k.now())
+	})
+}
+
+// RequireLive refuses a request whose session was revoked or has ended, which
+// Required only notices when the access token expires. It reads the store, so
+// use it on routes that cannot wait up to access_ttl. Run it after Required. A
+// store failure is 503, not 401: the session may be fine.
+func (k *Kit) RequireLive() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		p, ok := From(c.Request.Context())
+		if !ok {
+			api.Fail(c, errInvalidToken)
+			return
+		}
+		s, err := k.store.Session(c.Request.Context(), p.SessionID)
+		if err != nil {
+			_ = c.Error(err)
+			api.Fail(c, errSessionStore)
+			return
+		}
+		if s == nil || s.RevokedAt != nil || !k.now().Before(s.ExpiresAt) {
+			api.Fail(c, errInvalidToken)
+			return
+		}
+		c.Next()
+	}
+}
