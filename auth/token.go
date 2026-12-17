@@ -142,8 +142,9 @@ func NewVerifier() (*Verifier, error) {
 	})}, nil
 }
 
-// Verify checks signature, algorithm, issuer, audience and expiry. Every
-// failure is the same 401, so the response says nothing about the cause.
+// Verify checks signature, algorithm, issuer, audience and expiry. Every bad
+// token gets the same 401, so the response says nothing about the cause. A 503
+// means that the remote keys could not be fetched.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Principal, error) {
 	unavailable := false
 	tok, err := v.v.Verify(context.WithValue(ctx, unavailableKey{}, &unavailable), raw)
