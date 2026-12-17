@@ -41,4 +41,16 @@ smallint mediumint int bigint datetime timestamp date`; anything else is an erro
 column. A default that is not letters, digits and `_ . -` is an error too. A column over 768
 characters keeps its length but loses its `unique` or `index` rule (MariaDB cannot index it).
 
+Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
+the tag from what a client must not set. A column whose name looks like a secret (`password`,
+`token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column is
+refused until `--tenant` exists.
+
 `--tenant` is not available yet.
+
+## MCP
+
+`qt mcp [--config config.yml]` serves one tool, `make_api`, over stdio, with the same options as
+the command (`name fields table tenant actions dir dryRun`). The repository root is the working
+directory. There is no DSN argument: for `table` the server reads `database.dsn` from `--config`.
+It returns `{files: [{path, status}]}`, with `content` too for a dry run.

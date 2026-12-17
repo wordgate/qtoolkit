@@ -2,18 +2,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/wordgate/qtoolkit/qt/gen"
 )
 
 func main() {
-	if err := root(os.Stdout).Execute(); err != nil {
+	if err := root(os.Stdout).ExecuteContext(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, "qt:", err)
 		os.Exit(1)
 	}
@@ -23,6 +25,21 @@ func root(out io.Writer) *cobra.Command {
 	cmd := &cobra.Command{Use: "qt", SilenceUsage: true, SilenceErrors: true}
 	cmd.SetOut(out)
 	cmd.AddCommand(makeCmd(out))
+	cmd.AddCommand(mcpCmd())
+	return cmd
+}
+
+func mcpCmd() *cobra.Command {
+	var config string
+	cmd := &cobra.Command{
+		Use:   "mcp",
+		Short: "Serve make_api over stdio; the repository root is the current directory",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return newServer(".", config).Run(cmd.Context(), &mcp.StdioTransport{})
+		},
+	}
+	cmd.Flags().StringVar(&config, "config", "config.yml", "viper config file that holds database.dsn, read only for a table")
 	return cmd
 }
 

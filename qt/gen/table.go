@@ -30,6 +30,8 @@ type column struct {
 // standard are the columns whose reserved Go names are the generator's own.
 var standard = []string{"id", "created_at", "updated_at", "deleted_at", "tenant_id"}
 
+var secretName = regexp.MustCompile(`(?i)password|passwd|secret|token|hash|api_?key|salt|private|credential`)
+
 var (
 	identRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	tableRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -253,8 +255,15 @@ func fromColumn(c column) (*Field, error) {
 
 	f.GoType = goType
 	if c.Name == "tenant_id" {
-		f.Hidden = true // never writable
-		f.GoType = goType
+		return nil, errors.New("tenant rows need the tenant guard, which qt does not generate yet; drop the column from the model by hand or wait for --tenant")
+	}
+	if secretName.MatchString(c.Name) {
+		// Not readable and not writable until the developer decides.
+		f.Hidden = true
+		f.Comment = strings.TrimSpace(f.Comment + " (hidden: the name looks like a secret; add a crud tag to expose it)")
+		if c.Nullable {
+			f.GoType = "*" + goType
+		}
 		return f, nil
 	}
 	f.Crud = "write"

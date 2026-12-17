@@ -95,6 +95,7 @@ func TestFromTable_Errors(t *testing.T) {
 		{"two pks", "courses", with(column{Name: "id2", DataType: "int", ColumnType: "int(11)", Key: "PRI"}), "primary key"},
 		{"column name", "courses", with(column{Name: "a b", DataType: "int", ColumnType: "int(11)"}), "courses.a b"},
 		{"column injection", "courses", with(column{Name: "x`;DROP", DataType: "int", ColumnType: "int(11)"}), "column"},
+		{"tenant column", "courses", with(column{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20)"}), "tenant"},
 		{"table name", "courses; drop", with(), "table"},
 		{"table backtick", "a`b", with(), "table"},
 		{"reserved go name", "courses", with(column{Name: "table_name", DataType: "int", ColumnType: "int(11)"}), "reserved"},
@@ -238,4 +239,27 @@ func TestMake_FromTable(t *testing.T) {
 		assert.Contains(t, model, want)
 	}
 	assert.NotContains(t, model, "\n// injected")
+}
+
+// A table can hold columns that must not travel to a client by default.
+func TestFromTable_SecretLookingColumnsAreHidden(t *testing.T) {
+	cols := append([]column{}, courses...)
+	cols = append(cols,
+		column{Name: "password_hash", DataType: "varchar", ColumnType: "varchar(60)", Len: ni(60)},
+		column{Name: "api_key", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")})
+	m, err := fromTable(t, "Course", "courses", cols)
+	require.NoError(t, err)
+	n := 0
+	for _, f := range m.Fields {
+		if f.Column == "password_hash" || f.Column == "api_key" {
+			n++
+			assert.True(t, f.Hidden)
+			assert.Empty(t, f.Crud)
+			assert.Empty(t, f.Binding)
+			assert.Empty(t, f.Sample)
+			assert.Contains(t, f.Tag(), `json:"-"`)
+			assert.Contains(t, f.Comment, "hidden")
+		}
+	}
+	assert.Equal(t, 2, n)
 }
