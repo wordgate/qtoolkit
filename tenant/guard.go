@@ -1,6 +1,7 @@
 package tenant
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -8,8 +9,10 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -120,7 +123,42 @@ func text(id any) (s string, isText bool) {
 }
 
 type guard struct {
-	owned sync.Map // table name -> whether it has a tenant_id column
+	tables sync.Map // name -> *tenantColumn, nil if the table has none
+}
+
+// tenantColumn is the tenant_id column as the database has it.
+type tenantColumn struct {
+	dataType, columnType, charset string
+	size                          int // in characters
+}
+
+// fits reports whether the column stores id as it is, also without strict mode,
+// where the server cuts, clamps and converts.
+func (c *tenantColumn) fits(id any) bool {
+	s, isText := text(id)
+	if !isText {
+		bits := map[string]int{"tinyint": 8, "smallint": 16, "mediumint": 24, "int": 32, "bigint": 64}[c.dataType]
+		if bits == 0 {
+			return false
+		}
+		var err error
+		if strings.Contains(c.columnType, "unsigned") {
+			_, err = strconv.ParseUint(s, 10, bits)
+		} else {
+			_, err = strconv.ParseInt(s, 10, bits)
+		}
+		return err == nil
+	}
+	if len(s) > c.size || c.charset == "utf8mb4" && !utf8.ValidString(s) || c.charset != "" && c.charset != "utf8mb4" && strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 }) {
+		return false
+	}
+	switch c.dataType {
+	case "char": // drops spaces at the end
+		return !strings.HasSuffix(s, " ")
+	case "binary": // fills up with zeros
+		return len(s) == c.size
+	}
+	return strings.HasPrefix(c.dataType, "var") || strings.HasSuffix(c.dataType, "text") || strings.HasSuffix(c.dataType, "blob")
 }
 
 // scoped runs one of gorm's statement callbacks with the clauses gorm would
@@ -137,7 +175,7 @@ func (gd *guard) scoped(write bool, clauses []string, run func(*gorm.DB)) func(*
 			refuse(d, nil)
 			return
 		}
-		if err := gd.check(d.Statement, write); err != nil {
+		if err := gd.check(stmt, write); err != nil {
 			refuse(d, err)
 			return
 		}
@@ -178,21 +216,27 @@ func (gd *guard) check(stmt *gorm.Statement, write bool) error {
 	case stmt.Schema == nil:
 		return fmt.Errorf("%w: no model", ErrUnsafe)
 	}
+	col, err := gd.lookUp(stmt)
+	if err != nil {
+		return err
+	}
 	if f := column(stmt.Schema); f != nil {
-		if f.DBName != "tenant_id" { // hasTenant could not recognize the table
+		if f.DBName != "tenant_id" || col == nil { // another model of the table could not be recognized
 			return fmt.Errorf("%w: the tenant column of %s must be tenant_id, not %s", ErrUnsafe, stmt.Schema.Table, f.DBName)
 		}
-		_, err := tenantOf(stmt, f)
+		id, err := tenantOf(stmt, f)
+		if err == nil && !col.fits(id) {
+			err = fmt.Errorf("%w: the id does not fit %s.tenant_id, a %s", ErrNoTenant, stmt.Schema.Table, col.columnType)
+		}
 		return err
 	}
 	if write && joinsTenants(stmt.Schema) { // reading is for Preload
 		return fmt.Errorf("%w: the links in %s have no tenant; give them a model with a TenantID", ErrUnsafe, stmt.Schema.Table)
 	}
-	owned, err := gd.hasTenant(stmt)
-	if err == nil && owned {
-		err = fmt.Errorf("%w: %s has a tenant_id, %s does not", ErrUnsafe, stmt.Schema.Table, stmt.Schema.Name)
+	if col != nil {
+		return fmt.Errorf("%w: %s has a tenant_id, %s does not", ErrUnsafe, stmt.Schema.Table, stmt.Schema.Name)
 	}
-	return err
+	return nil
 }
 
 // joinsTenants reports whether s is a join table that gorm made up for a
@@ -209,25 +253,43 @@ func joinsTenants(s *schema.Schema) bool {
 	return false
 }
 
-// hasTenant asks the database whether the table of a model without a tenant has
-// one after all, as with a second, smaller model of the same table.
-func (gd *guard) hasTenant(stmt *gorm.Statement) (bool, error) {
+var tableName = regexp.MustCompile(`^([A-Za-z0-9_$]+\.)?[A-Za-z0-9_$]+$`)
+
+// lookUp asks the database for the tenant_id column of the statement's table. A
+// model without a tenant can have a table with one, as a second, smaller model of
+// the same table. A name that the database would not find as it is written is
+// refused, not taken for a table without a tenant.
+func (gd *guard) lookUp(stmt *gorm.Statement) (*tenantColumn, error) {
 	table := stmt.Schema.Table
-	if owned, ok := gd.owned.Load(table); ok {
-		return owned.(bool), nil
+	if col, ok := gd.tables.Load(table); ok {
+		return col.(*tenantColumn), nil
+	}
+	if !tableName.MatchString(table) {
+		return nil, fmt.Errorf("%w: the table name %q may have letters, digits, _, $ and one dot", ErrUnsafe, table)
 	}
 	db, name, ok := strings.Cut(table, ".")
 	if !ok {
 		db, name = "", table
 	}
-	var n int
-	err := stmt.ConnPool.QueryRowContext(stmt.Context, "SELECT COUNT(*) FROM information_schema.columns "+
-		"WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? AND column_name = 'tenant_id'", db, name).Scan(&n)
-	if err != nil {
-		return false, fmt.Errorf("tenant: looking for %s.tenant_id: %w", table, err)
+	// One row of any column tells that there is a table; the tenant's comes first.
+	var col tenantColumn
+	var found bool
+	err := stmt.ConnPool.QueryRowContext(stmt.Context, "SELECT column_name = 'tenant_id', data_type, column_type, "+
+		"COALESCE(character_set_name, ''), LEAST(COALESCE(character_maximum_length, 0), 65535) FROM information_schema.columns "+
+		"WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? ORDER BY 1 DESC LIMIT 1", db, name).
+		Scan(&found, &col.dataType, &col.columnType, &col.charset, &col.size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: there is no table %s", ErrUnsafe, table)
 	}
-	gd.owned.Store(table, n > 0)
-	return n > 0, nil
+	if err != nil {
+		return nil, fmt.Errorf("tenant: looking for %s.tenant_id: %w", table, err)
+	}
+	own := &col
+	if !found {
+		own = nil
+	}
+	gd.tables.Store(table, own)
+	return own, nil
 }
 
 // stamped writes the tenant into the rows before they are stored. The VALUES

@@ -82,7 +82,8 @@ Rows limited by organisation *and* person (Arbella) are out of scope.
   the tenant or an error (403 by default).
 - Models with a `TenantID` field are scoped; others pass through.
 
-Measured on MariaDB 10.6 and 11.4 with GORM 1.31.2:
+Measured on MariaDB 10.6 and 11.4 with GORM 1.31.2, the rows about conditions, subqueries and the
+id that fits on 10.6 and 11.8:
 
 | Case | Result |
 |---|---|
@@ -92,23 +93,36 @@ Measured on MariaDB 10.6 and 11.4 with GORM 1.31.2:
 | `Save` or upsert with another tenant's id | refused (GORM turns `Save` into an upsert: this overwrote a foreign row without the check) |
 | no tenant, zero tenant, tenant of the wrong type (`"1abc"`) | error, nothing returned |
 | raw SQL, `Table()` without a model, string joins, create from a map | refused unless `tenant.Bypass` |
+| function, arithmetic or literal in a condition (`Where`, `Having`), which the server may run on foreign rows | refused |
+| subquery of another tenant; any subquery in a create, update or delete | refused |
+| tenant id that the real column would cut, clamp or convert | `ErrNoTenant` |
 | raw fragment that reads another table, in `Where`, `Select`, `Order`, `Having`, `Preload`, `gorm.Expr`, or a subquery from the shared handle | refused |
 | fragment that closes the tenant condition's parenthesis (`1=1) OR (1=1`), hides one in a string literal (`title = '(' OR 1=1) OR (title = ')'`) or cuts it with a comment | refused |
 | tenant model on the shared handle: find, count, row, update, create | refused |
 | `AutoMigrate` on the shared handle, models without a tenant on either handle | work |
 
-How fragments are caught: the guard puts a marker comment, random per process, after every
-`SELECT` it builds. The connection wrapper refuses a statement that has a `SELECT` without the
-marker, any other comment, or any quote character: GORM's own statements use placeholders, so a
-quote can only come from a raw fragment. Without literals, counting parentheses per fragment is
-sound. This also turns SQL injection through a concatenated `Where` into an error. The cost is
-below the noise of a local query (1000 queries each, 1.3 to 2.0 ms with and without).
+How fragments are caught: the guard checks the text of each clause before it is sent. It marks
+both ends of every subquery it builds with comments that are random per process and differ per
+tenant, and refuses a `SELECT` without the marks of the same tenant, any other comment, any quote
+character and any non-ASCII byte: GORM's own statements use placeholders, so these can only come
+from a raw fragment. Without literals, counting parentheses per fragment is sound.
+
+That is not enough for conditions. The server may test the caller's condition before the one on
+`tenant_id` (index condition pushdown, constant tables, `HAVING` moved to `WHERE`), so a function
+in it runs on foreign rows and can copy, fail or sleep. A condition is therefore parsed and has to
+consist of plain comparisons between columns of the model and parameters; everything else is
+refused. Rewriting it to `CASE WHEN tenant_id = ? THEN ... END` does not help: the optimizer folds
+the `CASE` away. In writes, which run in strict mode, a comparison that converts a value can fail
+and quote it, so writes take no subqueries and compare a column only with values of its type.
 
 Costs and limits:
 
 - Refused although harmless: `Save` of an unchanged own row, `Association().Append`, nested
   association create, any string literal in a fragment (`title <> ''`). Use `Updates`, create
   children explicitly, pass values as parameters (`title <> ?`).
+- Functions in conditions (`DATE(created_at) = ?`) are refused: use a range, or a stored column.
+- The rules about conditions were tested with attacks on small tables on MariaDB 10.6 and 11.8.
+  This is not a proof for every plan. The time a comparison takes can still depend on foreign rows.
 - **Not stopped**: raw SQL on the shared handle (`g.Raw`, `g.Exec`). `tenant.Lint`, run by the
   generated tests, reports it. The guard prevents mistakes; it is not a sandbox against a
   developer who wants around it.

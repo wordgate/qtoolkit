@@ -111,7 +111,7 @@ func TestGuard_RefusesForeignSelect(t *testing.T) {
 				return db.Clauses(clause.Returning{Columns: []clause.Column{{Name: foreign + " AS title", Raw: true}}}).Create(&Course{Title: "x"})
 			})},
 			// The subquery's own tenant condition is only as good as the parentheses around it.
-			{"widened subquery", where("id IN (? OR 1 = 1) OR 1 = 0", w.A.Model(&Lesson{}).Select("course_id"))},
+			{"widened subquery", where("id IN (? OR TRUE) OR FALSE", w.A.Model(&Lesson{}).Select("course_id"))},
 			{"widened plain subquery", where("EXISTS (? JOIN lessons WHERE lessons.tenant_id = 2)", w.A.Model(&Plain{}).Select("1"))},
 			{"extended subquery", where("EXISTS (?, lessons)", w.A.Model(&Plain{}).Select("1"))},
 		}
@@ -120,11 +120,11 @@ func TestGuard_RefusesForeignSelect(t *testing.T) {
 }
 
 func TestGuard_RefusesEscape(t *testing.T) {
-	const escape = "1=1) OR (1=1"
+	const escape = "TRUE) OR (TRUE"
 	eachMode(t, func(t *testing.T, w *world) {
 		w.refused(t, []attempt{
 			{"where", where(escape)},
-			{"or", find(func(db *gorm.DB) *gorm.DB { return db.Where("id = 0").Or(escape) })},
+			{"or", find(func(db *gorm.DB) *gorm.DB { return db.Where("id IS NULL").Or(escape) })},
 			{"not", find(func(db *gorm.DB) *gorm.DB { return db.Not(escape) })},
 			{"group", func(db *gorm.DB) (any, error) { return where(db.Where(escape))(db) }},
 			{"inline", func(db *gorm.DB) (any, error) {
@@ -137,8 +137,8 @@ func TestGuard_RefusesEscape(t *testing.T) {
 			{"map value", where(map[string]any{"id": gorm.Expr(escape)})},
 			{"pointer expression", where(&clause.Expr{SQL: escape})},
 			{"custom condition", where(rawCondition(escape))},
-			{"named", where("id = @id) OR (1=1", map[string]any{"id": 1})},
-			{"raw column", where(clause.Eq{Column: clause.Column{Name: "1=1) OR (id", Raw: true}, Value: 1})},
+			{"named", where("id = @id) OR (TRUE", map[string]any{"id": 1})},
+			{"raw column", where(clause.Eq{Column: clause.Column{Name: "TRUE) OR (id", Raw: true}, Value: 1})},
 			{"scope", find(func(db *gorm.DB) *gorm.DB {
 				return db.Scopes(func(db *gorm.DB) *gorm.DB { return db.Where(escape) })
 			})},
@@ -156,7 +156,7 @@ func TestGuard_RefusesEscape(t *testing.T) {
 			{"delete", write(func(db *gorm.DB) *gorm.DB { return db.Where(escape).Delete(&Course{}) })},
 			{"delete inline", write(func(db *gorm.DB) *gorm.DB { return db.Delete(&Course{}, escape) })},
 			{"soft delete of rows", write(func(db *gorm.DB) *gorm.DB { return db.Where(escape).Delete(&Note{}) })},
-			{"in a subquery", where("id IN (?)", w.A.Model(&Lesson{}).Select("course_id").Where("1=1) OR (1=1"))},
+			{"in a subquery", where("id IN (?)", w.A.Model(&Lesson{}).Select("course_id").Where(escape))},
 
 			{"comment", where("1=1 -- ")},
 			{"hash comment", where("1=1 #")},
@@ -222,7 +222,7 @@ func TestGuard_AlwaysBuildsWhere(t *testing.T) {
 // "or" without spaces around it is not grouped by gorm.
 func TestGuard_UngroupedOr(t *testing.T) {
 	eachMode(t, func(t *testing.T, w *world) {
-		for _, cond := range []string{"id = 0\nOR\n1 = 1", "id = 0 || 1 = 1", "id = 0 OR(1 = 1)", "id = 0 XOR 1 = 1"} {
+		for _, cond := range []string{"id IS NULL\nOR\nTRUE", "id IS NULL OR(TRUE)"} {
 			var cs []Course
 			if err := w.A.Where(cond).Order("id").Find(&cs).Error; err != nil || titles(cs) != "own one,own two" {
 				t.Errorf("%q: %s, %v", cond, titles(cs), err)
@@ -480,7 +480,7 @@ func TestGuard_RowError(t *testing.T) {
 func TestGuard_Generics(t *testing.T) {
 	w := newWorld(t, "pool")
 	ctx := With(context.Background(), 1)
-	cs, err := gorm.G[Course](w.s).Where("id = ?", 0).Or("1 = 1").Order("id").Find(ctx)
+	cs, err := gorm.G[Course](w.s).Where("id = ?", 0).Or("TRUE").Order("id").Find(ctx)
 	if err != nil || titles(cs) != "own one,own two" {
 		t.Errorf("find: %s, %v", titles(cs), err)
 	}

@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
@@ -13,13 +14,25 @@ import (
 )
 
 // Reading another table inside an expression takes the word SELECT. The guard
-// marks both ends of each SELECT it builds; one without the marks comes from raw
-// SQL or from another handle. The marks cannot be guessed: they differ in each
-// process.
+// marks both ends of each subquery it builds; a SELECT without the marks comes
+// from raw SQL or from another handle. The marks cannot be guessed, they differ in
+// each process, and one tenant's differ from another's.
 var (
-	mark    = "/*tenant:" + rand.Text()[:8] + "*/"
-	endMark = "/*end:" + rand.Text()[:8] + "*/"
+	secret  = rand.Text()
+	endMark = "/*end:" + secret[:8] + "*/"
 )
+
+func mark(stmt *gorm.Statement) string {
+	whose := "nobody"
+	if id, ok := From(stmt.Context); ok {
+		name, _ := text(id)
+		whose = "tenant " + name
+	}
+	return fmt.Sprintf("/*tenant:%.8x*/", sha256.Sum256([]byte(secret+whose)))
+}
+
+// writes reports whether the statement changes rows.
+func writes(stmt *gorm.Statement) bool { return stmt.BuildClauses[0] != "SELECT" }
 
 // checked wraps the builder of one clause. gorm renders each clause on its own,
 // from conditions, columns and values that may all contain raw SQL, so the guard
@@ -49,8 +62,12 @@ func build(name string, c clause.Clause, stmt *gorm.Statement, next clause.Claus
 	table := stmt.Quote(stmt.Schema.Table)
 	switch name {
 	case "SELECT":
-		c.AfterNameExpression = clause.Expr{SQL: mark}
-		return whole(stmt, "SELECT "+mark+" ", "FROM", func() { next(c, stmt) })
+		prefix := "SELECT "
+		if stmt.DB.DryRun { // may become a subquery
+			c.AfterNameExpression = clause.Expr{SQL: mark(stmt)}
+			prefix += mark(stmt) + " "
+		}
+		return whole(stmt, prefix, "FROM", func() { next(c, stmt) })
 	case "FROM": // no joins: the condition covers one table
 		return exactly(stmt, "FROM "+table, func() { next(c, stmt) })
 	case "INSERT":
@@ -59,11 +76,23 @@ func build(name string, c clause.Clause, stmt *gorm.Statement, next clause.Claus
 		return exactly(stmt, "UPDATE "+table, func() { next(c, stmt) })
 	case "DELETE":
 		return exactly(stmt, "DELETE", func() { next(c, stmt) })
+	case "WHERE":
+		return buildWhere(c, stmt, f)
+	case "GROUP BY":
+		return buildGroup(c, stmt, next)
+	case "ORDER BY":
+		tokens, err := scan(stmt, "ORDER BY ", "", func() { next(c, stmt) })
+		return errors.Join(err, noClause(tokens))
+	case "LIMIT", "FOR":
+		start := stmt.SQL.Len()
+		err := whole(stmt, "", "", func() { next(c, stmt) })
+		if got := stmt.SQL.String()[start:]; err == nil && !tail.MatchString(got) {
+			err = fmt.Errorf("unexpected %q", got)
+		}
+		return err
 	}
 	if f != nil {
 		switch name {
-		case "WHERE":
-			return buildWhere(c, stmt, f)
 		case "VALUES":
 			return buildValues(c, stmt, f)
 		case "SET":
@@ -81,8 +110,10 @@ func build(name string, c clause.Clause, stmt *gorm.Statement, next clause.Claus
 	return whole(stmt, "", "", func() { next(c, stmt) })
 }
 
+var tail = regexp.MustCompile(`^(LIMIT \?( OFFSET \?)?|OFFSET \?|FOR UPDATE( NOWAIT| SKIP LOCKED)?|FOR SHARE( NOWAIT| SKIP LOCKED)?|LOCK IN SHARE MODE)$`)
+
 // buildWhere puts the caller's conditions, all of them in one pair of
-// parentheses, behind the tenant's.
+// parentheses, behind the tenant's. f is nil for a model without a tenant.
 func buildWhere(c clause.Clause, stmt *gorm.Statement, f *schema.Field) error {
 	var where clause.Where
 	if c.Expression != nil {
@@ -95,13 +126,24 @@ func buildWhere(c clause.Clause, stmt *gorm.Statement, f *schema.Field) error {
 		return errors.New("only conditions are allowed")
 	}
 
+	if err := conditions(stmt, where.Exprs, false); err != nil {
+		return err
+	}
+	if f == nil {
+		if len(where.Exprs) > 0 {
+			stmt.WriteString("WHERE ")
+			where.Build(stmt)
+		}
+		return nil
+	}
+
 	// gorm refuses to update or delete all rows, but now there always is a
 	// condition: do here what its checkMissingWhereConditions does.
-	conditions := len(where.Exprs)
+	given := len(where.Exprs)
 	if _, ok := stmt.Clauses["soft_delete_enabled"]; ok {
-		conditions--
+		given--
 	}
-	if conditions < 1 && !stmt.AllowGlobalUpdate && !strings.HasPrefix(stmt.SQL.String(), "SELECT") {
+	if given < 1 && !stmt.AllowGlobalUpdate && writes(stmt) {
 		_ = stmt.AddError(gorm.ErrMissingWhereClause)
 		return nil
 	}
@@ -126,18 +168,15 @@ func buildWhere(c clause.Clause, stmt *gorm.Statement, f *schema.Field) error {
 	if len(where.Exprs) == 0 {
 		return nil
 	}
-	if err := wholeEach(stmt, where.Exprs); err != nil {
-		return err
-	}
 	stmt.WriteString(" AND (")
-	defer stmt.WriteByte(')')
-	return whole(stmt, "", "", func() { where.Build(stmt) })
+	where.Build(stmt)
+	return stmt.WriteByte(')')
 }
 
-// wholeEach checks each condition by itself. "1=1) OR (1=1" is balanced inside
+// conditions checks each condition by itself. "TRUE) OR (TRUE" is balanced inside
 // the parentheses that gorm puts around it, and would cancel the conditions next
 // to it, such as the one on deleted_at.
-func wholeEach(stmt *gorm.Statement, exprs []clause.Expression) error {
+func conditions(stmt *gorm.Statement, exprs []clause.Expression, having bool) error {
 	for _, e := range exprs {
 		var inner []clause.Expression
 		switch e := e.(type) {
@@ -148,16 +187,85 @@ func wholeEach(stmt *gorm.Statement, exprs []clause.Expression) error {
 		case clause.NotConditions:
 			inner = e.Exprs
 		default:
-			alone := &gorm.Statement{DB: stmt.DB, Table: stmt.Table, Schema: stmt.Schema, Context: stmt.Context, Clauses: map[string]clause.Clause{}}
-			if err := whole(alone, "", "", func() { e.Build(alone) }); err != nil {
+			alone := scratch(stmt)
+			tokens, err := scan(alone, "", "", func() { e.Build(alone) })
+			if err == nil {
+				err = condition(alone, tokens, having)
+			}
+			if err != nil {
 				return err
 			}
 		}
-		if err := wholeEach(stmt, inner); err != nil {
+		if err := conditions(stmt, inner, having); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func scratch(stmt *gorm.Statement) *gorm.Statement {
+	return &gorm.Statement{DB: stmt.DB, Table: stmt.Table, Schema: stmt.Schema, Context: stmt.Context, Clauses: map[string]clause.Clause{}, BuildClauses: stmt.BuildClauses}
+}
+
+// buildGroup checks the columns and the conditions of HAVING apart from each other.
+func buildGroup(c clause.Clause, stmt *gorm.Statement, next clause.ClauseBuilder) error {
+	group, ok := c.Expression.(clause.GroupBy)
+	if !ok || c.Builder != nil || c.BeforeExpression != nil || c.AfterNameExpression != nil || c.AfterExpression != nil {
+		return errors.New("only columns and conditions are allowed")
+	}
+	if err := conditions(stmt, group.Having, true); err != nil {
+		return err
+	}
+	alone := scratch(stmt)
+	tokens, err := scan(alone, "", "", func() { clause.GroupBy{Columns: group.Columns}.Build(alone) })
+	if err := errors.Join(err, noClause(tokens)); err != nil {
+		return err
+	}
+	next(c, stmt)
+	return nil
+}
+
+// noClause refuses a clause that a fragment adds behind its expression, such as
+// LIMIT ROWS EXAMINED, which counts the rows of every tenant. A word that follows
+// a value has to be an operator. The words that start a clause are refused
+// everywhere, because an operator can also be the name of a column.
+func noClause(tokens []word) error {
+	depth, value := 0, false // whether a value has just ended
+	for _, t := range tokens {
+		upper := strings.ToUpper(t.text)
+		switch {
+		case t.text == "(":
+			depth++
+			value = false
+		case t.text == ")":
+			depth--
+			value = true
+		case depth > 0:
+		case t.name && clauses[upper]:
+			return fmt.Errorf("%s is not allowed here, quote it if it is a column", upper)
+		case t.name && operators[upper]:
+			value = false
+		case t.name && value && !endings[upper]:
+			return fmt.Errorf("%s is not allowed behind a value", upper)
+		default:
+			value = t.name || t.number || t.text == "?"
+		}
+	}
+	return nil
+}
+
+var (
+	operators = set("AND OR XOR NOT IS IN LIKE ESCAPE BETWEEN REGEXP RLIKE DIV MOD COLLATE CASE WHEN THEN ELSE OVER")
+	endings   = set("ASC DESC END")
+	clauses   = set("HAVING WINDOW WITH ORDER LIMIT OFFSET FETCH PROCEDURE INTO FOR LOCK UNION EXCEPT INTERSECT RETURNING")
+)
+
+func set(words string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		m[w] = true
+	}
+	return m
 }
 
 // buildValues writes the tenant into each row, and checks each value by itself:
@@ -232,83 +340,143 @@ func exactly(stmt *gorm.Statement, want string, build func()) error {
 	return nil
 }
 
-// whole runs build and checks that the text it writes after prefix means the
-// same wherever it stands: parentheses and backticks are closed, each parameter
-// has its placeholder, and nothing in it ends the statement, hides a part of it
-// or reads a table. not is "FROM" or ",", which may then only stand in
-// parentheses.
+// whole runs build and checks the text it writes after prefix, see scan.
 func whole(stmt *gorm.Statement, prefix, not string, build func()) error {
+	_, err := scan(stmt, prefix, not, build)
+	return err
+}
+
+type word struct {
+	text     string // an identifier keeps its backticks, so that `(` is no parenthesis
+	arg      any    // the parameter of "?"
+	name     bool   // a word or an identifier
+	number   bool
+	subquery bool
+}
+
+// scan runs build and checks that the text it writes after prefix means the same
+// wherever it stands: parentheses and backticks are closed, each parameter has its
+// placeholder, and nothing in it ends the statement, hides a part of it or reads a
+// table. not is "FROM" or ",", which may then only stand in parentheses.
+func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error) {
 	start, vars := stmt.SQL.Len(), len(stmt.Vars)
 	build()
 	sql, ok := strings.CutPrefix(stmt.SQL.String()[start:], prefix)
 	if !ok {
-		return errors.New("unexpected start")
+		return nil, errors.New("unexpected start")
 	}
 	for i := range len(sql) {
 		if sql[i] >= 0x80 { // a space or half a character, depending on the connection
-			return errors.New("only ASCII is allowed, pass values as parameters")
+			return nil, errors.New("only ASCII is allowed, pass values as parameters")
+		}
+		// The driver may put a number in place of ?, and "?.e1HAVING" is two words.
+		if sql[i] == '?' && i+1 < len(sql) && (sql[i+1] == '.' || letter(sql[i+1])) {
+			return nil, errors.New("a placeholder needs a space behind it")
 		}
 	}
-	depth, placeholders := 0, 0
-	before := byte(0) // the last byte that is not a space
-	for i := 0; i < len(sql); i++ {
-		c, rest := sql[i], sql[i:]
+	args := stmt.Vars[vars:]
+	if n := strings.Count(sql, "?"); n != len(args) {
+		return nil, fmt.Errorf("%d placeholders for %d parameters", n, len(args))
+	}
+	var tokens []word
+	depth := 0
+	for len(sql) > 0 {
+		c, t := sql[0], word{}
 		switch {
-		case c == '(':
-			depth++
-		case c == ')':
-			if depth--; depth < 0 {
-				return errors.New("unbalanced parentheses")
-			}
-		case c == '?':
-			placeholders++
-		case c == ',' && depth == 0 && not == ",":
-			return errors.New("more than one value")
+		case c == ' ', c == '\t', c == '\n', c == '\r':
+			sql = sql[1:]
+			continue
 		case c == '`':
-			n := strings.IndexByte(rest[1:], '`')
-			if n < 1 || strings.HasPrefix(rest[n+2:], "`") || strings.Contains(rest[:n+1], "?") {
-				return errors.New("malformed identifier")
+			n := strings.IndexByte(sql[1:], '`')
+			if n < 1 || strings.HasPrefix(sql[n+2:], "`") || strings.Contains(sql[:n+1], "?") {
+				return nil, errors.New("malformed identifier")
 			}
-			i += n + 1
-		case strings.HasPrefix(rest, endMark):
-			if !strings.HasPrefix(strings.TrimSpace(rest[len(endMark):]), ")") {
-				return errors.New("a subquery needs its own parentheses")
-			}
-			i += len(endMark) - 1
-		case c == '\'', c == '"', c == ';', c == '#', strings.HasPrefix(rest, "--"), strings.HasPrefix(rest, "/*"):
-			return errors.New("literals, comments and semicolons are not allowed, pass values as parameters")
-		case '0' <= c && c <= '9': // "1e1FROM" is a number and a word
-			i += len(number.FindString(rest)) - 1
+			tokens = append(tokens, word{text: sql[:n+2], name: true})
+			sql = sql[n+2:]
+			continue
+		case c == '\'', c == '"', c == ';', c == '#', strings.HasPrefix(sql, "--"), strings.HasPrefix(sql, "/*"):
+			return nil, errors.New("literals, comments and semicolons are not allowed, pass values as parameters")
+		case '0' <= c && c <= '9': // "1.e1FROM" is a number and a word
+			t = word{text: number.FindString(sql), number: true}
 		case letter(c):
 			n := 1
-			for n < len(rest) && letter(rest[n]) {
+			for n < len(sql) && letter(sql[n]) {
 				n++
 			}
-			switch word := strings.ToUpper(rest[:n]); {
-			case word == "SELECT":
-				if before != '(' || !strings.HasPrefix(rest[n:], " "+mark) {
-					return errors.New("a SELECT that the guard did not build")
-				}
-				n += 1 + len(mark)
-			case word == "TABLE", word == not && depth == 0:
-				return fmt.Errorf("%s is not allowed", word)
+			t = word{text: sql[:n], name: true}
+		default:
+			if t = (word{text: operator.FindString(sql)}); t.text == "" { // such as \v, a space, and \N, which is NULL, also in \NHAVING
+				return nil, fmt.Errorf("%q is not allowed", c)
 			}
-			i += n - 1
 		}
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			before = c
+		sql = sql[len(t.text):]
+		switch upper := strings.ToUpper(t.text); {
+		case upper == "(":
+			depth++
+		case upper == ")":
+			if depth--; depth < 0 {
+				return nil, errors.New("unbalanced parentheses")
+			}
+		case upper == "?":
+			t.arg, args = args[0], args[1:]
+		case upper == "SELECT":
+			body, rest, err := subquery(stmt, sql)
+			if err != nil {
+				return nil, err
+			}
+			if len(tokens) == 0 || tokens[len(tokens)-1].text != "(" || !strings.HasPrefix(strings.TrimSpace(rest), ")") {
+				return nil, errors.New("a subquery needs its own parentheses")
+			}
+			t.subquery, t.name, sql, args = true, false, rest, args[strings.Count(body, "?"):]
+		case upper == "TABLE", upper == not && depth == 0:
+			return nil, fmt.Errorf("%s is not allowed here", upper)
 		}
+		tokens = append(tokens, t)
 	}
 	if depth != 0 {
-		return errors.New("unbalanced parentheses")
+		return nil, errors.New("unbalanced parentheses")
 	}
-	if placeholders != len(stmt.Vars)-vars {
-		return fmt.Errorf("%d placeholders for %d parameters", placeholders, len(stmt.Vars)-vars)
-	}
-	return nil
+	return tokens, nil
 }
 
-var number = regexp.MustCompile(`^[0-9]+([eE][0-9]+)?`)
+// subquery cuts the rest of a subquery off sql, which continues behind its SELECT.
+// The guard has checked all of it when it was built, except for where it would
+// stand: IN compares its columns with the rows of every tenant, so these have to
+// be plain, and in a write its comparisons can fail, see convertible.
+func subquery(stmt *gorm.Statement, sql string) (body, rest string, err error) {
+	own := " " + mark(stmt) + " "
+	body, ok := strings.CutPrefix(sql, own)
+	if !ok {
+		return "", "", errors.New("a SELECT that the guard did not build for this tenant")
+	}
+	if writes(stmt) {
+		return "", "", errors.New("INSERT, UPDATE and DELETE take no subquery: read the values first, in the same transaction if it matters")
+	}
+	if !plainColumns.MatchString(body) {
+		return "", "", errors.New("a subquery selects columns, or COUNT, SUM, MIN, MAX or AVG of one")
+	}
+	end := 0
+	for depth := 1; depth > 0; {
+		n := strings.Index(body[end:], endMark)
+		if n < 0 {
+			return "", "", errors.New("a subquery without its end")
+		}
+		depth += strings.Count(body[end:end+n], own) - 1
+		end += n + len(endMark)
+	}
+	return body[:end], body[end:], nil
+}
+
+var (
+	number       = regexp.MustCompile(`^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?`)
+	operator     = regexp.MustCompile(`^(<=>|<=|>=|<>|!=|[-+*/%&|^~!=<>(),.?:@])`)
+	plainColumns = func() *regexp.Regexp {
+		const name = "(`[^`]+`|[A-Za-z0-9_$]+)"
+		const column = name + `(\.` + name + `)*`
+		const item = `(\*|` + column + `|(?i:COUNT|SUM|MIN|MAX|AVG)\((\*|((?i:DISTINCT) )?` + column + `)\))`
+		return regexp.MustCompile(`^((?i:DISTINCT) )?` + item + `( *, *` + item + `)* FROM `)
+	}()
+)
 
 func letter(c byte) bool {
 	return c == '_' || c == '$' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
