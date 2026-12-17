@@ -55,7 +55,7 @@ func valid() widget {
 }
 
 func widgets() *crud.Resource[widget] {
-	return crud.New[widget]().Filter("active", "owner", "qty", "start_at", "end_at").Sort("-created_at")
+	return crud.New[widget]().Filter("active", "owner", "qty", "mode", "start_at", "end_at").Sort("-created_at")
 }
 
 func TestRun_PassesOnCorrectResource(t *testing.T) {
@@ -105,6 +105,7 @@ var faults = map[string]struct {
 		[]string{"create", "patch/qty"},
 	},
 	"filter dropped":       {widgets().Use(crud.List, query("owner", "")), []string{"filter/owner"}},
+	"bad option ignored":   {widgets().Use(crud.List, query("mode", "")), []string{"filter/mode"}},
 	"page size ignored":    {widgets().Use(crud.List, query("pageSize", "50")), []string{"list/page"}},
 	"get answers anything": {widgets().Use(crud.Get, answer), []string{"get", "get/404"}},
 	"delete does nothing":  {widgets().Use(crud.Delete, answer), []string{"delete"}},

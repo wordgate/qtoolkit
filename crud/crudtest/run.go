@@ -274,20 +274,36 @@ func (c *contract[T]) page(t *testing.T) {
 func (c *contract[T]) filter(t *testing.T, f *schema.Field) {
 	s, name := c.serve(t), field.JSONName(f)
 	v := value(f, s.insert())
-	if f.IndirectFieldType.Kind() != reflect.String {
+	options := oneof(f)
+	if options != nil || f.IndirectFieldType.Kind() != reflect.String {
 		s.refused(s.do("GET", "?"+name+"=no+such+value", nil), name)
 	}
-	different, ok := other(v)
-	if !ok || text(encode(t, v.Interface())) == "null" {
-		t.Logf("not covered: filter %s: valid() has no value to filter by", f.DBName)
+	hit, miss := text(encode(t, v.Interface())), ""
+	if i := slices.IndexFunc(options, func(o string) bool { return o != hit }); i >= 0 {
+		miss = options[i]
+	} else if different, ok := other(v); ok && options == nil {
+		miss = text(encode(t, different.Interface()))
+	}
+	if hit == "null" || miss == "" {
+		t.Logf("not covered: filter %s: valid() has no value to filter by, or there is no other", f.DBName)
 		return
 	}
-	for rows, v := range []reflect.Value{different, v} { // 0 rows, then 1
-		query := url.Values{name: {text(encode(t, v.Interface()))}}
+	for rows, value := range []string{miss, hit} { // 0 rows, then 1
+		query := url.Values{name: {value}}
 		if p := s.list(query); len(p.Items) != rows || p.Pagination.Total != rows {
 			t.Fatalf("?%s: got %d rows and total %d, want %d", query.Encode(), len(p.Items), p.Pagination.Total, rows)
 		}
 	}
+}
+
+// oneof returns the options of a field, or nil.
+func oneof(f *schema.Field) []string {
+	for _, rule := range strings.Split(f.Tag.Get("binding"), ",") {
+		if options, ok := strings.CutPrefix(rule, "oneof="); ok {
+			return strings.Fields(options)
+		}
+	}
+	return nil
 }
 
 // patch stores another value and changes it back through the endpoint: the

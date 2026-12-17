@@ -52,6 +52,16 @@ func TestParseField_Tags(t *testing.T) {
 	}
 }
 
+func TestParseField_AcceptsWhatTheRulesAllow(t *testing.T) {
+	for _, arg := range []string{
+		"qty:int:min=1,default=3", "qty:int:min=1,required", "qty:int:min=0", "qty:int:oneof=0|1",
+		"qty:int:max=5", "code:string:max=768,unique", "bio:string:max=2000", "code:string:unique",
+	} {
+		_, err := parseField(arg)
+		assert.NoError(t, err, arg)
+	}
+}
+
 func TestParseField_Filter(t *testing.T) {
 	f, err := parseField("price:int64:filter")
 	require.NoError(t, err)
@@ -86,6 +96,14 @@ func TestParseField_Errors(t *testing.T) {
 		{"on:bool:default=maybe", "default"},
 		{"at:time:default=now", "default"},
 		{"title:string:create,readonly", "create"},
+		// Without a client value the field is 0, and 0 fails these rules.
+		{"qty:int:min=1", "required or default"},
+		{"qty:int:max=-1", "required or default"},
+		{"qty:int64:oneof=1|2", "required or default"},
+		{"qty:int:min=1,default=0", "required or default"},
+		// MariaDB indexes at most 3072 bytes: 768 utf8mb4 characters.
+		{"code:string:max=769,unique", "768"},
+		{"code:string:max=800,index", "768"},
 	}
 	for _, c := range bad {
 		t.Run(c.arg, func(t *testing.T) {
@@ -116,6 +134,7 @@ func TestBuild_Errors(t *testing.T) {
 		{"action keyword", Options{Name: "Course", Actions: []string{"go"}}, "go"},
 		{"tenant waits for the tenant module", Options{Name: "Course", Tenant: true}, "tenant"},
 		{"action reserved", Options{Name: "Course", Actions: []string{"valid"}}, "valid"},
+		{"package main", Options{Name: "Main"}, "main"},
 	}
 	for _, c := range bad {
 		t.Run(c.name, func(t *testing.T) {
@@ -123,5 +142,17 @@ func TestBuild_Errors(t *testing.T) {
 			require.Error(t, err)
 			assert.True(t, strings.Contains(err.Error(), c.want), err.Error())
 		})
+	}
+}
+
+// An action is a package-level function in the generated package.
+func TestBuild_ActionNamesThatDoNotCompile(t *testing.T) {
+	for _, a := range []string{
+		"init", "error", "string", "any", "nil", "true", "len", "new", "int", "make",
+		"context", "gorm", "crud", "time", "json", "fmt", "atomic", "testing", "crudtest",
+	} {
+		_, err := build(Options{Name: "Course", Actions: []string{a}})
+		require.Error(t, err, a)
+		assert.Contains(t, err.Error(), a)
 	}
 }

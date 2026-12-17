@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"go/types"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,18 +26,24 @@ type model struct {
 // Names the generated files already use at package level.
 var taken = []string{"Resource", "valid", "beforeSave", "ptr", "seq"}
 
+// Import names of the generated files.
+var imported = []string{"context", "gorm", "crud", "time", "json", "fmt", "atomic", "testing", "crudtest"}
+
 var (
 	ops       = []string{"list", "get", "create", "update", "delete"}
 	actionRe  = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
 	typeNameR = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 )
 
-func build(o Options) (*model, error) {
+func build(o Options) (*model, error) { return buildFrom(o, readColumns) }
+
+// buildFrom reads table columns through read, so tests can supply them.
+func buildFrom(o Options, read func(dsn, table string) ([]column, error)) (*model, error) {
 	if !typeNameR.MatchString(o.Name) {
 		return nil, fmt.Errorf("name %q: want letters, digits and _, starting with a letter", o.Name)
 	}
 	m := &model{Name: pascal(o.Name), Pkg: strings.ToLower(strings.ReplaceAll(o.Name, "_", "")), Tenant: o.Tenant}
-	if token.IsKeyword(m.Pkg) {
+	if token.IsKeyword(m.Pkg) || m.Pkg == "main" {
 		return nil, fmt.Errorf("name %q: %q is a Go keyword", o.Name, m.Pkg)
 	}
 	if slices.Contains(taken, m.Name) {
@@ -52,7 +59,14 @@ func build(o Options) (*model, error) {
 		return nil, errors.New("table and fields exclude each other: give one")
 	}
 	if o.Table != "" {
-		return nil, errors.New("table: not supported yet")
+		cols, err := read(o.DSN, o.Table)
+		if err != nil {
+			return nil, err
+		}
+		if err := fromColumns(m, o.Table, cols); err != nil {
+			return nil, err
+		}
+		return withActions(m, o.Actions)
 	}
 
 	m.Fields = standardFields(o.Tenant)
@@ -73,13 +87,18 @@ func build(o Options) (*model, error) {
 		}
 	}
 	m.Path = tableName(m.Name)
+	return withActions(m, o.Actions)
+}
 
-	for _, a := range o.Actions {
+func withActions(m *model, actions []string) (*model, error) {
+	for _, a := range actions {
 		switch {
 		case !actionRe.MatchString(a), token.IsKeyword(a):
 			return nil, fmt.Errorf("action %q: want a lower camelCase identifier that is not a Go keyword", a)
 		case slices.Contains(ops, a):
 			return nil, fmt.Errorf("action %q has the name of an operation", a)
+		case a == "init", types.Universe.Lookup(a) != nil, slices.Contains(imported, a):
+			return nil, fmt.Errorf("action %q: the name is predeclared, an import name or init", a)
 		case slices.Contains(taken, a):
 			return nil, fmt.Errorf("action %q: the name is used by the generated code", a)
 		case slices.Contains(m.Actions, a):

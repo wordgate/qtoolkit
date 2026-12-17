@@ -64,8 +64,8 @@ var (
 )
 
 var (
-	types = []string{"string", "text", "int", "int64", "bool", "time", "json"}
-	rules = []string{"required", "max", "min", "oneof", "default", "unique", "index", "filter", "create", "readonly"}
+	fieldTypes = []string{"string", "text", "int", "int64", "bool", "time", "json"}
+	rules      = []string{"required", "max", "min", "oneof", "default", "unique", "index", "filter", "create", "readonly"}
 )
 
 // reserved are the Go names the generator itself puts in the model.
@@ -86,8 +86,8 @@ func parseField(arg string) (*Field, error) {
 	if token.IsKeyword(strings.ToLower(name)) {
 		return fail("%q is a Go keyword", name)
 	}
-	if !slices.Contains(types, typ) {
-		return fail("unknown type %q (want %s)", typ, strings.Join(types, " "))
+	if !slices.Contains(fieldTypes, typ) {
+		return fail("unknown type %q (want %s)", typ, strings.Join(fieldTypes, " "))
 	}
 
 	r := map[string]string{}
@@ -159,6 +159,10 @@ func parseField(arg string) (*Field, error) {
 	}
 	if hi != nil && typ == "string" && *hi > 4000 {
 		return fail("max=%d is too long for a string column: use type text", *hi)
+	}
+
+	if max, ok := indexedSize(typ, hi); ok && (f.Unique || has(r, "index")) && max > 768 {
+		return fail("a string of %d characters cannot be indexed: MariaDB allows 768 (utf8mb4)", max)
 	}
 
 	var oneof []string
@@ -264,8 +268,34 @@ func parseField(arg string) (*Field, error) {
 		f.Binding = append(f.Binding, "oneof="+strings.Join(oneof, " "))
 	}
 
+	// Left out, an int is 0, and 0 must pass the rules.
+	if isInt && !required && !hasDef && !acceptsZero(lo, hi, oneof) {
+		return fail("the field is 0 when the client sends nothing and 0 fails its rules: add required or default")
+	}
+	if isInt && hasDef && def == "0" && !acceptsZero(lo, hi, oneof) {
+		return fail("the default 0 fails the rules: use required or default with a value that passes")
+	}
+
 	f.Sample = sample(typ, pointer, oneof, lo, hi, f.Unique)
 	return f, nil
+}
+
+// indexedSize is the length of a string column, as MariaDB sees it.
+func indexedSize(typ string, hi *int) (int, bool) {
+	if typ != "string" {
+		return 0, false
+	}
+	if hi != nil {
+		return *hi, true
+	}
+	return 255, true
+}
+
+func acceptsZero(lo, hi *int, oneof []string) bool {
+	if lo != nil && *lo > 0 || hi != nil && *hi < 0 {
+		return false
+	}
+	return oneof == nil || slices.ContainsFunc(oneof, func(s string) bool { n, _ := strconv.Atoi(s); return n == 0 })
 }
 
 func has(r map[string]string, k string) bool { _, ok := r[k]; return ok }
@@ -291,7 +321,7 @@ func sample(typ string, pointer bool, oneof []string, min, max *int, unique bool
 		if unique && oneof == nil {
 			e = fmt.Sprintf(`fmt.Sprintf("%%s%%d", %s, seq.Add(1))`, e)
 		}
-	case "int", "int64":
+	case "int", "int64", "uint", "uint64":
 		n := 1
 		switch {
 		case oneof != nil:
@@ -305,8 +335,8 @@ func sample(typ string, pointer bool, oneof []string, min, max *int, unique bool
 		e = strconv.Itoa(n)
 		if unique && oneof == nil {
 			e = fmt.Sprintf("%s(seq.Add(1))", typ)
-		} else if typ == "int64" {
-			e = "int64(" + e + ")"
+		} else if typ != "int" {
+			e = typ + "(" + e + ")"
 		}
 	case "bool":
 		e = "true"

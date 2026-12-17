@@ -72,17 +72,17 @@ func (g group) Build(b clause.Builder) {
 
 // load reads the row of the request.
 func (m *mounted[T]) load(c *gin.Context, db *gorm.DB) (*T, error) {
-	id, err := m.equals(c.Request.Context(), m.pk, c.Param("id"))
-	if err == nil {
-		row := new(T)
-		if err = m.rows(c, db).Where(id).Take(row).Error; err == nil {
-			return row, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
+	missing := api.NewError(http.StatusNotFound, "not found")
+	id, broken := m.equals(c.Request.Context(), m.pk, c.Param("id"))
+	if broken != "" {
+		return nil, missing
 	}
-	return nil, api.NewError(http.StatusNotFound, "not found")
+	row := new(T)
+	err := m.rows(c, db).Where(id).Take(row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, missing
+	}
+	return row, err
 }
 
 func (m *mounted[T]) list(c *gin.Context) {
@@ -90,9 +90,9 @@ func (m *mounted[T]) list(c *gin.Context) {
 	for _, col := range m.filters {
 		f := m.schema.FieldsByDBName[col]
 		if s, ok := c.GetQuery(field.JSONName(f)); ok {
-			eq, err := m.equals(ctx, f, s)
-			if err != nil {
-				bad[field.JSONName(f)] = wrongType(f)
+			eq, broken := m.equals(ctx, f, s)
+			if broken != "" {
+				bad[field.JSONName(f)] = broken
 				continue
 			}
 			q = q.Where(eq)

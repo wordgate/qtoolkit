@@ -24,4 +24,33 @@ Rules: `required max=N min=N oneof=a|b default=x unique index filter create read
 - `default` and `oneof` values may hold only letters, digits and `_ . -`.
 - Money is `int64` in the smallest unit.
 
-`--tenant` and `--from-table` are not available yet.
+A table with a `deleted_at` column soft-deletes: a deleted row keeps its `unique` values, so
+creating the same value again is a 409.
+
+## From a table
+
+```bash
+qt make api Course --from-table courses [--config config.yml]
+```
+
+Reads the columns of `courses` from the database in `database.dsn` of the viper config file
+(`config.yml` by default; no environment variable). The DSN is never printed. Nullable columns
+become pointers, `enum` becomes `oneof`, column comments become field comments. The table needs
+exactly one primary key and only these column types: `varchar char text enum tinyint(1) tinyint
+smallint mediumint int bigint datetime timestamp date`; anything else is an error naming the
+column. A default that is not letters, digits and `_ . -` is an error too. A column over 768
+characters keeps its length but loses its `unique` or `index` rule (MariaDB cannot index it).
+
+Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
+the tag from what a client must not set. A column whose name looks like a secret (`password`,
+`token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column is
+refused until `--tenant` exists.
+
+`--tenant` is not available yet.
+
+## MCP
+
+`qt mcp [--config config.yml]` serves one tool, `make_api`, over stdio, with the same options as
+the command (`name fields table tenant actions dir dryRun`). The repository root is the working
+directory. There is no DSN argument: for `table` the server reads `database.dsn` from `--config`.
+It returns `{files: [{path, status}]}`, with `content` too for a dry run.

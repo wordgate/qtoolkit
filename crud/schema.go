@@ -3,10 +3,12 @@ package crud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/wordgate/qtoolkit/api"
@@ -101,20 +103,27 @@ func value(ctx context.Context, f *schema.Field, row any) reflect.Value {
 	return f.ReflectValueOf(ctx, reflect.ValueOf(row).Elem())
 }
 
-// equals parses s strictly, as a JSON body would be: "1abc", "0x1" or "yes" are
-// errors, where GORM's own conversion returns some value.
-func (m *mounted[T]) equals(ctx context.Context, f *schema.Field, s string) (clause.Expression, error) {
+// equals matches column f with a value from the URL. The string is the broken
+// rule: s must parse as strictly as in a JSON body, where GORM's own conversion
+// reads "0x1" as 1 and "yes" as false, and must be one of the field's options.
+func (m *mounted[T]) equals(ctx context.Context, f *schema.Field, s string) (clause.Expression, string) {
 	v := reflect.New(f.FieldType)
 	isString := f.IndirectFieldType.Kind() == reflect.String
 	if isString || s == "null" || json.Unmarshal([]byte(s), v.Interface()) != nil {
 		quoted, _ := json.Marshal(s)
 		if err := json.Unmarshal(quoted, v.Interface()); err != nil {
-			return nil, err
+			return nil, wrongType(f)
 		}
 	}
 	row := new(T)
 	value(ctx, f, row).Set(v.Elem())
-	return m.matches(ctx, f, row), nil
+	var e *api.Error
+	if errors.As(api.Validate(row), &e) {
+		if rule := e.Fields[field.JSONName(f)]; strings.HasPrefix(rule, "oneof=") {
+			return nil, rule
+		}
+	}
+	return m.matches(ctx, f, row), ""
 }
 
 // matches selects the rows that have row's value in column f.
