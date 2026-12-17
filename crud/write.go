@@ -2,9 +2,12 @@ package crud
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"regexp"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 	"github.com/wordgate/qtoolkit/api"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,7 +28,7 @@ func (m *mounted[T]) create(c *gin.Context) {
 			return err
 		}
 		if err := tx.Omit(clause.Associations).Create(row).Error; err != nil {
-			return err
+			return m.refused(err)
 		}
 		out, err = m.reload(ctx, tx, row)
 		return err
@@ -75,7 +78,7 @@ func (m *mounted[T]) change(c *gin.Context, mutate func(ctx context.Context, tx 
 		}
 		if columns := m.diff(ctx, old, row); len(columns) > 0 {
 			if err := tx.Model(row).Select(columns).Updates(row).Error; err != nil {
-				return err
+				return m.refused(err)
 			}
 		}
 		out, err = m.reload(ctx, tx, old)
@@ -146,4 +149,24 @@ func same[T any](ctx context.Context, f *schema.Field, a, b *T) bool {
 func (m *mounted[T]) reload(ctx context.Context, tx *gorm.DB, row *T) (*T, error) {
 	out := new(T)
 	return out, tx.Where(m.matches(ctx, m.pk, row)).Take(out).Error
+}
+
+var quotedColumn = regexp.MustCompile(`(?i)column '([^']+)'`)
+
+// refused turns a value the column cannot hold into a 422, if the client may
+// write that column. Otherwise it stays a server error.
+func (m *mounted[T]) refused(err error) error {
+	var e *mysql.MySQLError
+	if !errors.As(err, &e) {
+		return err
+	}
+	reason := map[uint16]string{1048: "required", 1264: "out of range", 1406: "too long"}[e.Number]
+	name := quotedColumn.FindStringSubmatch(e.Message)
+	if reason == "" || name == nil {
+		return err
+	}
+	if f := m.schema.FieldsByDBName[name[1]]; f != nil && writable(f, Create) {
+		return api.Invalid(jsonName(f), reason)
+	}
+	return err
 }

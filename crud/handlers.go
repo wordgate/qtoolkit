@@ -3,6 +3,7 @@ package crud
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -39,20 +40,33 @@ func (r *Resource[T]) Mount(g gin.IRouter, path string, db *gorm.DB) {
 }
 
 // rows is the query every endpoint starts from. The scope's conditions become
-// one group, so an Or in it cannot become an alternative to the id or a filter.
+// one group, so an OR in it cannot become an alternative to the id or a filter.
 func (m *mounted[T]) rows(c *gin.Context, db *gorm.DB) *gorm.DB {
 	q := db.WithContext(c.Request.Context()).Model(new(T))
 	if m.scope == nil {
 		return q
 	}
 	q = m.scope(c, q).Model(new(T))
-	if cl, ok := q.Statement.Clauses["WHERE"]; ok {
-		if where, ok := cl.Expression.(clause.Where); ok {
-			cl.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions{Exprs: where.Exprs}}}
-			q.Statement.Clauses["WHERE"] = cl
-		}
+	// GORM runs functions passed to q.Scopes when the query executes, too late
+	// for the group. The field is not exported; Len panics if it is renamed.
+	if reflect.ValueOf(q.Statement).Elem().FieldByName("scopes").Len() > 0 {
+		_ = q.AddError(errors.New("crud: Scope must add its conditions itself: call f(q) instead of q.Scopes(f)"))
+	}
+	if where, ok := q.Statement.Clauses["WHERE"]; ok {
+		where.Expression = clause.Where{Exprs: []clause.Expression{group{where.Expression}}}
+		q.Statement.Clauses["WHERE"] = where
 	}
 	return q
+}
+
+// group always writes parentheses. GORM decides by looking for " OR " in some
+// expression types and misses named arguments, line breaks and "||".
+type group struct{ clause.Expression }
+
+func (g group) Build(b clause.Builder) {
+	_ = b.WriteByte('(')
+	g.Expression.Build(b)
+	_ = b.WriteByte(')')
 }
 
 // load reads the row of the request.

@@ -317,3 +317,45 @@ func TestChange_PanicRollsBack(t *testing.T) {
 	assert.PanicsWithError(t, "boom", func() { a.do("POST", id(w)+"/panic", "") })
 	assert.Equal(t, 0, a.stored(w).Qty)
 }
+
+type tight struct {
+	ID    uint64 `json:"id" gorm:"primaryKey"`
+	Text  string `json:"text" gorm:"size:5;not null" crud:"write"`
+	Small int    `json:"small" gorm:"type:tinyint;not null" crud:"write"`
+	Need  *int   `json:"need" gorm:"not null" crud:"write"`
+	Inner string `json:"inner" gorm:"size:5;not null"`
+}
+
+// What the column refuses is the client's mistake if the client may write it.
+func TestColumnLimits(t *testing.T) {
+	db := crudtest.DB(t, &tight{}, &widget{}, &part{})
+	var inner string
+	other := false
+	h := gin.New()
+	crud.New[tight]().BeforeSave(func(_ context.Context, tx *gorm.DB, _, row *tight) error {
+		row.Inner = inner
+		if other {
+			return tx.Create(&tight{Text: "too long", Need: ptr(1)}).Error
+		}
+		return nil
+	}).Mount(h, "/widgets", db)
+	a := &client{t, db, h}
+	r := a.do("POST", "", `{"text":"a","need":1}`)
+	require.Equal(t, 200, r.Status)
+	w := a.row(r)
+
+	for body, fields := range map[string]map[string]string{
+		`{"text":"123456","need":1}`:        {"text": "too long"},
+		`{"text":"a","need":1,"small":128}`: {"small": "out of range"},
+		`{"text":"a","need":null}`:          {"need": "required"},
+	} {
+		for _, r := range []reply{a.do("POST", "", body), a.do("PATCH", id(w), body)} {
+			assert.Equal(t, 422, r.Status, body)
+			assert.Equal(t, fields, r.Fields, body)
+		}
+	}
+	inner = "123456"
+	assert.Equal(t, 500, a.do("PATCH", id(w), `{"small":1}`).Status, "not a client field")
+	inner, other = "", true
+	assert.Equal(t, 500, a.do("PATCH", id(w), `{"small":1}`).Status, "a hook's own statement")
+}
