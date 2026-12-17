@@ -219,6 +219,12 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 		return nil
 	}
 	m.Tenant, m.TenantType = true, m.Fields[i].GoType
+	// A key the client chooses is unique across tenants too.
+	for _, f := range m.Fields {
+		if f.Crud == "create" && slices.Contains(f.Gorm, "primaryKey") {
+			m.TenantWarnings = append(m.TenantWarnings, fmt.Sprintf("%s.%s (PRIMARY, chosen by the client)", table, f.Column))
+		}
+	}
 	for _, ix := range info.Indexes {
 		if ix.Unique && !slices.Contains(ix.Cols, "tenant_id") {
 			name := ix.Name
