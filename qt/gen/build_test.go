@@ -2,6 +2,7 @@ package gen
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,7 +87,11 @@ func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]
 	require.NoError(t, os.MkdirAll(app, 0o755))
 	write := func(p, s string) { require.NoError(t, os.WriteFile(p, []byte(s), 0o644)) }
 
-	write(filepath.Join(tmp, "go.work"), "go 1.26.0\n\nuse (\n\t"+filepath.Join(repo, "api")+"\n\t"+filepath.Join(repo, "crud")+"\n\t./app\n)\n\nreplace github.com/wordgate/qtoolkit/api v0.0.0-00010101000000-000000000000 => "+filepath.Join(repo, "api")+"\n")
+	work := "go 1.26.0\n\nuse ./app\n"
+	for _, m := range []string{"api", "crud", "tenant"} {
+		work += fmt.Sprintf("use %s\nreplace github.com/wordgate/qtoolkit/%s v0.0.0-00010101000000-000000000000 => %[1]s\n", filepath.Join(repo, m), m)
+	}
+	write(filepath.Join(tmp, "go.work"), work)
 	write(filepath.Join(app, "go.mod"), "module example.com/app\n\ngo 1.26.0\n")
 
 	_, err = Make(app, o)

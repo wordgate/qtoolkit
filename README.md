@@ -5,6 +5,7 @@ This directory contains reusable modules for the WordGate platform. Before using
 ## CRUD, tenant and login kits
 
 - [`api`](api), [`crud`](crud) and [`qt`](qt): CRUD endpoints from a model and a short declaration, with generated files and tests.
+- [`tenant`](tenant): one tenant per row, enforced under GORM for every request.
 - [`auth`](auth): passwords, e-mail codes, sessions, social login and Gin middleware.
 
 The Claude Code plugin gives Claude the generator as a tool (`make_api`) and a skill that says where a change goes:
