@@ -1,0 +1,200 @@
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/spf13/viper"
+	"github.com/wordgate/qtoolkit/api"
+)
+
+// E-mail code rules, from the design. The model auth/spec/EmailCode.tla
+// describes the record and the two scripts.
+const (
+	codeTTLms      = 10 * 60 * 1000 // life of a code, renewed by issuing again
+	codeWindowMs   = 10 * 1000      // a used code is accepted once more within this
+	codeMaxWrong   = 5
+	issuePerAcct   = 5  // per hour
+	issuePerIP     = 20 // per hour
+	checkPerAcct15 = 10 // per 15 minutes
+	checkPerDay    = 30
+	codePrefix     = "{auth:code}:" // one hash tag: the keys of a call share a cluster slot
+)
+
+// issueScript keeps a live code (its nonce and its wrong checks) and only
+// renews the expiry; an expired, killed or used code gets a new nonce and
+// clean counters. It returns the current nonce.
+// ARGV: ttl in ms, new nonce, wrong checks that kill.
+var issueScript = redis.NewScript(`
+local nonce = redis.call('HGET', KEYS[1], 'nonce')
+if nonce then
+  local wrong = tonumber(redis.call('HGET', KEYS[1], 'wrong')) or 0
+  if wrong < tonumber(ARGV[3]) and not redis.call('HGET', KEYS[1], 'used') then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+    return nonce
+  end
+end
+redis.call('DEL', KEYS[1])
+redis.call('HSET', KEYS[1], 'nonce', ARGV[2], 'wrong', 0, 'uses', 0)
+redis.call('PEXPIRE', KEYS[1], ARGV[1])
+return ARGV[2]`)
+
+// recordScript decides a check and stores the outcome. It looks at the record
+// again: gone, replaced (nonce changed) or killed means refused and nothing is
+// written; a bare HINCRBY on a record that expired would make a new one without
+// an expiry. Returns 1 when the code is accepted. A first use stamps the time
+// of redis; one more use is accepted within the window. Using does not renew
+// the expiry.
+// ARGV: nonce that was read, 1 if the guess was right, wrong checks that kill, window in ms.
+var recordScript = redis.NewScript(`
+local nonce = redis.call('HGET', KEYS[1], 'nonce')
+if not nonce or nonce ~= ARGV[1] then return 0 end
+if tonumber(redis.call('HGET', KEYS[1], 'wrong')) >= tonumber(ARGV[3]) then return 0 end
+if ARGV[2] ~= '1' then
+  redis.call('HINCRBY', KEYS[1], 'wrong', 1)
+  return 0
+end
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local used = redis.call('HGET', KEYS[1], 'used')
+if not used then
+  redis.call('HSET', KEYS[1], 'used', now, 'uses', 1)
+  return 1
+end
+if tonumber(redis.call('HGET', KEYS[1], 'uses')) < 2 and now <= tonumber(used) + tonumber(ARGV[4]) then
+  redis.call('HSET', KEYS[1], 'uses', 2)
+  return 1
+end
+return 0`)
+
+// Codes issues and checks six-digit e-mail codes. Redis holds a random nonce per
+// account, never the code: the code is an HMAC of account and nonce under
+// auth.code_secret, so a redis dump gives no codes.
+type Codes struct {
+	rdb    redis.UniversalClient
+	secret []byte
+}
+
+// NewCodes reads auth.code_secret: base64 that decodes to at least 32 bytes.
+func NewCodes(rdb redis.UniversalClient) (*Codes, error) {
+	raw := viper.GetString("auth.code_secret")
+	if raw == "" {
+		return nil, errors.New("auth.code_secret is required")
+	}
+	secret, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, errors.New("auth.code_secret must be base64")
+	}
+	if len(secret) < 32 {
+		return nil, errors.New("auth.code_secret must decode to at least 32 bytes")
+	}
+	return &Codes{rdb: rdb, secret: secret}, nil
+}
+
+func codeKey(account string) string { return codePrefix + "rec:" + normaliseAccount(account) }
+
+// code is the six digits for an account and a nonce.
+func (c *Codes) code(account, nonce string) string {
+	m := hmac.New(sha256.New, c.secret)
+	m.Write([]byte(normaliseAccount(account) + ":" + nonce))
+	sum := m.Sum(nil)
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[:4])&0x7fffffff)%1_000_000)
+}
+
+func (c *Codes) count(ctx context.Context, keys []string, windows ...any) ([]int64, error) {
+	counts, err := countScript.Run(ctx, c.rdb, keys, windows...).Int64Slice()
+	if err != nil || len(counts) != len(keys) {
+		return nil, errLimiterDown
+	}
+	return counts, nil
+}
+
+// Issue returns the code to mail. Within its ten minutes, issuing again returns
+// the same code and keeps its wrong checks; after a kill or a use it is a new
+// code. 429 past 5 issues per account or 20 per IP an hour, 503 if redis fails.
+func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
+	a := normaliseAccount(account)
+	counts, err := c.count(ctx, []string{codePrefix + "iss:acct:" + a, codePrefix + "iss:ip:" + ipKey(ip)}, 3600, 3600)
+	if err != nil {
+		return "", err
+	}
+	if counts[0] > issuePerAcct || counts[1] > issuePerIP {
+		return "", errTooMany
+	}
+	fresh := make([]byte, 16)
+	if _, err := rand.Read(fresh); err != nil {
+		return "", err
+	}
+	nonce, err := issueScript.Run(ctx, c.rdb, []string{codeKey(account)}, codeTTLms, hex.EncodeToString(fresh), codeMaxWrong).Text()
+	if err != nil || nonce == "" {
+		return "", errLimiterDown
+	}
+	return c.code(account, nonce), nil
+}
+
+// Check accepts a code. A wrong, expired, killed, replaced or never issued code
+// is the same 422 {"code":"invalid"}. 429 past 10 checks per account in 15
+// minutes or 30 a day, 503 if redis fails; no answer is given before the
+// recording script has run.
+func (c *Codes) Check(ctx context.Context, account, code string) error {
+	a := normaliseAccount(account)
+	counts, err := c.count(ctx, []string{codePrefix + "chk15:" + a, codePrefix + "chkday:" + a}, 15*60, 24*3600)
+	if err != nil {
+		return err
+	}
+	if counts[0] > checkPerAcct15 || counts[1] > checkPerDay {
+		return errTooMany
+	}
+	nonce, err := c.read(ctx, account)
+	if err != nil {
+		return err
+	}
+	if nonce == "" {
+		return errInvalidCode()
+	}
+	right := subtle.ConstantTimeCompare([]byte(code), []byte(c.code(account, nonce))) == 1
+	ok, err := c.record(ctx, account, nonce, right)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errInvalidCode()
+	}
+	return nil
+}
+
+func errInvalidCode() error { return api.Invalid("code", "invalid") }
+
+// read is the first half of a check: the nonce of the live record, or "".
+func (c *Codes) read(ctx context.Context, account string) (string, error) {
+	nonce, err := c.rdb.HGet(ctx, codeKey(account), "nonce").Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", errLimiterDown
+	}
+	return nonce, nil
+}
+
+// record is the second half: the script that decides.
+func (c *Codes) record(ctx context.Context, account, nonce string, right bool) (bool, error) {
+	r := 0
+	if right {
+		r = 1
+	}
+	n, err := recordScript.Run(ctx, c.rdb, []string{codeKey(account)}, nonce, r, codeMaxWrong, codeWindowMs).Int()
+	if err != nil {
+		return false, errLimiterDown
+	}
+	return n == 1, nil
+}
