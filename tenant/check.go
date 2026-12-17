@@ -241,11 +241,11 @@ func noClause(tokens []word) error {
 			depth--
 			value = true
 		case depth > 0:
-		case t.name && !t.quoted && clauses[upper]:
+		case t.name && clauses[upper]:
 			return fmt.Errorf("%s is not allowed here, quote it if it is a column", upper)
-		case t.name && !t.quoted && operators[upper]:
+		case t.name && operators[upper]:
 			value = false
-		case t.name && !t.quoted && value && !endings[upper]:
+		case t.name && value && !endings[upper]:
 			return fmt.Errorf("%s is not allowed behind a value", upper)
 		default:
 			value = t.name || t.number || t.text == "?"
@@ -347,10 +347,9 @@ func whole(stmt *gorm.Statement, prefix, not string, build func()) error {
 }
 
 type word struct {
-	text     string
-	arg      any  // the parameter of "?"
-	name     bool // a word or an identifier in backticks
-	quoted   bool
+	text     string // an identifier keeps its backticks, so that `(` is no parenthesis
+	arg      any    // the parameter of "?"
+	name     bool   // a word or an identifier
 	number   bool
 	subquery bool
 }
@@ -367,10 +366,8 @@ func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error
 		return nil, errors.New("unexpected start")
 	}
 	for i := range len(sql) {
-		// The server takes \v and \f for spaces, and other bytes for a space or
-		// half a character, depending on the connection.
-		if c := sql[i]; c >= 0x7f || c < ' ' && !strings.ContainsRune("\t\n\r", rune(c)) {
-			return nil, errors.New("only printable ASCII is allowed, pass values as parameters")
+		if sql[i] >= 0x80 { // a space or half a character, depending on the connection
+			return nil, errors.New("only ASCII is allowed, pass values as parameters")
 		}
 		// The driver may put a number in place of ?, and "?.e1HAVING" is two words.
 		if sql[i] == '?' && i+1 < len(sql) && (sql[i+1] == '.' || letter(sql[i+1])) {
@@ -394,7 +391,7 @@ func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error
 			if n < 1 || strings.HasPrefix(sql[n+2:], "`") || strings.Contains(sql[:n+1], "?") {
 				return nil, errors.New("malformed identifier")
 			}
-			tokens = append(tokens, word{text: sql[1 : n+1], name: true, quoted: true})
+			tokens = append(tokens, word{text: sql[:n+2], name: true})
 			sql = sql[n+2:]
 			continue
 		case c == '\'', c == '"', c == ';', c == '#', strings.HasPrefix(sql, "--"), strings.HasPrefix(sql, "/*"):
@@ -408,7 +405,9 @@ func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error
 			}
 			t = word{text: sql[:n], name: true}
 		default:
-			t = word{text: operator.FindString(sql)}
+			if t = (word{text: operator.FindString(sql)}); t.text == "" { // such as \v, a space, and \N, which is NULL, also in \NHAVING
+				return nil, fmt.Errorf("%q is not allowed", c)
+			}
 		}
 		sql = sql[len(t.text):]
 		switch upper := strings.ToUpper(t.text); {
@@ -470,7 +469,7 @@ func subquery(stmt *gorm.Statement, sql string) (body, rest string, err error) {
 
 var (
 	number       = regexp.MustCompile(`^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?`)
-	operator     = regexp.MustCompile(`^(<=>|<=|>=|<>|!=|.)`)
+	operator     = regexp.MustCompile(`^(<=>|<=|>=|<>|!=|[-+*/%&|^~!=<>(),.?:@])`)
 	plainColumns = func() *regexp.Regexp {
 		const name = "(`[^`]+`|[A-Za-z0-9_$]+)"
 		const column = name + `(\.` + name + `)*`

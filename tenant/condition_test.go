@@ -234,7 +234,7 @@ func TestFragment_AddsNoClause(t *testing.T) {
 	w := newWorld(t, "pool")
 	var cases []attempt
 	for _, tail := range []string{
-		"LIMIT ROWS EXAMINED 3", "LIMIT 1 ROWS EXAMINED 3", "limit 1", "OFFSET 1 ROWS", "FETCH FIRST 1 ROWS ONLY", "PROCEDURE ANALYSE()",
+		"LIMIT ROWS EXAMINED 3", "LIMIT 1 ROWS EXAMINED 3", "limit 1", "ROWS EXAMINED 3", "OFFSET 1 ROWS", "FETCH FIRST 1 ROWS ONLY", "PROCEDURE ANALYSE()",
 		"INTO @x", "INTO OUTFILE ?", "FOR UPDATE", "LOCK IN SHARE MODE", "HAVING ASCII(title) > 5", "ORDER BY title", "WITH ROLLUP",
 		"UNION ALL (SELECT 1)", "WINDOW w AS (ORDER BY id)", "DESC LIMIT ROWS EXAMINED 3", "IS NULL LIMIT ROWS EXAMINED 3", "+ 1 LIMIT ROWS EXAMINED 3", "= ? LIMIT ROWS EXAMINED 3",
 	} {
@@ -257,8 +257,8 @@ func TestFragment_AddsNoClause(t *testing.T) {
 	}
 	// Where a value ends is not where it seems to: 1. and 1.e1 are numbers, also
 	// after the driver has put 1 in place of ?, escape can be a column, and the
-	// server takes \v and \f for spaces.
-	for _, end := range []string{"1. ", "1.e1", ".5e1", "1e+1", "?. ", "?.e1", "?e1", "escape ", "courses.mod ", "title\v", "title\f", "title\x00"} {
+	// server takes \v and \f for spaces and \N for NULL.
+	for _, end := range []string{"1. ", "1.e1", ".5e1", "1e+1", "?. ", "?.e1", "?e1", "escape ", "courses.mod ", "title\v", "title\f", "title\x00", `\N`, "`(` ", "{x "} {
 		var vars []any
 		if strings.Contains(end, "?") {
 			vars = []any{1}

@@ -69,7 +69,7 @@ func (p *grammar) accept(words ...string) bool {
 		return false
 	}
 	for i, w := range words {
-		if t := p.tokens[i]; t.quoted || !strings.EqualFold(t.text, w) {
+		if t := p.tokens[i]; !strings.EqualFold(t.text, w) {
 			return false
 		}
 	}
@@ -110,7 +110,7 @@ func (p *grammar) comparison() error {
 		}
 		return nil
 	}
-	constant := len(p.tokens) > 0 && !p.tokens[0].quoted && constants[strings.ToUpper(p.tokens[0].text)]
+	constant := len(p.tokens) > 0 && constants[strings.ToUpper(p.tokens[0].text)]
 	left, err := p.row()
 	if err != nil {
 		return err
@@ -256,7 +256,7 @@ func (p *grammar) column() (*schema.Field, error) {
 		if len(tokens) == 0 || !tokens[0].name {
 			return nil, p.unexpected()
 		}
-		path = append(path, tokens[0].text)
+		path = append(path, strings.Trim(tokens[0].text, "`"))
 		tokens = tokens[1:]
 		if len(tokens) == 0 || tokens[0].text != "." {
 			break

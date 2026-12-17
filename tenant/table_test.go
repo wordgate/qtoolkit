@@ -25,6 +25,7 @@ type (
 	inSelf  named
 	quoted2 named
 	control named
+	literal named
 )
 
 func (spaced) TableName() string  { return "courses " }
@@ -37,6 +38,7 @@ func (absent) TableName() string  { return "not_there" }
 func (inSelf) TableName() string  { return testSchema + ".courses" }
 func (quoted2) TableName() string { return testSchema + ".`courses`" }
 func (control) TableName() string { return "courses\x00" }
+func (literal) TableName() string { return "`courses`" }
 
 var testSchema string // gorm asks for the name when the model is used first
 
@@ -61,6 +63,14 @@ func TestGuard_TableNames(t *testing.T) {
 	add("schema", &inSelf{}, listOf[inSelf])
 	add("schema, quoted", &quoted2{}, listOf[quoted2])
 	add("control character", &control{}, listOf[control])
+
+	// There is a table with the backticks in its name, but gorm reads courses.
+	const create = "CREATE TABLE ```courses``` (id BIGINT PRIMARY KEY, title VARCHAR(10))"
+	const drop = "DROP TABLE IF EXISTS ```courses```"
+	w.exec(t, drop)
+	w.exec(t, create)
+	t.Cleanup(func() { w.exec(t, drop) })
+	add("name of another table", &literal{}, listOf[literal])
 	for _, table := range []string{"courses", "`courses`", "courses c", "courses AS plains", "COURSES", testSchema + ".courses", "plains, courses", "plains JOIN courses"} {
 		cases = append(cases, attempt{"Table(" + table + ")", func(db *gorm.DB) (any, error) {
 			var out []map[string]any
