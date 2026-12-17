@@ -4,7 +4,7 @@
 
 ```
 <module_name>/
-├── go.mod                      # go 1.24.0, github.com/wordgate/qtoolkit/<module_name>
+├── go.mod                      # go 1.26.0, github.com/wordgate/qtoolkit/<module_name>
 ├── <module_name>.go            # Main implementation
 ├── <module_name>_test.go       # Tests
 ├── <module_name>_config.yml    # Configuration template
@@ -16,7 +16,7 @@
 ```go
 module github.com/wordgate/qtoolkit/<module_name>
 
-go 1.24.0
+go 1.26.0
 
 require (
     github.com/spf13/viper v1.19.0

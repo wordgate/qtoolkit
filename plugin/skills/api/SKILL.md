@@ -1,0 +1,34 @@
+---
+name: api
+description: Use when a Go service built on qtoolkit needs REST endpoints for a model - a new resource, a new field or validation rule, a permission on an endpoint, tenant-scoped rows, or list/get/create/update/delete for an existing table.
+---
+
+# qtoolkit API resources
+
+A resource is declared, not hand-written: the `crud` runtime serves list, get, create, patch and delete from a model and a few lines of declaration, and `crudtest` derives its tests.
+
+## New resource
+
+Call the `make_api` tool (MCP server `qt`), do not write the handlers yourself:
+
+- `name`: `Course`; `fields`: `["title:string:required,max=200", "level:string:oneof=a|b,default=a"]`; `actions`: `["publish"]`.
+- Types: `string text int int64 bool time json`. Rules: `required max=N min=N oneof=a|b default=x unique index filter create readonly`.
+- An existing table: `table: "courses"` instead of `fields`. The database comes from `database.dsn` in `config.yml`; never pass a DSN.
+- `dryRun: true` shows the files first. It never overwrites a file; to change one, edit it.
+
+The tool returns `rules` and `next`; follow `next`.
+
+## Rules
+
+<!-- rules:start -->
+Where a change goes, in the files `make_api` wrote:
+
+- `model.go` holds the fields. A client may write a field only if it carries `crud:"write"` (create and update) or `crud:"create"` (create only); validation rules are `binding` tags. Money is `int64` in the smallest unit.
+- `hooks.go` (`beforeSave`) holds the rules a tag cannot say. Return an `*api.Error` (409 or 422) for what the client should read.
+- `actions.go` holds extra verbs, `POST /:id/<name>`, registered with `Resource.Action`.
+- `resource.go` holds `Filter`, `Search`, `Sort`, `Scope` (the rows a caller can reach, for every endpoint) and `Use` (permission checks, per operation).
+- An endpoint that is not CRUD, such as a report over several tables, is a plain Gin handler: `api.Bind` for the body, `api.OK` for the answer, `api.Fail` for errors.
+- With tenants, use the handle from `tenant.Guard` for tenant models, never `db.Get()`. Use `tenant.Bypass(ctx, reason)` only where a migration or report needs it, and write the reason.
+- Do not edit the generated `api_test.go` to make it pass: fix the rule or the declaration. Add one test per business rule.
+- After a change run `go test ./internal/<name>/`; `QTOOLKIT_TEST_DSN` must point at a MariaDB where the user may create databases.
+<!-- rules:end -->

@@ -1,0 +1,150 @@
+# Bugs that the properties of EmailCode.tla must catch. For mutate.py.
+
+mutation issuing again resets the wrong checks
+detects FiveGuessesPerCode
+only wrong=2
+- Keep == /\ rec' = [rec EXCEPT !.expires = now + TTL]
++ Keep == /\ rec' = [rec EXCEPT !.expires = now + TTL, !.wrong = 0]
+
+mutation a wrong answer is returned before it is recorded, and the record is lost
+detects FiveGuessesPerCode
+only wrong=1 codes=2
+-   /\ rec' = [rec EXCEPT !.wrong = @ + 1]
++   /\ UNCHANGED rec
+
+mutation redis fails before the record, but the caller still learns that the guess was wrong
+detects FiveGuessesPerCode
+only wrong=1 codes=2
+-   /\ Finish(c)
+-   /\ UNCHANGED <<now, rec, history>>
++   /\ Finish(c)
++   /\ answered' = IF Right(c) THEN answered ELSE [answered EXCEPT ![seen[c]] = @ + 1]
++   /\ UNCHANGED <<now, rec, validUntil, firstUse, uses, replaced, bad>>
+
+mutation the script does not check that the code was killed
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-   /\ IF ~Exists \/ rec.nonce # seen[c] \/ Killed THEN Refuse(c)
++   /\ IF ~Exists \/ rec.nonce # seen[c] THEN Refuse(c)
+
+mutation the script does not check that the nonce is unchanged
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-   /\ IF ~Exists \/ rec.nonce # seen[c] \/ Killed THEN Refuse(c)
++   /\ IF ~Exists \/ Killed THEN Refuse(c)
+
+mutation the script does not check the expiry again
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-   /\ IF ~Exists \/ rec.nonce # seen[c] \/ Killed THEN Refuse(c)
++   /\ IF rec.nonce # seen[c] \/ Killed THEN Refuse(c)
+
+mutation issuing again returns a used code as a fresh one
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-   /\ IF Exists /\ ~Killed /\ ~Used THEN Keep ELSE Replace
++   /\ IF Exists /\ ~Killed
++      THEN /\ rec' = [rec EXCEPT !.expires = now + TTL, !.used = None, !.uses = 0]
++           /\ validUntil' = [validUntil EXCEPT ![rec.nonce] = now + TTL]
++           /\ UNCHANGED replaced
++      ELSE Replace
+
+mutation issuing again returns a killed code as a fresh one
+detects FiveGuessesPerCode
+only wrong=1 codes=2
+-   /\ IF Exists /\ ~Killed /\ ~Used THEN Keep ELSE Replace
++   /\ IF Exists /\ Killed
++      THEN /\ rec' = [rec EXCEPT !.expires = now + TTL, !.wrong = 0]
++           /\ validUntil' = [validUntil EXCEPT ![rec.nonce] = now + TTL]
++           /\ UNCHANGED replaced
++      ELSE IF Exists /\ ~Used THEN Keep ELSE Replace
+
+mutation a used code is accepted without a limit inside the window
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-               \/ rec.uses < 2 /\ now <= rec.used + Window
++               \/ now <= rec.used + Window
+
+mutation a used code stays usable until it expires
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-               \/ rec.uses < 2 /\ now <= rec.used + Window
++               \/ rec.uses < 2
+
+mutation a used code is refused inside the window
+detects LiveCodeAccepted
+only wrong=1 codes=2
+-               \/ rec.uses < 2 /\ now <= rec.used + Window
++               \/ FALSE
+
+mutation issuing again always makes a new code
+detects LiveCodeAccepted
+only wrong=1 codes=2
+-   /\ IF Exists /\ ~Killed /\ ~Used THEN Keep ELSE Replace
++   /\ Replace
+
+mutation issuing again does not renew the expiry
+detects LiveCodeAccepted
+only wrong=1 codes=2
+- Keep == /\ rec' = [rec EXCEPT !.expires = now + TTL]
++ Keep == /\ UNCHANGED rec
+
+mutation the wrong counter goes past the limit
+detects TypeOK
+only wrong=1 codes=2
+-   /\ IF ~Exists \/ rec.nonce # seen[c] \/ Killed THEN Refuse(c)
++   /\ IF ~Exists \/ rec.nonce # seen[c] \/ (Killed /\ Right(c)) THEN Refuse(c)
+
+mutation issuing again returns a killed code
+detects IssuedCodeWorks
+only wrong=1 codes=2
+-   /\ IF Exists /\ ~Killed /\ ~Used THEN Keep ELSE Replace
++   /\ IF Exists /\ ~Used THEN Keep ELSE Replace
+
+mutation issuing again returns a used code
+detects IssuedCodeWorks
+only wrong=1 codes=2
+-   /\ IF Exists /\ ~Killed /\ ~Used THEN Keep ELSE Replace
++   /\ IF Exists /\ ~Killed THEN Keep ELSE Replace
+
+mutation a new code inherits the wrong checks of the old one
+detects LiveCodeAccepted
+only wrong=1 codes=2
+-            /\ rec' = [Empty EXCEPT !.nonce = rec.nonce + 1, !.expires = now + TTL]
++            /\ rec' = [Empty EXCEPT !.nonce = rec.nonce + 1, !.expires = now + TTL, !.wrong = rec.wrong]
+
+mutation a new code inherits the use of the old one
+detects LiveCodeAccepted
+only wrong=1 codes=2
+-            /\ rec' = [Empty EXCEPT !.nonce = rec.nonce + 1, !.expires = now + TTL]
++            /\ rec' = [Empty EXCEPT !.nonce = rec.nonce + 1, !.expires = now + TTL, !.used = rec.used, !.uses = rec.uses]
+
+mutation accepting a code renews its expiry
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-   /\ rec' = [rec EXCEPT !.used = IF Used THEN @ ELSE now, !.uses = @ + 1]
++   /\ rec' = [rec EXCEPT !.used = IF Used THEN @ ELSE now, !.uses = @ + 1, !.expires = now + TTL]
+
+mutation a wrong guess against a live code is refused without being counted
+detects FiveGuessesPerCode
+only wrong=1 codes=2
+-      ELSE IF ~Right(c) THEN Miss(c)
++      ELSE IF ~Right(c) THEN Refuse(c)
+
+mutation the window ends one step early
+detects LiveCodeAccepted
+only wrong=1 codes=2
+-               \/ rec.uses < 2 /\ now <= rec.used + Window
++               \/ rec.uses < 2 /\ now < rec.used + Window
+
+mutation the window ends one step late
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+-               \/ rec.uses < 2 /\ now <= rec.used + Window
++               \/ rec.uses < 2 /\ now <= rec.used + Window + 1
+
+mutation a code still lives at the moment it expires
+detects DeadCodeStaysDead
+only wrong=1 codes=2
+- Exists == rec.nonce # NoNonce /\ now < rec.expires
++ Exists == rec.nonce # NoNonce /\ now <= rec.expires

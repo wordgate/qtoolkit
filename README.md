@@ -2,6 +2,19 @@
 
 This directory contains reusable modules for the WordGate platform. Before using these modules, you need to configure the sensitive values marked with placeholders.
 
+## CRUD, tenant and login kits
+
+- [`api`](api), [`crud`](crud) and [`qt`](qt): CRUD endpoints from a model and a short declaration, with generated files and tests.
+- [`auth`](auth): passwords, e-mail codes, sessions, social login and Gin middleware.
+
+The Claude Code plugin gives Claude the generator as a tool (`make_api`) and a skill that says where a change goes:
+
+```bash
+claude plugin install qtoolkit --marketplace wordgate/qtoolkit
+```
+
+It starts `go run github.com/wordgate/qtoolkit/qt@<version> mcp`, so Go must be installed.
+
 ## Configuration Files
 
 ### AWS Configuration (`aws_config.yml` and `log/config.yml`)

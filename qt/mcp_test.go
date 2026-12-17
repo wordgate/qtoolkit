@@ -56,7 +56,9 @@ func TestMCP_MakeAPI(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tree(t, viaGen), tree(t, viaMCP), "same files as the CLI")
 
-	var out struct{ Files []struct{ Path, Status, Content string } }
+	var out struct {
+		Files []struct{ Path, Status, Content string }
+	}
 	raw, _ := json.Marshal(res.StructuredContent)
 	require.NoError(t, json.Unmarshal(raw, &out))
 	require.Len(t, out.Files, len(files))

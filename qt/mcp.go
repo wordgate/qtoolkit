@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	_ "embed"
+	"fmt"
+	"path"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wordgate/qtoolkit/qt/gen"
@@ -25,8 +28,34 @@ type fileResult struct {
 	Content string `json:"content,omitempty"`
 }
 
+// rules is the one text of the rules for the files this tool writes. The skill
+// of the plugin carries a copy, which a test keeps equal.
+//
+//go:embed rules.md
+var rules string
+
 type makeOutput struct {
 	Files []fileResult `json:"files"`
+	Rules string       `json:"rules"`
+	Next  []string     `json:"next"`
+}
+
+// nextSteps names what to do with the files, whichever file the caller read.
+func nextSteps(in makeInput, files []gen.File) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	dir := path.Dir(files[0].Path)
+	urlPath := gen.URLPath(gen.Options{Name: in.Name, Table: in.Table})
+	next := []string{fmt.Sprintf("Mount it: Resource.Mount(router, \"/%s\", db), from package <your module>/%s", urlPath, dir)}
+	if in.Table != "" {
+		next = append(next, fmt.Sprintf("Read the top of %s/model.go: it says whether AutoMigrate is safe on this table, and every column is writable unless you remove its crud tag", dir))
+	}
+	next = append(next, fmt.Sprintf("Write the business rules in %s/hooks.go", dir))
+	if len(in.Actions) > 0 {
+		next = append(next, fmt.Sprintf("Write the actions in %s/actions.go and the TestAction stubs in %s/api_test.go", dir, dir))
+	}
+	return append(next, fmt.Sprintf("Run: go test ./%s/", dir))
 }
 
 // newServer serves make_api for the repository at root. config is the viper
@@ -50,7 +79,7 @@ func newServer(root, config string) *mcp.Server {
 		if err != nil {
 			return nil, makeOutput{}, err
 		}
-		out := makeOutput{Files: []fileResult{}}
+		out := makeOutput{Files: []fileResult{}, Rules: rules, Next: nextSteps(in, files)}
 		for _, f := range files {
 			r := fileResult{Path: f.Path, Status: f.Status}
 			if in.DryRun {
