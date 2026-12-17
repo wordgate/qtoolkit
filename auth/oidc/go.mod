@@ -8,9 +8,9 @@ require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/wordgate/qtoolkit/api v1.5.63
-	github.com/wordgate/qtoolkit/auth v1.5.63
-	github.com/wordgate/qtoolkit/auth/gormstore v1.5.63
+	github.com/wordgate/qtoolkit/api v1.5.65
+	github.com/wordgate/qtoolkit/auth v1.5.65
+	github.com/wordgate/qtoolkit/auth/gormstore v1.5.65
 	github.com/zitadel/oidc/v3 v3.55.1
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/gorm v1.31.2
