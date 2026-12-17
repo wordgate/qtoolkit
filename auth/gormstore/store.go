@@ -13,6 +13,7 @@ package gormstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -52,6 +53,12 @@ func (s *Store) Migrate() error { return s.db.AutoMigrate(&sessionRow{}, &tokenR
 // Purge deletes the sessions that expired before the given time, with their
 // tokens. Sessions that are revoked but not yet expired stay: they are what
 // tells a stolen token from an unknown one.
+//
+// It runs at READ COMMITTED, which locks no gaps. With the default isolation it
+// locks the places where a refresh stores its next token, also for live
+// sessions next to a deleted one, and the refresh fails with a deadlock.
+// A token that a refresh stores meanwhile for a deleted session may stay
+// behind; LockByToken treats it as unknown.
 func (s *Store) Purge(ctx context.Context, before time.Time) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`DELETE t FROM auth_refresh_tokens t
@@ -59,7 +66,7 @@ func (s *Store) Purge(ctx context.Context, before time.Time) error {
 			return err
 		}
 		return tx.Where("expires_at < ?", before).Delete(&sessionRow{}).Error
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
 func (s *Store) Tx(ctx context.Context, fn func(auth.SessionTx) error) error {
@@ -98,9 +105,8 @@ func (t *storeTx) CreateSession(s auth.Session) error {
 // LockByToken runs two SELECT ... FOR UPDATE, token row first and session row
 // second, as the first statements of the transaction. A locking read returns
 // the latest committed row, not the snapshot of the transaction's first read.
-// Everything that locks takes the rows in this order (Purge deletes tokens
-// before sessions), and a refresh writes only its own token, so two requests on
-// one session queue on the session row instead of deadlocking.
+// A refresh writes only its own token, so two requests on one session queue on
+// the session row instead of deadlocking. Purge takes the rows in this order too.
 func (t *storeTx) LockByToken(hash [32]byte) (*auth.Session, *auth.RefreshToken, error) {
 	var r tokenRow
 	err := t.tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token_hash = ?", hash[:]).Take(&r).Error
