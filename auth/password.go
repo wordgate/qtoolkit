@@ -36,14 +36,24 @@ func HashPassword(pw string) (string, error) {
 
 // CheckPassword reports whether pw matches hash. An empty hash (no such
 // account, or none with a password) is checked against a dummy hash, so an
-// unknown account takes as long as a wrong password.
+// unknown account takes as long as a wrong password. So does a hash that is not
+// argon2id, which is an error.
 func CheckPassword(pw, hash string) (bool, error) {
 	if hash == "" {
-		dummyOnce.Do(func() {
-			dummyHash, _ = argon2id.CreateHash("dummy password", passwordParams)
-		})
-		_, _ = comparePasswordAndHash(pw, dummyHash)
+		spendTime(pw)
 		return false, nil
 	}
-	return comparePasswordAndHash(pw, hash)
+	ok, err := comparePasswordAndHash(pw, hash)
+	if err != nil {
+		spendTime(pw) // an unreadable hash was refused before any argon2 ran
+	}
+	return ok, err
+}
+
+// spendTime takes as long as checking a password.
+func spendTime(pw string) {
+	dummyOnce.Do(func() {
+		dummyHash, _ = argon2id.CreateHash("dummy password", passwordParams)
+	})
+	_, _ = comparePasswordAndHash(pw, dummyHash)
 }

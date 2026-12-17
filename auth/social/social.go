@@ -189,7 +189,7 @@ func (h *handler) start(c *gin.Context) {
 	}
 	f := flow{
 		Provider: p.name, State: rand.Text(), Nonce: rand.Text(),
-		Verifier: oauth2.GenerateVerifier(), ReturnTo: localPath(c.Query("return_to")),
+		Verifier: oauth2.GenerateVerifier(), ReturnTo: localPath(c.Query("returnTo")),
 	}
 	cfg := p.oauth
 	cfg.RedirectURL = h.redirectURL(c, p.name)

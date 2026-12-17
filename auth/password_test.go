@@ -59,6 +59,24 @@ func TestCheckPassword_EmptyHashDoesWork(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load())
 }
 
+// A hash that cannot be read is refused at once, which would tell that the account
+// exists: an unknown one takes as long as argon2.
+func TestCheckPassword_MalformedHashTakesAsLong(t *testing.T) {
+	ran := 0
+	orig := comparePasswordAndHash
+	comparePasswordAndHash = func(pw, hash string) (bool, error) {
+		ok, err := orig(pw, hash)
+		if err == nil {
+			ran++
+		}
+		return ok, err
+	}
+	t.Cleanup(func() { comparePasswordAndHash = orig })
+	_, err := CheckPassword("whatever1", "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+	require.Error(t, err)
+	assert.Equal(t, 1, ran)
+}
+
 func TestCheckPassword_MalformedHashIsError(t *testing.T) {
 	ok, err := CheckPassword("whatever1", "not a hash")
 	require.Error(t, err)

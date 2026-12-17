@@ -209,7 +209,7 @@ func begin(t *testing.T, h http.Handler, name, returnTo string) (*url.URL, *http
 	t.Helper()
 	target := "/auth/social/" + name
 	if returnTo != "" {
-		target += "?return_to=" + url.QueryEscape(returnTo)
+		target += "?returnTo=" + url.QueryEscape(returnTo)
 	}
 	w := do(h, "GET", target)
 	require.Equal(t, http.StatusFound, w.Code, w.Body.String())
@@ -372,7 +372,7 @@ func msFake(t *testing.T, tenant string, iss, tid string, extra map[string]any) 
 	f := newFake(t)
 	ep := f.endpoints()
 	ep.Issuer = f.srv.URL + "/%s/v2.0"
-	m := map[string]any{"tid": tid}
+	m := map[string]any{"tid": tid, "oid": "o1"}
 	for k, v := range extra {
 		m[k] = v
 	}
@@ -395,8 +395,23 @@ func TestMicrosoft_EmailNeverVerified(t *testing.T) {
 		assert.Equal(t, "boss@victim.com", res.id.Email)
 		assert.False(t, res.id.EmailVerified, "claim %v", claim)
 		assert.Equal(t, "microsoft", res.id.Provider)
-		assert.Equal(t, "sub-1", res.id.Subject)
+		assert.Equal(t, "t1:o1", res.id.Subject)
 	}
+}
+
+// Microsoft's sub differs per client id, so a new app registration or a second
+// service would not know its users again. tid and oid are the same for all of them.
+func TestMicrosoft_SubjectIsTheSameForEveryClient(t *testing.T) {
+	for _, c := range []struct{ sub, tid, oid string }{{"sub-1", "T1", "O1"}, {"sub-2", "T1", "O1"}, {"sub-2", "t1", "o1"}} {
+		f, p := msFake(t, "common", c.tid, c.tid, map[string]any{"sub": c.sub, "oid": c.oid})
+		w, res := loginWith(t, "microsoft", f, p)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		assert.Equal(t, "t1:o1", res.id.Subject)
+	}
+	f, p := msFake(t, "common", "T1", "T1", map[string]any{"oid": ""})
+	w, res := loginWith(t, "microsoft", f, p)
+	assert.Equal(t, 401, w.Code, "without oid there is no stable key")
+	assert.Zero(t, res.called)
 }
 
 func TestMicrosoft_EmailFallsBackToPreferredUsername(t *testing.T) {

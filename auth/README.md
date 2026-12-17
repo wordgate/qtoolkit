@@ -179,9 +179,11 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 A refresh token works once. A retry within 10 seconds after its first use (the response was lost, two tabs) gets a new
 token; used later, it revokes the whole session.
 
-Sessions are never deleted by themselves: run `gormstore`'s `Purge(ctx, before)` from a job now and then. It deletes the
-sessions that expired before `before`. The server's `binlog_format` must not be `STATEMENT` (MariaDB's default, `MIXED`,
-is fine): Purge runs at READ COMMITTED, and MariaDB refuses such writes with statement-based logging.
+Sessions are never deleted by themselves: run `gormstore`'s `Purge(ctx, before)` from a daily job. It deletes the
+sessions that expired before `before`. Each refresh adds a token row, which goes with its session: one that is always
+online holds up to 4,320 of them (10 minutes of `access_ttl`, 30 days of `session_ttl`). The server's `binlog_format`
+must not be `STATEMENT` (MariaDB's default, `MIXED`, is fine): Purge runs at READ COMMITTED, and MariaDB refuses
+such writes with statement-based logging.
 
 ## Key rotation
 

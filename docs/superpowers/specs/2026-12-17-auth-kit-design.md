@@ -95,7 +95,7 @@ must not remove brute-force protection.
 
 State, nonce and PKCE S256 live in a 10-minute `HttpOnly` cookie. The kit returns
 `Identity{Provider, Subject, Email, EmailVerified, Name}`. Microsoft e-mail is never reported as
-verified, because a tenant administrator can set it to any address. `return_to` accepts local
+verified, because a tenant administrator can set it to any address. `returnTo` accepts local
 paths only.
 
 ## E-mail codes

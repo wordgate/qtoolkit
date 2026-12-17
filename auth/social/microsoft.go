@@ -25,7 +25,8 @@ func microsoftEndpoints(tenant string) endpoints {
 // organizations and consumers the token names its own tenant, so the issuer
 // is checked against the token's tid claim instead of one fixed value.
 // The e-mail is never reported as verified: a tenant administrator can give
-// any account any address.
+// any account any address. The subject is tid:oid, not sub: sub is another value
+// for every client id, so a new app registration would lose its users.
 func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
 	pinned := !strings.EqualFold(tenant, "common") && tenant != "organizations" && tenant != "consumers"
 	return &provider{
@@ -41,6 +42,7 @@ func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
 			}
 			var cl struct {
 				Tid               string `json:"tid"`
+				Oid               string `json:"oid"`
 				Email             string `json:"email"`
 				PreferredUsername string `json:"preferred_username"`
 				Name              string `json:"name"`
@@ -58,11 +60,14 @@ func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
 				(tenant == "organizations" && personal) || (tenant == "consumers" && !personal) {
 				return Identity{}, errors.New("token is from a tenant this login does not accept")
 			}
+			if cl.Oid == "" {
+				return Identity{}, errors.New("token has no oid")
+			}
 			email := cl.Email
 			if email == "" && strings.Contains(cl.PreferredUsername, "@") {
 				email = cl.PreferredUsername
 			}
-			return Identity{Provider: "microsoft", Subject: idt.Subject, Email: email, Name: cl.Name}, nil
+			return Identity{Provider: "microsoft", Subject: strings.ToLower(cl.Tid + ":" + cl.Oid), Email: email, Name: cl.Name}, nil
 		},
 	}
 }
