@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"net/http"
 	"net/netip"
@@ -22,30 +23,78 @@ const (
 	limiterKeyPrefix = "{auth:limit}:" // one hash tag: all keys of a call share a cluster slot
 )
 
-// countScript raises each key by one and starts its window on the first hit.
-// ARGV[i] is the window in seconds of KEYS[i]. It returns the new counts.
+// countScript counts the keys in order and stops at the first one that is over its
+// limit, so a request that one limit refuses is not counted against the limits
+// behind it. KEYS[i] has its window in seconds in ARGV[2i-1] and its limit in
+// ARGV[2i]; a key's window starts on its first hit. It returns 0, or the
+// position of the key that refused.
 var countScript = redis.NewScript(`
-local out = {}
 for i, k in ipairs(KEYS) do
   local n = redis.call('INCR', k)
-  if n == 1 then redis.call('EXPIRE', k, ARGV[i]) end
-  out[i] = n
+  if n == 1 then redis.call('EXPIRE', k, ARGV[2*i-1]) end
+  if n > tonumber(ARGV[2*i]) then return i end
 end
-return out`)
+return 0`)
+
+// counter is one limit: the key, its window in seconds and how many hits it allows.
+type counter struct {
+	key    string
+	window int
+	limit  int
+}
+
+// count runs the counters in order, see countScript: a 429 when one is over its
+// limit, a 503 when redis cannot be reached (an outage must not remove brute-force
+// protection).
+func count(ctx context.Context, rdb redis.UniversalClient, cs ...counter) error {
+	keys, args := make([]string, len(cs)), make([]any, 0, 2*len(cs))
+	for i, c := range cs {
+		keys[i] = c.key
+		args = append(args, c.window, c.limit)
+	}
+	refused, err := countScript.Run(ctx, rdb, keys, args...).Int()
+	if err != nil {
+		return errLimiterDown
+	}
+	if refused != 0 {
+		return errTooMany
+	}
+	return nil
+}
 
 // Limiter counts login attempts in redis.
-type Limiter struct{ rdb redis.UniversalClient }
+type Limiter struct {
+	rdb    redis.UniversalClient
+	prefix string
+}
 
-func NewLimiter(rdb redis.UniversalClient) *Limiter { return &Limiter{rdb} }
+func NewLimiter(rdb redis.UniversalClient) *Limiter { return &Limiter{rdb: rdb} }
 
-// normaliseAccount makes one account of "A@x.com " and "a@x.com", and keeps what
-// the caller typed out of key names. Only ASCII letters and ASCII spaces are
-// folded: strings.ToLower would make U+212A (Kelvin sign) a "k" and U+0130 an
-// "i", so a look-alike address would share the record, and the e-mail code,
-// of the real one.
-func normaliseAccount(account string) string {
-	sum := sha256.Sum256([]byte(asciiLower(strings.Trim(account, " \t\r\n"))))
-	return hex.EncodeToString(sum[:])
+// WithPrefix returns a Limiter whose accounts all belong to prefix, for a service
+// with several brands: one per brand, on the same redis, gives each brand its own
+// counters per account, the same meaning as Codes.WithPrefix. The counter per IP
+// stays shared by all brands. The prefix counts exactly as given.
+func (l *Limiter) WithPrefix(prefix string) *Limiter {
+	d := *l
+	d.prefix = prefix
+	return &d
+}
+
+// accountKey is what an account counts as: the typed account is folded first,
+// then combined with the prefix so that no two pairs give the same key (the
+// prefix's length goes in, "x:" with "y:ann" is not "x:y:" with "ann"), and the
+// result is hashed, which keeps what the caller typed out of key names. Only ASCII
+// letters and ASCII spaces are folded: strings.ToLower would make U+212A (Kelvin
+// sign) a "k" and U+0130 an "i", so a look-alike address would share the record,
+// and the e-mail code, of the real one. The prefix is not folded at all.
+func accountKey(prefix, account string) string {
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(prefix)))
+	h := sha256.New()
+	h.Write(n[:])
+	h.Write([]byte(prefix))
+	h.Write([]byte(asciiLower(strings.Trim(account, " \t\r\n"))))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ipKey is what an address counts as: IPv4 (also in ::ffff: form) by its full
@@ -65,7 +114,7 @@ func ipKey(ip string) string {
 }
 
 func (l *Limiter) keys(account, ip string) (accountIP, byIP, byAccount string) {
-	a := normaliseAccount(account)
+	a := accountKey(l.prefix, account)
 	ip = ipKey(ip)
 	return limiterKeyPrefix + "ai:" + a + ":" + ip, limiterKeyPrefix + "ip:" + ip, limiterKeyPrefix + "acct:" + a
 }
@@ -83,17 +132,15 @@ var errLimiterDown = api.NewError(http.StatusServiceUnavailable, "service unavai
 //
 // Attempt counts one login attempt and fails with a 429 when any of the three
 // limits is passed, or a 503 when redis cannot be reached: an outage must not
-// remove brute-force protection.
+// remove brute-force protection. The limits are counted in the order account and
+// IP, IP, account, and stop at the first that refuses: an address that is over its
+// own limit does not use up the hundred of the account.
 func (l *Limiter) Attempt(ctx context.Context, account, ip string) error {
 	ai, byIP, byAcct := l.keys(account, ip)
-	counts, err := countScript.Run(ctx, l.rdb, []string{ai, byIP, byAcct}, windowShort, windowShort, windowLong).Int64Slice()
-	if err != nil || len(counts) != 3 {
-		return errLimiterDown
-	}
-	if counts[0] > limitAccountIP || counts[1] > limitIP || counts[2] > limitAccount {
-		return errTooMany
-	}
-	return nil
+	return count(ctx, l.rdb,
+		counter{ai, windowShort, limitAccountIP},
+		counter{byIP, windowShort, limitIP},
+		counter{byAcct, windowLong, limitAccount})
 }
 
 // Succeeded clears the account+IP counter after a good login. The IP and

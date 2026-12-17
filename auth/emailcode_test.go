@@ -273,14 +273,15 @@ func TestCodes_ExpiryBetweenReadAndRecordLeavesNothing(t *testing.T) {
 		for _, right := range []bool{true, false} {
 			acct := uniq("ex") + "@x.com"
 			issue(t, c, acct)
-			nonce, err := c.read(ctx, acct)
+			a := accountKey("", acct)
+			nonce, err := c.read(ctx, a)
 			require.NoError(t, err)
 			require.NotEmpty(t, nonce)
 			e.clock(11 * time.Minute)
-			ok, err := c.record(ctx, acct, nonce, right)
+			ok, err := c.record(ctx, a, nonce, right)
 			require.NoError(t, err)
 			assert.False(t, ok)
-			n, err := e.rdb.Exists(ctx, codeKey(acct)).Result()
+			n, err := e.rdb.Exists(ctx, codeKey(accountKey("", acct))).Result()
 			require.NoError(t, err)
 			assert.Zero(t, n, "a record without an expiry was left (right=%v)", right)
 		}
@@ -295,17 +296,18 @@ func TestCodes_ReplacedBetweenReadAndRecordIsRefusedAndNotCounted(t *testing.T) 
 		ctx := context.Background()
 		acct := uniq("rp") + "@x.com"
 		old := issue(t, c, acct)
-		nonce, err := c.read(ctx, acct)
+		a := accountKey("", acct)
+		nonce, err := c.read(ctx, a)
 		require.NoError(t, err)
 		for i := 0; i < 5; i++ { // kill it, then issue again: a new nonce
 			requireInvalid(t, c.Check(ctx, acct, wrongCode(old)))
 		}
 		fresh := issue(t, c, acct)
 
-		ok, err := c.record(ctx, acct, nonce, true)
+		ok, err := c.record(ctx, a, nonce, true)
 		require.NoError(t, err)
 		assert.False(t, ok, "the stale check was accepted")
-		ok, err = c.record(ctx, acct, nonce, false)
+		ok, err = c.record(ctx, a, nonce, false)
 		require.NoError(t, err)
 		assert.False(t, ok)
 
@@ -503,7 +505,7 @@ func TestCodes_RedisHoldsNoCode(t *testing.T) {
 		_ = c.Check(ctx, acct, wrongCode(code))
 		require.NoError(t, c.Check(ctx, acct, code))
 
-		h := normaliseAccount(acct)
+		h := accountKey("", acct)
 		var seen []string
 		iter := e.rdb.Scan(ctx, 0, "*"+h+"*", 100).Iterator()
 		for iter.Next(ctx) {
@@ -545,15 +547,15 @@ func TestCodes_RedisDown503(t *testing.T) {
 // strings.ToLower folds U+212A (Kelvin sign) to "k" and U+0130 to "i": an address
 // that only looks like another one would share its code, and the mail for it
 // would go to the wrong person. Only ASCII letters are folded.
-func TestNormaliseAccount_FoldsOnlyASCII(t *testing.T) {
-	assert.Equal(t, normaliseAccount("a@x.com"), normaliseAccount("  A@X.COM "))
+func TestAccountKey_FoldsOnlyASCII(t *testing.T) {
+	assert.Equal(t, accountKey("", "a@x.com"), accountKey("", "  A@X.COM "))
 	for _, lookalike := range [][2]string{
 		{"victim@g\u0130thub.com", "victim@github.com"},
 		{"victim@gith\u212Aub.com", "victim@githkub.com"},
 		{"\u212Aevin@x.com", "kevin@x.com"},
 		{"\u00C9@x.com", "\u00E9@x.com"},
 	} {
-		assert.NotEqual(t, normaliseAccount(lookalike[0]), normaliseAccount(lookalike[1]), "%q and %q are one account", lookalike[0], lookalike[1])
+		assert.NotEqual(t, accountKey("", lookalike[0]), accountKey("", lookalike[1]), "%q and %q are one account", lookalike[0], lookalike[1])
 	}
 }
 
@@ -564,8 +566,43 @@ func TestCodes_LookalikeAccountsAreSeparate(t *testing.T) {
 		code := issue(t, c, base+"@g\u0130thub.com")
 		// nothing was issued for the ASCII address: no code works for it
 		requireInvalid(t, c.Check(context.Background(), base+"@github.com", code))
-		n, err := e.rdb.Exists(context.Background(), codeKey(base+"@github.com")).Result()
+		n, err := e.rdb.Exists(context.Background(), codeKey(accountKey("", base+"@github.com"))).Result()
 		require.NoError(t, err)
 		assert.Zero(t, n)
+	})
+}
+
+// The typed account is folded first, then combined with the prefix so that the pair
+// is unambiguous; the prefix counts exactly as given.
+func TestAccountKey_PrefixAndAccountAreSeparate(t *testing.T) {
+	assert.Equal(t, accountKey("brand:", "ann@x.com"), accountKey("brand:", "  ANN@x.com "), "spaces and case of the account")
+	assert.NotEqual(t, accountKey("Brand:", "ann@x.com"), accountKey("brand:", "ann@x.com"), "the prefix is not folded")
+	assert.NotEqual(t, accountKey("x:", "y:ann@x.com"), accountKey("x:y:", "ann@x.com"), "where the prefix ends")
+	assert.NotEqual(t, accountKey(" x", "ann@x.com"), accountKey("x", "ann@x.com"), "the prefix is not trimmed")
+	assert.NotEqual(t, accountKey("", "x:ann@x.com"), accountKey("x:", "ann@x.com"))
+}
+
+// The same for codes and limits: "x:" with "y:ann" is not "x:y:" with "ann".
+func TestCodes_PrefixAndAccountAreSeparate(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		c, ctx := newCodes(t, e), context.Background()
+		base := uniq("pp")
+		code := issue(t, c.WithPrefix("x:"), "y:"+base+"@x.com")
+		requireInvalid(t, c.WithPrefix("x:y:").Check(ctx, base+"@x.com", code))
+		requireInvalid(t, c.WithPrefix("X:").Check(ctx, "y:"+base+"@x.com", code))
+		assert.NoError(t, c.WithPrefix("x:").Check(ctx, "y:"+base+"@x.com", code))
+	})
+}
+
+func TestLimiter_PrefixAndAccountAreSeparate(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		ctx, ip, base := context.Background(), uniq("ip"), uniq("pl")
+		l := NewLimiter(e.rdb)
+		for range limitAccountIP {
+			require.NoError(t, l.WithPrefix("x:").Attempt(ctx, "y:"+base, ip))
+		}
+		assert.Equal(t, 429, status(t, l.WithPrefix("x:").Attempt(ctx, "y:"+base, ip)))
+		assert.NoError(t, l.WithPrefix("x:y:").Attempt(ctx, base, ip), "prefix x:y: with the account is another one")
+		assert.NoError(t, l.WithPrefix("X:").Attempt(ctx, "y:"+base, ip), "X: is another brand than x:")
 	})
 }
