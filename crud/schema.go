@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/wordgate/qtoolkit/api"
+	"github.com/wordgate/qtoolkit/crud/internal/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/schema"
@@ -40,7 +40,7 @@ func parse[T any](r *Resource[T], db *gorm.DB) *mounted[T] {
 	}
 	m.pk = m.schema.PrimaryFields[0]
 	for _, f := range m.schema.Fields {
-		name, tag := jsonName(f), f.Tag.Get("crud")
+		name, tag := field.JSONName(f), f.Tag.Get("crud")
 		m.byJSON[name] = f
 		switch {
 		case tag != "" && tag != "write" && tag != "create":
@@ -68,7 +68,7 @@ func parse[T any](r *Resource[T], db *gorm.DB) *mounted[T] {
 		}
 	}
 	for _, c := range r.filters {
-		if jsonName(m.schema.FieldsByDBName[c]) == "" {
+		if field.JSONName(m.schema.FieldsByDBName[c]) == "" {
 			fail("column %q has no JSON name to filter by", c)
 		}
 	}
@@ -94,18 +94,6 @@ func parse[T any](r *Resource[T], db *gorm.DB) *mounted[T] {
 		}
 	}
 	return m
-}
-
-// jsonName is the name encoding/json gives the field, or "" if it hides it.
-func jsonName(f *schema.Field) string {
-	switch name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name {
-	case "":
-		return f.Name
-	case "-":
-		return ""
-	default:
-		return name
-	}
 }
 
 // value reads the Go value of a column from a row.

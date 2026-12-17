@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-sql-driver/mysql"
 	"github.com/wordgate/qtoolkit/api"
+	"github.com/wordgate/qtoolkit/crud/internal/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/schema"
@@ -166,7 +167,7 @@ func (m *mounted[T]) refused(err error) error {
 		return err
 	}
 	if f := m.schema.FieldsByDBName[name[1]]; f != nil && writable(f, Create) {
-		return api.Invalid(jsonName(f), reason)
+		return api.Invalid(field.JSONName(f), reason)
 	}
 	return err
 }

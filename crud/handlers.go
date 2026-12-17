@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-sql-driver/mysql"
 	"github.com/wordgate/qtoolkit/api"
+	"github.com/wordgate/qtoolkit/crud/internal/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -88,10 +89,10 @@ func (m *mounted[T]) list(c *gin.Context) {
 	ctx, q, bad := c.Request.Context(), m.rows(c, m.db), map[string]string{}
 	for _, col := range m.filters {
 		f := m.schema.FieldsByDBName[col]
-		if s, ok := c.GetQuery(jsonName(f)); ok {
+		if s, ok := c.GetQuery(field.JSONName(f)); ok {
 			eq, err := m.equals(ctx, f, s)
 			if err != nil {
-				bad[jsonName(f)] = wrongType(f)
+				bad[field.JSONName(f)] = wrongType(f)
 				continue
 			}
 			q = q.Where(eq)
@@ -145,7 +146,7 @@ func (m *mounted[T]) order(s string) (clause.OrderBy, string) {
 		name, desc = strings.CutPrefix(s, "-")
 		names := make([]string, len(m.sorts))
 		for i, c := range m.sorts {
-			names[i] = jsonName(m.schema.FieldsByDBName[c])
+			names[i] = field.JSONName(m.schema.FieldsByDBName[c])
 		}
 		i := slices.Index(names, name)
 		if i < 0 {
