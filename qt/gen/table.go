@@ -216,6 +216,7 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 	case i < 0 && m.Tenant:
 		return fmt.Errorf("table %s: --tenant needs a tenant_id column", table)
 	case i < 0:
+		missingIndexes(m, table, info)
 		return nil
 	}
 	m.Tenant, m.TenantType = true, m.Fields[i].GoType
@@ -234,7 +235,25 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 			m.TenantWarnings = append(m.TenantWarnings, fmt.Sprintf("%s.%s (%s)", table, strings.Join(ix.Cols, "+"), name))
 		}
 	}
+	missingIndexes(m, table, info)
 	return nil
+}
+
+// missingIndexes lists the indexes the list needs and the table lacks: it
+// sorts by created_at, within the tenant when there is one. The table is not
+// changed.
+func missingIndexes(m *model, table string, info *tableInfo) {
+	if !m.HasCreatedAt {
+		return
+	}
+	want := []string{"created_at"}
+	if m.Tenant {
+		want = []string{"tenant_id", "created_at"}
+	}
+	if slices.ContainsFunc(info.Indexes, func(ix index) bool { return len(ix.Cols) >= len(want) && slices.Equal(ix.Cols[:len(want)], want) }) {
+		return
+	}
+	m.MissingIndexes = append(m.MissingIndexes, fmt.Sprintf("CREATE INDEX idx_%s_created_at ON %s (%s)", table, table, strings.Join(want, ", ")))
 }
 
 // Written into the model so that AutoMigrate on the existing table changes

@@ -4,12 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	driver "github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -21,10 +18,10 @@ import (
 
 type parcel struct {
 	ID        uint64         `json:"id" gorm:"primaryKey"`
-	TenantID  uint64         `json:"tenantId" gorm:"not null;index"`
+	TenantID  uint64         `json:"tenantId" gorm:"not null;index:idx_parcel_name,priority:1;index:idx_parcel_sent,priority:1"`
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
-	Name      string         `json:"name" gorm:"size:20;not null" crud:"write" binding:"required,max=20"`
-	Sent      bool           `json:"sent" gorm:"not null;default:false"`
+	Name      string         `json:"name" gorm:"size:20;not null;index:idx_parcel_name,priority:2" crud:"write" binding:"required,max=20"`
+	Sent      bool           `json:"sent" gorm:"not null;default:false;index:idx_parcel_sent,priority:2"`
 }
 
 func validParcel() parcel { return parcel{Name: "a"} }
@@ -79,22 +76,16 @@ var tenantFaults = map[string]struct {
 }
 
 func TestTenants_CatchesBrokenResource(t *testing.T) {
-	if fault, ok := os.LookupEnv("CRUDTEST_FAULT"); ok {
+	if fault := planted(); fault != "" {
 		tenantFaults[fault].run(t)
 		return
 	}
-	crudtest.DB(t) // skips or fails without a server
-	cfg, err := driver.ParseDSN(os.Getenv("QTOOLKIT_TEST_DSN"))
-	require.NoError(t, err)
-	cfg.DBName += "_child"
 	for name, fault := range tenantFaults {
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestTenants_CatchesBrokenResource$", "-test.v")
-			cmd.Env = append(os.Environ(), "CRUDTEST_FAULT="+name, "QTOOLKIT_TEST_DSN="+cfg.FormatDSN())
-			out, err := cmd.CombinedOutput()
+			out, err := child(t, name)
 			require.Error(t, err, "%s", out)
 			for _, sub := range fault.caught {
-				assert.Contains(t, string(out), "--- FAIL: TestTenants_CatchesBrokenResource/"+sub+" ", "%s", out)
+				assert.Contains(t, out, "--- FAIL: TestTenants_CatchesBrokenResource/"+sub+" ", "%s", out)
 			}
 		})
 	}

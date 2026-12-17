@@ -161,7 +161,7 @@ func parseField(arg string) (*Field, error) {
 		return fail("max=%d is too long for a string column: use type text", *hi)
 	}
 
-	if max, ok := indexedSize(typ, hi); ok && (f.Unique || has(r, "index")) && max > 768 {
+	if max, ok := indexedSize(typ, hi); ok && (f.Unique || f.Filter || has(r, "index")) && max > 768 {
 		return fail("a string of %d characters cannot be indexed: MariaDB allows 768 (utf8mb4)", max)
 	}
 

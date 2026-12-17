@@ -15,6 +15,11 @@ package {{.Pkg}}
 // they are; make them (tenant_id, ...) indexes when you can.
 {{range .TenantWarnings}}//   - {{.}}
 {{end}}//
+{{end}}{{if .MissingIndexes}}// The list sorts by created_at, so the table needs this index; without it the
+// server sorts every row of the table (or tenant) for each page, and the
+// contract test fails. The table is left as it is; run, for example:
+{{range .MissingIndexes}}//   {{.}}
+{{end}}//
 {{end}}// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
 // fields tagged crud:"write" (create and update) or crud:"create" (create
 // only); validation rules go in the binding tag.
