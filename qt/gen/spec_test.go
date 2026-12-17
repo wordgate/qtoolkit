@@ -165,7 +165,7 @@ func TestBuild_TenantUniqueIsPerTenant(t *testing.T) {
 	for _, f := range m.Fields {
 		tags[f.Name] = f.Tag()
 	}
-	assert.Equal(t, `json:"-" gorm:"column:tenant_id;not null;index:idx_courses_created_at,priority:1;uniqueIndex:uni_courses_title,priority:1;uniqueIndex:uni_courses_code,priority:1"`, tags["TenantID"])
+	assert.Equal(t, `json:"-" gorm:"column:tenant_id;not null;uniqueIndex:uni_courses_title,priority:1;uniqueIndex:uni_courses_code,priority:1;index:idx_courses_created_at,priority:1"`, tags["TenantID"])
 	assert.Equal(t, `json:"title" gorm:"column:title;size:200;not null;uniqueIndex:uni_courses_title,priority:2" crud:"write" binding:"required,max=200"`, tags["Title"])
 	assert.Contains(t, tags["Code"], "uniqueIndex:uni_courses_code,priority:2")
 	assert.NotContains(t, tags["Code"], ";unique;")
@@ -235,10 +235,10 @@ func TestBuild_IndexesFitTheQueries(t *testing.T) {
 	assert.Contains(t, tags["TenantID"], "index:idx_courses_status,priority:1")
 	assert.Contains(t, tags["Status"], "index:idx_courses_status,priority:2")
 	assert.Contains(t, tags["CreatedAt"], "index:idx_courses_status,priority:3")
-	assert.NotRegexp(t, `;index(;|$)`, tags["Status"], "no plain index next to the composite one")
+	assert.NotRegexp(t, `;index([;" ]|$)`, tags["Status"], "no plain index next to the composite one")
 	assert.NotContains(t, tags["Kind"], "idx_courses_kind", "a unique index already starts with tenant_id, kind")
-	assert.Regexp(t, `;index(;|$)`, tags["Note"], "an index rule that is not a filter stays as asked")
-	assert.Regexp(t, `;index(;|$)`, tags["DeletedAt"])
+	assert.Regexp(t, `;index([;" ]|$)`, tags["Note"], "an index rule that is not a filter stays as asked")
+	assert.Regexp(t, `;index([;" ]|$)`, tags["DeletedAt"])
 
 	tags = tagsOf(t, Options{Name: "Course", Fields: []string{"status:string:max=20,filter", "ok:bool:filter"}})
 	assert.Contains(t, tags["CreatedAt"], "index:idx_courses_created_at,priority:1")

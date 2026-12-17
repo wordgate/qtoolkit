@@ -2,7 +2,6 @@ package gen
 
 import (
 	"database/sql"
-	"flag"
 	"fmt"
 	"os"
 	"slices"
@@ -13,23 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIndexBench compares the indexes a generated model could carry, on
+// BenchmarkIndexes compares the indexes a generated model could carry, on
 // 200,000 rows: one tenant of 100,000 and 1,000 of 100. It runs only with
-// -run IndexBench and QTOOLKIT_TEST_DSN, takes about a minute, and logs EXPLAIN and the
+// -bench and QTOOLKIT_TEST_DSN, takes about a minute, and logs EXPLAIN and the
 // median time of each query. The queries are the ones crud sends.
 //
-//	go test ./gen -run IndexBench -v
-func TestIndexBench(b *testing.T) {
+//	go test ./gen -run xxx -bench Indexes -benchtime 1x
+func BenchmarkIndexes(b *testing.B) {
 	dsn := benchDSN(b)
 	db, err := sql.Open("mysql", dsn)
 	require.NoError(b, err)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
-	defer func() { b.Fatalf("TEMP REPORT\n%s", strings.Join(lines, "\n")) }()
 	var version string
 	require.NoError(b, db.QueryRow("SELECT VERSION()").Scan(&version))
-	report(b, "server %s", version)
+	b.Logf("server %s", version)
 
 	cols := `id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, created_at datetime(3) NULL, updated_at datetime(3) NULL,
 		deleted_at datetime(3) NULL, tenant_id bigint unsigned NOT NULL, status varchar(20) NOT NULL, title varchar(200) NOT NULL`
@@ -97,7 +95,7 @@ func TestIndexBench(b *testing.T) {
 		if v.tenant {
 			qs = append(qs, query{"small tenant list", "SELECT * FROM %s WHERE " + where(500, "") + " " + order + " LIMIT 20"})
 		}
-		report(b, "== %s", v.name)
+		b.Logf("== %s", v.name)
 		for _, q := range qs {
 			stmt := fmt.Sprintf(q.sql, table)
 			var times []time.Duration
@@ -111,21 +109,22 @@ func TestIndexBench(b *testing.T) {
 				times = append(times, time.Since(start))
 			}
 			slices.Sort(times)
-			report(b, "%-28s %8.2f ms  %s", q.name, float64(times[3].Microseconds())/1000, explain(b, db, stmt))
+			b.Logf("%-28s %8.2f ms  %s", q.name, float64(times[3].Microseconds())/1000, explain(b, db, stmt))
 		}
 	}
 }
 
 // explain is key, rows and Extra of the plan, in one line.
+// explain is key, rows and Extra of the plan, in one line.
 var lines []string
 
-func report(b *testing.T, format string, args ...any) {
+func report(b *testing.B, format string, args ...any) {
 	b.Logf(format, args...)
 	lines = append(lines, fmt.Sprintf(format, args...))
 }
 
 // explain is key, rows and Extra of the plan, in one line.
-func explain(b *testing.T, db *sql.DB, stmt string) string {
+func explain(b *testing.B, db *sql.DB, stmt string) string {
 	rows, err := db.Query("EXPLAIN " + stmt)
 	require.NoError(b, err)
 	defer rows.Close()
@@ -147,10 +146,7 @@ func explain(b *testing.T, db *sql.DB, stmt string) string {
 	return strings.Join(out, " | ")
 }
 
-func benchDSN(b *testing.T) string {
-	if f := flag.Lookup("test.run"); f == nil || !strings.Contains(f.Value.String(), "IndexBench") {
-		b.Skip("run it with -run IndexBench")
-	}
+func benchDSN(b *testing.B) string {
 	dsn := os.Getenv("QTOOLKIT_TEST_DSN")
 	if dsn == "" {
 		b.Skip("QTOOLKIT_TEST_DSN is not set")
