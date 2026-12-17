@@ -1,0 +1,126 @@
+package gen
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseField_Tags(t *testing.T) {
+	cases := []struct{ arg, goType, tag string }{
+		{"title:string:required,max=200", "string",
+			`json:"title" gorm:"column:title;size:200;not null" crud:"write" binding:"required,max=200"`},
+		{"credits:int", "int",
+			`json:"credits" gorm:"column:credits;not null" crud:"write"`},
+		{"level:string:oneof=a|b,default=a", "string",
+			`json:"level" gorm:"column:level;size:255;not null;default:a" crud:"write" binding:"oneof=a b"`},
+		{"openMode:string:oneof=external|webview,create", "string",
+			`json:"openMode" gorm:"column:open_mode;size:255;not null" crud:"create" binding:"omitempty,oneof=external webview"`},
+		{"note:text:readonly", "string",
+			`json:"note" gorm:"column:note;type:text;not null"`},
+		// A non-zero default on a non-string column needs a pointer.
+		{"limit:int:default=5", "*int",
+			`json:"limit" gorm:"column:limit;not null;default:5" crud:"write"`},
+		{"active:bool:default=true", "*bool",
+			`json:"active" gorm:"column:active;not null;default:true" crud:"write"`},
+		{"hidden:bool:default=false", "bool",
+			`json:"hidden" gorm:"column:hidden;not null;default:false" crud:"write"`},
+		// required on a non-string column means "present", so it is a pointer.
+		{"credits:int:required,min=1", "*int",
+			`json:"credits" gorm:"column:credits;not null" crud:"write" binding:"required,min=1"`},
+		{"startsAt:time:required", "*time.Time",
+			`json:"startsAt" gorm:"column:starts_at;not null" crud:"write" binding:"required"`},
+		// A zero time cannot be stored in a NOT NULL datetime.
+		{"endsAt:time", "*time.Time",
+			`json:"endsAt" gorm:"column:ends_at" crud:"write"`},
+		{"extra:json", "json.RawMessage",
+			`json:"extra" gorm:"column:extra;type:json" crud:"write"`},
+		{"price:int64:min=0,index,filter", "int64",
+			`json:"price" gorm:"column:price;not null;index" crud:"write" binding:"min=0"`},
+		{"code:string:unique", "string",
+			`json:"code" gorm:"column:code;size:255;not null;unique" crud:"write"`},
+	}
+	for _, c := range cases {
+		t.Run(c.arg, func(t *testing.T) {
+			f, err := parseField(c.arg)
+			require.NoError(t, err)
+			assert.Equal(t, c.goType, f.GoType)
+			assert.Equal(t, c.tag, f.Tag())
+		})
+	}
+}
+
+func TestParseField_Filter(t *testing.T) {
+	f, err := parseField("price:int64:filter")
+	require.NoError(t, err)
+	assert.True(t, f.Filter)
+	assert.Equal(t, "price", f.Column)
+}
+
+func TestParseField_Errors(t *testing.T) {
+	bad := []struct{ arg, want string }{
+		{"title", "name:type"},
+		{"title:varchar", "unknown type"},
+		{"title:string:shiny", "unknown rule"},
+		{"title:string:required,required", "twice"},
+		{"type:string", "keyword"},
+		{"1abc:string", "invalid name"},
+		{"na-me:string", "invalid name"},
+		{"id:int", "reserved"},
+		{"created_at:time", "reserved"},
+		{"tenantId:int", "reserved"},
+		{"tableName:string", "reserved"},
+		{"flag:bool:max=3", "max"},
+		{"title:string:max=x", "max"},
+		{"title:string:max=5000", "text"},
+		{"body:text:unique", "unique"},
+		{"body:text:filter", "filter"},
+		{"title:string:oneof=a|b c", "oneof"},
+		{"title:string:oneof=a|b,default=z", "default"},
+		{"title:string:default=it's", "default"},
+		{"title:string:default=a;b", "default"},
+		{"title:string:default=a`b", "default"},
+		{"qty:int:default=x", "default"},
+		{"on:bool:default=maybe", "default"},
+		{"at:time:default=now", "default"},
+		{"title:string:create,readonly", "create"},
+	}
+	for _, c := range bad {
+		t.Run(c.arg, func(t *testing.T) {
+			_, err := parseField(c.arg)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.arg, "the error names the argument")
+			assert.Contains(t, err.Error(), c.want)
+		})
+	}
+}
+
+func TestBuild_Errors(t *testing.T) {
+	bad := []struct {
+		name string
+		o    Options
+		want string
+	}{
+		{"duplicate field", Options{Name: "Course", Fields: []string{"title:string", "title:int"}}, "title:int"},
+		{"same column", Options{Name: "Course", Fields: []string{"openMode:string", "open_mode:string"}}, "open_mode:string"},
+		{"no name", Options{}, "name"},
+		{"keyword package", Options{Name: "Select"}, "keyword"},
+		{"bad name", Options{Name: "../x"}, "name"},
+		{"reserved type", Options{Name: "Resource"}, "reserved"},
+		{"fields and table", Options{Name: "Course", Fields: []string{"a:int"}, Table: "courses"}, "table"},
+		{"action is an op", Options{Name: "Course", Actions: []string{"delete"}}, "delete"},
+		{"action twice", Options{Name: "Course", Actions: []string{"publish", "publish"}}, "publish"},
+		{"action not identifier", Options{Name: "Course", Actions: []string{"pub-lish"}}, "pub-lish"},
+		{"action keyword", Options{Name: "Course", Actions: []string{"go"}}, "go"},
+		{"action reserved", Options{Name: "Course", Actions: []string{"valid"}}, "valid"},
+	}
+	for _, c := range bad {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := build(c.o)
+			require.Error(t, err)
+			assert.True(t, strings.Contains(err.Error(), c.want), err.Error())
+		})
+	}
+}

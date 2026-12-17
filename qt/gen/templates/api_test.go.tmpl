@@ -1,0 +1,14 @@
+package {{.Pkg}}
+
+import (
+	"testing"
+
+	"github.com/wordgate/qtoolkit/crud/crudtest"
+)
+
+// TestResource checks every endpoint and rule the declaration promises.
+func TestResource(t *testing.T) {
+	crudtest.Run(t, Resource, valid{{.TestOptions}})
+}
+
+// TODO: one test per business rule in hooks.go and actions.go.

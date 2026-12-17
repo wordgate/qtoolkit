@@ -1,0 +1,18 @@
+package {{.Pkg}}
+
+import (
+{{range .ModelImports}}	"{{.}}"
+{{end}}{{if .NeedsGorm}}
+	"gorm.io/gorm"
+{{end}})
+
+// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
+// fields tagged crud:"write" (create and update) or crud:"create" (create
+// only); validation rules go in the binding tag.
+type {{.Name}} struct {
+{{range .Fields}}{{if .Comment}}	// {{.Comment}}
+{{end}}	{{.Name}} {{.GoType}} `{{.Tag}}`
+{{end}}}
+{{if .TableName}}
+func ({{.Name}}) TableName() string { return {{.TableLit}} }
+{{end}}
