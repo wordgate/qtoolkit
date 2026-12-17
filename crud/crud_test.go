@@ -47,7 +47,7 @@ type part struct {
 }
 
 func widgets() *crud.Resource[widget] {
-	return crud.New[widget]().Filter("active", "owner", "qty").Search("name").Sort("-created_at", "qty")
+	return crud.New[widget]().Filter("active", "owner", "qty", "mode").Search("name").Sort("-created_at", "qty")
 }
 
 // api is a client of one mounted resource.
@@ -276,6 +276,7 @@ func TestList_FilterStrict(t *testing.T) {
 		"?qty=1x":          {"qty": "must be int"},
 		"?qty=null":        {"qty": "must be int"},
 		"?qty=x&active=x":  {"qty": "must be int", "active": "must be bool"},
+		"?mode=nope":       {"mode": "oneof=auto manual"},
 		"?sort=secret":     {"sort": "oneof=createdAt qty"},
 		"?sort=created_at": {"sort": "oneof=createdAt qty"},
 		"?sort=qty;drop":   nil,
@@ -292,6 +293,7 @@ func TestList_FilterStrict(t *testing.T) {
 	assert.Equal(t, []string{"off"}, a.list("?owner=null").names())
 	assert.Equal(t, []string{"on"}, a.list("?owner=").names())
 	assert.Empty(t, a.list("?active=true&qty=0").Items)
+	assert.Empty(t, a.list("?mode=manual").Items)
 }
 
 func TestList_Sort(t *testing.T) {
