@@ -17,7 +17,9 @@ if [ "${KIT_MARIADB:-}" = 10.6 ]; then
   v=10.6.28; my="$HOME/.cache/qtoolkit-mariadb-$v"; data=$(mktemp -d)
   if [ ! -x "$my/bin/mariadbd" ]; then
     f=mariadb-$v-linux-systemd-x86_64.tar.gz
-    curl -fsSL -o "$data/$f" "https://archive.mariadb.org/mariadb-$v/bintar-linux-systemd-x86_64/$f"
+    for site in https://mirrors.aliyun.com/mariadb https://archive.mariadb.org; do
+      curl -fsSL --speed-limit 300000 --speed-time 20 -o "$data/$f" "$site/mariadb-$v/bintar-linux-systemd-x86_64/$f" && break
+    done
     echo "80ca39575e5dd9670d9015b674835cd1d37548576547425763694d1bcc686ce2  $data/$f" | sha256sum -c -
     mkdir "$data/my"; tar -xzf "$data/$f" -C "$data/my" --strip-components=1 --exclude='*/mysql-test' --exclude='*-test*'
     rm -rf "$my"; mv "$data/my" "$my"; rm "$data/$f"
