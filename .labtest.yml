@@ -71,3 +71,12 @@ suites:
       if grep -q -- '--- SKIP' "$DATA/t.log"; then echo "unexpected SKIP"; false; fi
     mem: 2100M
     timeout: 15m
+  # CRUD and auth kits against the box's MariaDB and a private redis, race detector on,
+  # no skips allowed. Rerun a part: args="crud -- -run TestPatch".
+  kits:
+    run: export GOTOOLCHAIN=go1.26.10; bash scripts/kit-test.sh ${LABTEST_ARGS:-}
+    needs: [mariadb, redis]
+    group: kits
+    cpus: 4
+    mem: 2G
+    timeout: 15m

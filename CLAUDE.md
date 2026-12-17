@@ -158,6 +158,18 @@ qtoolkit/
 │   └── go.mod
 ├── growth/                  # Event tracking + conversion funnels (MySQL, growth.js)
 │   └── go.mod
+├── api/                     # Response envelope, errors, validation, pagination
+│   └── go.mod
+├── crud/                    # Generic CRUD runtime on Gin + GORM; crudtest derives contract tests
+│   └── go.mod
+├── tenant/                  # Guarded GORM handle: one tenant per row
+│   └── go.mod
+├── auth/                    # Passwords, e-mail codes, sessions, JWT, Gin middleware
+│   ├── go.mod
+│   ├── gormstore/          # MariaDB session store (own module)
+│   └── social/             # Google, Microsoft, GitHub login (own module)
+├── qt/                      # Generator: CLI and MCP server
+│   └── go.mod
 ├── unred/                   # Anti-flagging short URL service
 │   └── go.mod
 └── util/                    # Utility module
