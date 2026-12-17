@@ -1,0 +1,17 @@
+# TLC matrix for EmailCode.tla. Time is in abstract steps: only the order of
+# expiry, window and ticks matters. MaxWrong=5 is the shipped value.
+spec EmailCode.tla
+symmetry Perms
+check INVARIANTS TypeOK FiveGuessesPerCode DeadCodeStaysDead LiveCodeAccepted IssuedCodeWorks
+reach IssuedAfterKill | wrong=1 codes=2
+reach AcceptedAgain | wrong=1 codes=2
+reach KilledBetween | wrong=1 codes=2
+reach ReplacedBetween | wrong=1 codes=2
+reach AcceptedAfterReissue | wrong=1 codes=2
+run wrong=1 codes=2 | Clients={c1,c2} MaxWrong=1 TTL=3 Window=1 MaxTime=5 MaxNonce=2
+run wrong=2 codes=2 | Clients={c1,c2} MaxWrong=2 TTL=2 Window=1 MaxTime=4 MaxNonce=2
+run wrong=1 codes=3 | Clients={c1,c2} MaxWrong=1 TTL=2 Window=1 MaxTime=4 MaxNonce=3
+run wrong=5 codes=2 | Clients={c1,c2} MaxWrong=5 TTL=3 Window=1 MaxTime=5 MaxNonce=2
+run wrong=5 codes=2 no window | Clients={c1,c2} MaxWrong=5 TTL=2 Window=0 MaxTime=4 MaxNonce=2
+# Three overlapping checks, and a window longer than the life of the code.
+run three clients long window | Clients={c1,c2,c3} MaxWrong=2 TTL=1 Window=2 MaxTime=3 MaxNonce=2
