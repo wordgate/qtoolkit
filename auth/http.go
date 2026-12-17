@@ -28,10 +28,21 @@ var errSessionStore = api.NewError(http.StatusServiceUnavailable, "session store
 // visitor in to the attacker's account. A GET, such as the callback of a social
 // login, and a request without Origin and Sec-Fetch-Site (an app, curl) pass.
 func (k *Kit) SetCookies(c *gin.Context, t Tokens) error {
+	if err := RefuseCrossSite(c); err != nil {
+		return err
+	}
+	k.setCookies(c, t)
+	return nil
+}
+
+// RefuseCrossSite is the check SetCookies does: it returns a 403 error for a
+// request from another site (auth.trusted_origins exempt), else nil. Call it first
+// in a login route, before anything is counted or sent: a page on another site could
+// otherwise use up the visitor's login limits through their browser.
+func RefuseCrossSite(c *gin.Context) error {
 	if err := newCrossOrigin().Check(c.Request); err != nil {
 		return errCrossOrigin
 	}
-	k.setCookies(c, t)
 	return nil
 }
 
