@@ -52,8 +52,11 @@ out; AutoMigrate does not touch them.
 
 Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
 the tag from what a client must not set. A column whose name looks like a secret (`password`,
-`token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column is
-refused until the tenant column is handled (see below).
+`token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column
+(NOT NULL, integer or string) is a tenant resource, with or without `--tenant`: the column becomes
+`TenantID`, never readable or writable by a client, and the generated test runs
+`crudtest.Tenants`. A unique index of that table that does not start with `tenant_id` is left as it
+is and listed in a warning at the top of `model.go`: a tenant can learn that another holds the value.
 
 `--tenant` adds a `TenantID` field that no client can write; a `unique` field becomes a unique index that starts with `tenant_id`; the generated test runs the contract with two tenants (`crudtest.Tenants`). Mount the resource on the handle of `tenant.Guard`, behind `tenant.Bind`.
 

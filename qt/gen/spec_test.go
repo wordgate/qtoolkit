@@ -183,6 +183,13 @@ func TestBuild_TenantUniqueIsPerTenant(t *testing.T) {
 		}
 	}
 	assert.Contains(t, test, "crudtest.Run(t, Resource, valid, crudtest.Tenants(uint64(1), uint64(2)))")
+	for _, f := range files {
+		if strings.HasSuffix(f.Path, "resource.go") {
+			assert.Contains(t, f.Content, "tenant.Guard(db)")
+			assert.Contains(t, f.Content, `Resource.Mount(api, "/courses", s)`)
+			assert.NotContains(t, f.Content, "Mount(router")
+		}
+	}
 }
 
 func TestBuild_WithoutTenantThereIsNoTenantID(t *testing.T) {

@@ -115,10 +115,13 @@ func uniq(ss []string) []string {
 
 // TestOptions is the argument list of crudtest.Run after valid.
 func (m *model) TestOptions() string {
-	if m.Tenant {
-		return ", crudtest.Tenants(uint64(1), uint64(2))"
+	if !m.Tenant {
+		return ""
 	}
-	return ""
+	if m.TenantType == "string" {
+		return `, crudtest.Tenants("a", "b")`
+	}
+	return fmt.Sprintf(", crudtest.Tenants(%[1]s(1), %[1]s(2))", m.TenantType)
 }
 
 // render produces the files of m, formatted, in generation order.

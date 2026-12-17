@@ -96,7 +96,6 @@ func TestFromTable_Errors(t *testing.T) {
 		{"two pks", "courses", with(column{Name: "id2", DataType: "int", ColumnType: "int(11)", Key: "PRI"}), "primary key"},
 		{"column name", "courses", with(column{Name: "a b", DataType: "int", ColumnType: "int(11)"}), "courses.a b"},
 		{"column injection", "courses", with(column{Name: "x`;DROP", DataType: "int", ColumnType: "int(11)"}), "column"},
-		{"tenant column", "courses", with(column{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20)"}), "tenant"},
 		{"table name", "courses; drop", with(), "table"},
 		{"table backtick", "a`b", with(), "table"},
 		{"reserved go name", "courses", with(column{Name: "table_name", DataType: "int", ColumnType: "int(11)"}), "reserved"},
@@ -437,4 +436,89 @@ func TestMake_FromTable_WarnedColumnsAreReallyChanged(t *testing.T) {
 			assert.Equal(t, c.changes, strings.Contains(model, "DO NOT run AutoMigrate"))
 		})
 	}
+}
+
+var tenantCols = []column{
+	{Name: "id", DataType: "bigint", ColumnType: "bigint(20) unsigned", Key: "PRI", Extra: "auto_increment"},
+	{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20) unsigned"},
+	{Name: "slug", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40)},
+	{Name: "code", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Default: ns("''")},
+}
+
+// A tenant_id column makes a tenant resource, flag or not.
+func TestFromTable_TenantColumn(t *testing.T) {
+	m, err := fromTable(t, "Course", "courses", tenantCols,
+		index{Name: "uniq_tenant_slug", Unique: true, Cols: []string{"tenant_id", "slug"}},
+		index{Name: "uniq_code", Unique: true, Cols: []string{"code"}})
+	require.NoError(t, err)
+	assert.True(t, m.Tenant)
+	assert.Equal(t, "uint64", m.TenantType)
+	for _, f := range m.Fields {
+		if f.Name == "TenantID" {
+			assert.Equal(t, `json:"-" gorm:"column:tenant_id;type:bigint(20) unsigned;not null;uniqueIndex:uniq_tenant_slug,priority:1"`, f.Tag())
+			assert.Empty(t, f.Crud)
+		}
+	}
+	assert.Equal(t, []string{"courses.code (uniq_code)"}, m.TenantWarnings, "only the unique index without tenant_id")
+	assert.Empty(t, m.Warnings)
+
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	assert.Contains(t, files[0].Content, "learn that another tenant holds a value")
+	assert.Contains(t, files[0].Content, "//   - courses.code (uniq_code)")
+	assert.Contains(t, files[4].Content, "crudtest.Tenants(uint64(1), uint64(2))")
+}
+
+func TestFromTable_TenantIDTypes(t *testing.T) {
+	text := []column{tenantCols[0], {Name: "tenant_id", DataType: "varchar", ColumnType: "varchar(36)", Len: ni(36)}}
+	m, err := fromTable(t, "Course", "courses", text)
+	require.NoError(t, err)
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	assert.Contains(t, files[4].Content, `crudtest.Tenants("a", "b")`)
+
+	for name, c := range map[string]column{
+		"nullable": {Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20)", Nullable: true, Default: ns("NULL")},
+		"decimal":  {Name: "tenant_id", DataType: "decimal", ColumnType: "decimal(10,2)"},
+		"datetime": {Name: "tenant_id", DataType: "datetime", ColumnType: "datetime"},
+	} {
+		_, err := fromTable(t, "Course", "courses", []column{tenantCols[0], c})
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "courses.tenant_id", name)
+	}
+}
+
+func TestFromTable_TenantFlagNeedsTheColumn(t *testing.T) {
+	_, err := buildFrom(Options{Name: "Course", Table: "courses", Tenant: true}, func(string, string) (*tableInfo, error) {
+		return &tableInfo{Columns: courses}, nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tenant_id")
+}
+
+func TestMake_FromTable_TenantTable(t *testing.T) {
+	dsn := testDSN(t)
+	db, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	const table = "qt_tenant_it"
+	_, err = db.Exec("DROP TABLE IF EXISTS " + table)
+	require.NoError(t, err)
+	_, err = db.Exec("CREATE TABLE " + table + ` (
+		id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY,
+		tenant_id bigint unsigned NOT NULL,
+		slug varchar(40) NOT NULL,
+		code varchar(40) NOT NULL DEFAULT 'c',
+		created_at datetime NOT NULL DEFAULT current_timestamp(),
+		updated_at datetime NOT NULL DEFAULT current_timestamp(),
+		UNIQUE KEY uniq_tenant_slug (tenant_id, slug),
+		UNIQUE KEY uniq_code (code),
+		KEY idx_tenant (tenant_id))`)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+
+	model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn}, "course", "Course",
+		map[string]string{"migrate_test.go": strings.ReplaceAll(migrateTest, "§", "`")})
+	assert.Contains(t, model, "TenantID")
+	assert.Contains(t, model, "//   - qt_tenant_it.code (uniq_code)")
 }

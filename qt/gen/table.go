@@ -209,6 +209,25 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 	if pks != 1 {
 		return fmt.Errorf("table %s: needs exactly one primary key column, has %d", table, pks)
 	}
+
+	// A tenant_id column makes a tenant resource, with or without the flag.
+	i := slices.IndexFunc(m.Fields, func(f Field) bool { return f.Column == "tenant_id" })
+	switch {
+	case i < 0 && m.Tenant:
+		return fmt.Errorf("table %s: --tenant needs a tenant_id column", table)
+	case i < 0:
+		return nil
+	}
+	m.Tenant, m.TenantType = true, m.Fields[i].GoType
+	for _, ix := range info.Indexes {
+		if ix.Unique && !slices.Contains(ix.Cols, "tenant_id") {
+			name := ix.Name
+			if !identRe.MatchString(name) {
+				name = "unusual name"
+			}
+			m.TenantWarnings = append(m.TenantWarnings, fmt.Sprintf("%s.%s (%s)", table, strings.Join(ix.Cols, "+"), name))
+		}
+	}
 	return nil
 }
 
@@ -244,8 +263,8 @@ func columnType(c column) (string, error) {
 
 func fromColumn(c column, indexes []index, warn func(string)) (*Field, error) {
 	f := &Field{Name: pascal(c.Name), Column: c.Name, JSON: words(c.Name), Comment: cleanComment(c.Comment)}
-	if c.Name == "tenant_id" {
-		return nil, errors.New("tenant rows need the tenant guard, which qt does not generate yet; drop the column from the model by hand or wait for --tenant")
+	if c.Name == "tenant_id" && (c.Key == "PRI" || c.Nullable) {
+		return nil, errors.New("tenant_id must be NOT NULL and not the primary key")
 	}
 	secret := secretName.MatchString(c.Name) || secretName.MatchString(snake(c.Name))
 	if secret && c.Key == "PRI" {
@@ -287,6 +306,17 @@ func fromColumn(c column, indexes []index, warn func(string)) (*Field, error) {
 		kind, goType = "time", "time.Time"
 	default:
 		return nil, fmt.Errorf("unsupported type %s", c.ColumnType)
+	}
+
+	if c.Name == "tenant_id" {
+		if kind != "int" && kind != "string" {
+			return nil, errors.New("tenant_id must be an integer or a string")
+		}
+		// Not writable and not readable: the guard sets it.
+		f.GoType, f.Hidden = goType, true
+		f.Gorm = append(f.Gorm, typeTag, "not null")
+		f.dbTags(c, indexes, warn)
+		return f, nil
 	}
 
 	switch c.Name {
