@@ -23,6 +23,7 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{"pascal": pasca
 // empty for a file that exists.
 type File struct {
 	Path, Status, Content string
+	Tenant                bool // the resource is a tenant resource, also when its files exist
 }
 
 func tableName(typeName string) string {

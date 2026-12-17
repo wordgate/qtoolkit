@@ -522,3 +522,40 @@ func TestMake_FromTable_TenantTable(t *testing.T) {
 	assert.Contains(t, model, "TenantID")
 	assert.Contains(t, model, "//   - qt_tenant_it.code (uniq_code)")
 }
+
+// A key the client chooses is global: a create that repeats another tenant's
+// key is a 409 that tells it the key exists.
+func TestFromTable_TenantTableWithANaturalKeyWarns(t *testing.T) {
+	cols := []column{
+		{Name: "slug", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Key: "PRI"},
+		{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20)"},
+	}
+	m, err := fromTable(t, "Course", "courses", cols)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"courses.slug (PRIMARY, chosen by the client)"}, m.TenantWarnings)
+}
+
+// The decision to serve from the guarded handle does not depend on whether the
+// files are new: a second run says the same.
+func TestMake_FromTable_TenantIsKnownOnTheSecondRunToo(t *testing.T) {
+	dsn := testDSN(t)
+	db, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	const table = "qt_tenant_twice"
+	_, err = db.Exec("DROP TABLE IF EXISTS " + table)
+	require.NoError(t, err)
+	_, err = db.Exec("CREATE TABLE " + table + " (id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, tenant_id bigint unsigned NOT NULL, title varchar(20) NOT NULL)")
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+
+	root := t.TempDir()
+	for _, status := range []string{"created", "exists"} {
+		files, err := Make(root, Options{Name: "Course", Table: table, DSN: dsn})
+		require.NoError(t, err)
+		for _, f := range files {
+			assert.Equal(t, status, f.Status)
+			assert.True(t, f.Tenant, f.Path)
+		}
+	}
+}

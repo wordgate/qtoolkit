@@ -29,6 +29,9 @@ func Make(root string, o Options) ([]File, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i := range files {
+		files[i].Tenant = m.Tenant
+	}
 
 	// os.Root refuses paths that leave root, symlinks included.
 	r, err := os.OpenRoot(root)
