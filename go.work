@@ -7,8 +7,10 @@ use (
 	./appstore
 	./asynq
 	./auth
+	./auth/authz
 	./auth/gormstore
 	./auth/social
+	./auth/totp
 	./aws/cloudwatch
 	./aws/ec2
 	./aws/s3

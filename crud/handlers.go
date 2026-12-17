@@ -1,7 +1,6 @@
 package crud
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"reflect"
@@ -11,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-sql-driver/mysql"
 	"github.com/wordgate/qtoolkit/api"
+	"github.com/wordgate/qtoolkit/crud/internal/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -28,28 +28,46 @@ func (r *Resource[T]) Mount(g gin.IRouter, path string, db *gorm.DB) {
 		{List, http.MethodGet, path, m.list},
 		{Create, http.MethodPost, path, m.create},
 		{Get, http.MethodGet, path + "/:id", m.get},
+		{Update, http.MethodPatch, path + "/:id", m.update},
+		{Delete, http.MethodDelete, path + "/:id", m.delete},
 	} {
 		if slices.Contains(r.ops, e.op) {
 			g.Handle(e.method, e.path, append(slices.Clone(r.use[e.op]), e.h)...)
 		}
 	}
+	for _, a := range r.actions {
+		g.POST(path+"/:id/"+a.name, append(slices.Clone(r.use[Op(a.name)]), m.action(a))...)
+	}
 }
 
 // rows is the query every endpoint starts from. The scope's conditions become
-// one group, so an Or in it cannot become an alternative to the id or a filter.
+// one group, so an OR in it cannot become an alternative to the id or a filter.
 func (m *mounted[T]) rows(c *gin.Context, db *gorm.DB) *gorm.DB {
 	q := db.WithContext(c.Request.Context()).Model(new(T))
 	if m.scope == nil {
 		return q
 	}
 	q = m.scope(c, q).Model(new(T))
-	if cl, ok := q.Statement.Clauses["WHERE"]; ok {
-		if where, ok := cl.Expression.(clause.Where); ok {
-			cl.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions{Exprs: where.Exprs}}}
-			q.Statement.Clauses["WHERE"] = cl
-		}
+	// GORM runs functions passed to q.Scopes when the query executes, too late
+	// for the group. The field is not exported; Len panics if it is renamed.
+	if reflect.ValueOf(q.Statement).Elem().FieldByName("scopes").Len() > 0 {
+		_ = q.AddError(errors.New("crud: Scope must add its conditions itself: call f(q) instead of q.Scopes(f)"))
+	}
+	if where, ok := q.Statement.Clauses["WHERE"]; ok {
+		where.Expression = clause.Where{Exprs: []clause.Expression{group{where.Expression}}}
+		q.Statement.Clauses["WHERE"] = where
 	}
 	return q
+}
+
+// group always writes parentheses. GORM decides by looking for " OR " in some
+// expression types and misses named arguments, line breaks and "||".
+type group struct{ clause.Expression }
+
+func (g group) Build(b clause.Builder) {
+	_ = b.WriteByte('(')
+	g.Expression.Build(b)
+	_ = b.WriteByte(')')
 }
 
 // load reads the row of the request.
@@ -71,10 +89,10 @@ func (m *mounted[T]) list(c *gin.Context) {
 	ctx, q, bad := c.Request.Context(), m.rows(c, m.db), map[string]string{}
 	for _, col := range m.filters {
 		f := m.schema.FieldsByDBName[col]
-		if s, ok := c.GetQuery(jsonName(f)); ok {
+		if s, ok := c.GetQuery(field.JSONName(f)); ok {
 			eq, err := m.equals(ctx, f, s)
 			if err != nil {
-				bad[jsonName(f)] = wrongType(f)
+				bad[field.JSONName(f)] = wrongType(f)
 				continue
 			}
 			q = q.Where(eq)
@@ -128,7 +146,7 @@ func (m *mounted[T]) order(s string) (clause.OrderBy, string) {
 		name, desc = strings.CutPrefix(s, "-")
 		names := make([]string, len(m.sorts))
 		for i, c := range m.sorts {
-			names[i] = jsonName(m.schema.FieldsByDBName[c])
+			names[i] = field.JSONName(m.schema.FieldsByDBName[c])
 		}
 		i := slices.Index(names, name)
 		if i < 0 {
@@ -148,65 +166,6 @@ func (m *mounted[T]) order(s string) (clause.OrderBy, string) {
 func (m *mounted[T]) get(c *gin.Context) {
 	row, err := m.load(c, m.db)
 	m.answer(c, row, err)
-}
-
-func (m *mounted[T]) create(c *gin.Context) {
-	set, err := m.changes(c, Create)
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	var out *T
-	ctx := c.Request.Context()
-	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row := new(T)
-		if err := m.apply(ctx, tx, set, nil, row); err != nil {
-			return err
-		}
-		if err := tx.Omit(clause.Associations).Create(row).Error; err != nil {
-			return err
-		}
-		out, err = m.reload(ctx, tx, row)
-		return err
-	})
-	m.answer(c, out, err)
-}
-
-// apply puts the client's values into row, then validates and calls the hook.
-func (m *mounted[T]) apply(ctx context.Context, tx *gorm.DB, set []change, old, row *T) error {
-	for _, s := range set {
-		value(ctx, s.field, row).Set(s.value)
-	}
-	if err := m.defaults(ctx, row); err != nil {
-		return err
-	}
-	if err := api.Validate(row); err != nil {
-		return err
-	}
-	if m.before != nil {
-		return m.before(ctx, tx, old, row)
-	}
-	return nil
-}
-
-// defaults does what GORM does on create, before validation, so that rules and
-// hooks see the values that will be stored.
-func (m *mounted[T]) defaults(ctx context.Context, row *T) error {
-	for _, f := range m.schema.Fields {
-		if f.DefaultValueInterface != nil && value(ctx, f, row).IsZero() {
-			if err := f.Set(ctx, reflect.ValueOf(row).Elem(), f.DefaultValueInterface); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// reload reads what the database stored. It ignores the scope: an action may
-// move a row out of it.
-func (m *mounted[T]) reload(ctx context.Context, tx *gorm.DB, row *T) (*T, error) {
-	out := new(T)
-	return out, tx.Where(m.same(ctx, m.pk, row)).Take(out).Error
 }
 
 func (m *mounted[T]) answer(c *gin.Context, data any, err error) {

@@ -2,6 +2,7 @@ package crud_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/wordgate/qtoolkit/crud"
 	"github.com/wordgate/qtoolkit/crud/crudtest"
@@ -31,6 +33,7 @@ type widget struct {
 	Mode   string   `json:"mode" gorm:"size:20;not null;default:auto" crud:"write" binding:"oneof=auto manual"`
 	Qty    int      `json:"qty" gorm:"not null;default:0" crud:"write"`
 	Limit  *int     `json:"limit" gorm:"not null;default:5" crud:"write"`
+	Hint   *string  `json:"hint" gorm:"size:20;default:none" crud:"write"`
 	Labels []string `json:"labels" gorm:"serializer:json" crud:"write"`
 	Active bool     `json:"active" gorm:"not null;default:false"`
 	Owner  string   `json:"owner" gorm:"size:20;not null;default:''" crud:"create"`
@@ -343,18 +346,50 @@ func TestScope_AppliesToGet(t *testing.T) {
 }
 
 // "mine or public" must not become "this id and mine, or anything public".
+// GORM adds parentheses only in some of these spellings.
 func TestScope_OrStaysGrouped(t *testing.T) {
+	for name, scope := range map[string]func(q *gorm.DB) *gorm.DB{
+		"chained":  func(q *gorm.DB) *gorm.DB { return q.Where("owner = ?", "me").Or("active = ?", true) },
+		"or first": func(q *gorm.DB) *gorm.DB { return q.Or("owner = ?", "me").Or("active = ?", true) },
+		"fragment": func(q *gorm.DB) *gorm.DB { return q.Where("owner = ? OR active = ?", "me", true) },
+		"named": func(q *gorm.DB) *gorm.DB {
+			return q.Where("owner = @me OR active = @on", sql.Named("me", "me"), sql.Named("on", true))
+		},
+		"newline": func(q *gorm.DB) *gorm.DB { return q.Where("owner = ?\nOR active = ?", "me", true) },
+		"tab":     func(q *gorm.DB) *gorm.DB { return q.Where("owner = ?\tor\tactive = ?", "me", true) },
+		"pipes":   func(q *gorm.DB) *gorm.DB { return q.Where("owner = ? || active = ?", "me", true) },
+		"clause": func(q *gorm.DB) *gorm.DB {
+			return q.Where(clause.Or(clause.Eq{Column: "owner", Value: "me"}, clause.Eq{Column: "active", Value: true}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := serve(t, widgets().Scope(func(_ *gin.Context, q *gorm.DB) *gorm.DB { return scope(q) }))
+			mine := a.insert(widget{Name: "mine", Owner: "me"})
+			public := a.insert(widget{Name: "public", Owner: "you", Active: true})
+			other := a.insert(widget{Name: "other", Owner: "you"})
+			gone := a.insert(widget{Name: "gone", Owner: "me"})
+			require.NoError(t, a.db.Delete(&gone).Error)
+			assert.Equal(t, "mine", a.row(a.do("GET", id(mine), "")).Name)
+			assert.Equal(t, "public", a.row(a.do("GET", id(public), "")).Name)
+			assert.Equal(t, 404, a.do("GET", id(other), "").Status)
+			assert.Equal(t, 404, a.do("GET", id(gone), "").Status)
+			assert.Equal(t, []string{"public", "mine"}, a.list("?sort=-createdAt").names())
+			assert.Equal(t, []string{"mine"}, a.list("?active=false").names())
+			assert.Equal(t, []string{"mine"}, a.list("?q=mine").names())
+		})
+	}
+}
+
+// GORM runs q.Scopes(f) after the conditions were grouped: refuse, do not leak.
+func TestScope_DeferredIsRefused(t *testing.T) {
 	a := serve(t, widgets().Scope(func(_ *gin.Context, q *gorm.DB) *gorm.DB {
-		return q.Where("owner = ?", "me").Or("active = ?", true)
+		return q.Scopes(func(q *gorm.DB) *gorm.DB { return q.Where("owner = ?", "me").Or("active = ?", true) })
 	}))
-	mine := a.insert(widget{Name: "mine", Owner: "me"})
-	a.insert(widget{Name: "public", Owner: "you", Active: true})
-	other := a.insert(widget{Name: "other", Owner: "you"})
-	assert.Equal(t, "mine", a.row(a.do("GET", id(mine), "")).Name)
-	assert.Equal(t, 404, a.do("GET", id(other), "").Status)
-	assert.Equal(t, []string{"public", "mine"}, a.list("?sort=-createdAt").names())
-	assert.Equal(t, []string{"mine"}, a.list("?active=false").names())
-	assert.Equal(t, []string{"mine"}, a.list("?q=mine").names())
+	w := a.insert(widget{Owner: "me"})
+	assert.Equal(t, 500, a.do("GET", id(w), "").Status)
+	assert.Equal(t, 500, a.do("GET", "", "").Status)
+	assert.Equal(t, 500, a.do("DELETE", id(w), "").Status)
+	assert.False(t, a.stored(w).DeletedAt.Valid)
 }
 
 func TestOnly(t *testing.T) {
