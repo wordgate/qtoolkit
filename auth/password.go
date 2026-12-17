@@ -13,12 +13,12 @@ const (
 	maxPasswordLen = 256
 )
 
-// comparePasswordAndHash is a variable so a test can count how often argon2 runs.
-// passwordParams are the OWASP argon2id settings for 19 MiB. Fixed rather than
-// passwordParams (64 MiB, parallelism by core count), so a small server
+// passwordParams are the OWASP argon2id settings for 19 MiB. Fixed instead of
+// argon2id.DefaultParams (64 MiB, parallelism by core count), so a small server
 // survives many logins at once.
 var passwordParams = &argon2id.Params{Memory: 19456, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32}
 
+// comparePasswordAndHash is a variable so a test can count how often argon2 runs.
 var comparePasswordAndHash = argon2id.ComparePasswordAndHash
 
 var (
