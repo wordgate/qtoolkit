@@ -9,7 +9,7 @@ ALL="api crud tenant auth auth/gormstore auth/social auth/totp auth/authz qt exa
 mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%/}"); shift; done
 [ ${#mods[@]} -gt 0 ] || for m in $ALL; do [ -f "$m/go.mod" ] && mods+=("$m"); done
 
-sql() { mariadb -uroot -pci -h127.0.0.1 -P"$port" -N -e "$1"; }
+sql() { mariadb --skip-ssl -uroot -pci -h127.0.0.1 -P"$port" -N -e "$1"; }
 port=3306; stop=:
 # KIT_MARIADB=10.6 runs a private server of the version we deploy on; the box has
 # 11.8, whose innodb_snapshot_isolation changes what concurrent transactions see.
