@@ -339,7 +339,6 @@ func TestDoSomething_ServerError(t *testing.T) {
 
 # Security Notes:
 # - Never commit real API keys to version control
-# - Use environment variables for production
 ```
 
 ## AWS Service Pattern (2-level fallback)
