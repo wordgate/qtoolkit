@@ -342,6 +342,8 @@ func sample(typ string, pointer bool, oneof []string, min, max *int, unique bool
 		e = "true"
 	case "time":
 		e = "time.Now().UTC().Truncate(time.Second)"
+	case "date": // a DATE column keeps no time of day
+		e = "time.Now().UTC().Truncate(24 * time.Hour)"
 	case "json":
 		return "json.RawMessage(`{}`)"
 	}

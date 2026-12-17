@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,7 +31,7 @@ type column struct {
 // standard are the columns whose reserved Go names are the generator's own.
 var standard = []string{"id", "created_at", "updated_at", "deleted_at", "tenant_id"}
 
-var secretName = regexp.MustCompile(`(?i)password|passwd|secret|token|hash|api_?key|salt|private|credential`)
+var secretName = regexp.MustCompile(`(?i)password|passwd|passcode|passphrase|secret|token|hash|salt|private|credential|recovery|backup_?code|(^|_)(pwd|pin|otp|totp|mfa|seed|cvv|ssn|key)($|_)|_key$`)
 
 var (
 	identRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
@@ -49,15 +50,10 @@ func readColumns(dsn, table string) (cols []column, err error) {
 	if err != nil {
 		return nil, errors.New("database.dsn is not a valid MySQL DSN")
 	}
-	defer func() {
-		if err != nil {
-			err = errors.New(redact(err.Error(), dsn, cfg.User, cfg.Passwd, cfg.Addr))
-		}
-	}()
 	cfg.Timeout = 10 * time.Second
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
-		return nil, err
+		return nil, safeError(table, err)
 	}
 	db := sql.OpenDB(connector)
 	defer db.Close()
@@ -68,20 +64,20 @@ func readColumns(dsn, table string) (cols []column, err error) {
 		FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?
 		ORDER BY ordinal_position`, table)
 	if err != nil {
-		return nil, fmt.Errorf("read table %s: %w", table, err)
+		return nil, safeError(table, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c column
 		var nullable string
 		if err := rows.Scan(&c.Name, &c.DataType, &c.ColumnType, &nullable, &c.Default, &c.Key, &c.Extra, &c.Len, &c.Comment); err != nil {
-			return nil, fmt.Errorf("read table %s: %w", table, err)
+			return nil, safeError(table, err)
 		}
 		c.Nullable = nullable == "YES"
 		cols = append(cols, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read table %s: %w", table, err)
+		return nil, safeError(table, err)
 	}
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("table %s: not found in the database of database.dsn", table)
@@ -89,13 +85,19 @@ func readColumns(dsn, table string) (cols []column, err error) {
 	return cols, nil
 }
 
-func redact(msg string, secrets ...string) string {
-	for _, s := range secrets {
-		if s != "" {
-			msg = strings.ReplaceAll(msg, s, "***")
-		}
+// safeError says what kind of failure it was and nothing the driver put in its
+// text, which can hold the user, the host and the database name.
+func safeError(table string, err error) error {
+	var me *mysql.MySQLError
+	var ne net.Error
+	switch {
+	case errors.As(err, &me):
+		return fmt.Errorf("read table %s: the database answered with error %d", table, me.Number)
+	case errors.As(err, &ne), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("read table %s: cannot reach the database of database.dsn", table)
+	default:
+		return fmt.Errorf("read table %s: the database could not be read", table)
 	}
-	return msg
 }
 
 // fromColumns builds the model of table. Names, defaults and comments come from
@@ -147,8 +149,50 @@ func fromColumns(m *model, table string, cols []column) error {
 	return nil
 }
 
+// Written into the model so that AutoMigrate on the existing table changes
+// nothing: GORM would otherwise pick a column type from the Go type.
+var columnTypes = []*regexp.Regexp{
+	regexp.MustCompile(`^(tinyint|smallint|mediumint|int|bigint)(\(\d{1,3}\))?( unsigned)?$`),
+	regexp.MustCompile(`^(varchar|char)\(\d{1,5}\)$`),
+	regexp.MustCompile(`^(tinytext|text|mediumtext|longtext)$`),
+	regexp.MustCompile(`^(datetime|timestamp)(\(\d\))?$|^date$`),
+}
+
+// timeDefault is the one datetime default that can be written into a tag.
+var timeDefault = regexp.MustCompile(`^current_timestamp(\(\d?\))?$`)
+
+func columnType(c column) (string, error) {
+	ct := strings.ToLower(c.ColumnType)
+	for _, re := range columnTypes {
+		if re.MatchString(ct) {
+			return ct, nil
+		}
+	}
+	if enumRe.MatchString(c.ColumnType) { // values keep their case
+		for _, m := range enumItemRe.FindAllStringSubmatch(c.ColumnType, -1) {
+			if m[1] == "" || !safeValue.MatchString(m[1]) {
+				return "", fmt.Errorf("enum value %q holds characters other than letters, digits and _ . -", m[1])
+			}
+		}
+		return c.ColumnType, nil
+	}
+	return "", fmt.Errorf("unsupported type %s", c.ColumnType)
+}
+
 func fromColumn(c column) (*Field, error) {
 	f := &Field{Name: pascal(c.Name), Column: c.Name, JSON: words(c.Name), Comment: cleanComment(c.Comment)}
+	if c.Name == "tenant_id" {
+		return nil, errors.New("tenant rows need the tenant guard, which qt does not generate yet; drop the column from the model by hand or wait for --tenant")
+	}
+	secret := secretName.MatchString(c.Name)
+	if secret && c.Key == "PRI" {
+		return nil, errors.New("the primary key looks like a secret: it would appear in URLs and responses; rename it or generate this model by hand")
+	}
+	ct, err := columnType(c)
+	if err != nil {
+		return nil, err
+	}
+	typeTag := "type:" + ct
 	unsigned := strings.Contains(c.ColumnType, "unsigned")
 
 	// kind is the grammar type the column maps to.
@@ -188,6 +232,13 @@ func fromColumn(c column) (*Field, error) {
 			return nil, fmt.Errorf("%s must be a datetime", c.Name)
 		}
 		f.GoType = "time.Time"
+		f.Gorm = append(f.Gorm, typeTag)
+		if !c.Nullable {
+			f.Gorm = append(f.Gorm, "not null")
+		}
+		if d := strings.ToLower(c.Default.String); c.Default.Valid && timeDefault.MatchString(d) {
+			f.Gorm = append(f.Gorm, "default:"+d)
+		}
 		if c.Name == "deleted_at" {
 			f.GoType, f.Hidden = "gorm.DeletedAt", true
 			f.Gorm = append(f.Gorm, "index")
@@ -200,12 +251,8 @@ func fromColumn(c column) (*Field, error) {
 		return nil, err
 	}
 	var oneof []string
-	if c.DataType == "enum" && enumRe.MatchString(c.ColumnType) {
+	if c.DataType == "enum" {
 		for _, m := range enumItemRe.FindAllStringSubmatch(c.ColumnType, -1) {
-			if m[1] == "" || !safeValue.MatchString(m[1]) {
-				oneof = nil
-				break
-			}
 			oneof = append(oneof, m[1])
 		}
 	}
@@ -215,25 +262,18 @@ func fromColumn(c column) (*Field, error) {
 			return nil, errors.New("a primary key must be a string or integer")
 		}
 		f.GoType = goType
-		f.Gorm = append(f.Gorm, "primaryKey")
+		f.Gorm = append(f.Gorm, "primaryKey", typeTag)
 		if strings.Contains(c.Extra, "auto_increment") {
 			return f, nil
 		}
 		f.Gorm = append(f.Gorm, "autoIncrement:false")
 		f.Crud = "create"
-		f.Sample = sample(kindType(kind, goType), false, oneof, nil, lenPtr(c), true)
+		f.Sample = sample(kindType(c, kind, goType), false, oneof, nil, lenPtr(c), true)
 		return f, nil
 	}
 
 	pointer := c.Nullable
-	switch kind {
-	case "string":
-		if n := lenPtr(c); n != nil {
-			f.Gorm = append(f.Gorm, "size:"+strconv.Itoa(*n))
-		}
-	case "text":
-		f.Gorm = append(f.Gorm, "type:text")
-	}
+	f.Gorm = append(f.Gorm, typeTag)
 	if !c.Nullable {
 		f.Gorm = append(f.Gorm, "not null")
 		if kind != "string" && kind != "text" && hasDef && !zeroDefault(def) {
@@ -254,10 +294,7 @@ func fromColumn(c column) (*Field, error) {
 	}
 
 	f.GoType = goType
-	if c.Name == "tenant_id" {
-		return nil, errors.New("tenant rows need the tenant guard, which qt does not generate yet; drop the column from the model by hand or wait for --tenant")
-	}
-	if secretName.MatchString(c.Name) {
+	if secret {
 		// Not readable and not writable until the developer decides.
 		f.Hidden = true
 		f.Comment = strings.TrimSpace(f.Comment + " (hidden: the name looks like a secret; add a crud tag to expose it)")
@@ -287,15 +324,18 @@ func fromColumn(c column) (*Field, error) {
 		}
 		f.Binding = parts
 	}
-	f.Sample = sample(kindType(kind, goType), pointer, oneof, nil, lenPtr(c), f.Unique)
+	f.Sample = sample(kindType(c, kind, goType), pointer, oneof, nil, lenPtr(c), f.Unique)
 	return f, nil
 }
 
 // kindType is what sample expects: the Go type for numbers, the grammar type
 // for the rest.
-func kindType(kind, goType string) string {
+func kindType(c column, kind, goType string) string {
 	if kind == "int" {
 		return goType
+	}
+	if c.DataType == "date" {
+		return "date"
 	}
 	return kind
 }
@@ -318,8 +358,13 @@ func defaultOf(c column, kind string) (def string, ok bool, err error) {
 	}
 	raw := c.Default.String
 	switch kind {
-	case "time", "text":
-		return "", false, nil // expressions such as current_timestamp() stay in the database
+	case "time":
+		if d := strings.ToLower(raw); timeDefault.MatchString(d) {
+			return d, true, nil
+		}
+		return "", false, nil
+	case "text":
+		return "", false, nil
 	case "string":
 		if len(raw) < 2 || raw[0] != '\'' || raw[len(raw)-1] != '\'' {
 			return "", false, nil // an expression

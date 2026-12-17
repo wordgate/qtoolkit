@@ -41,6 +41,10 @@ smallint mediumint int bigint datetime timestamp date`; anything else is an erro
 column. A default that is not letters, digits and `_ . -` is an error too. A column over 768
 characters keeps its length but loses its `unique` or `index` rule (MariaDB cannot index it).
 
+Each column keeps its exact database type in a `type:` tag (for example `type:enum('a','b')`,
+`type:mediumtext`, `type:datetime`), so `AutoMigrate` on the existing table changes nothing; a type
+that is not on the list of known formats is an error.
+
 Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
 the tag from what a client must not set. A column whose name looks like a secret (`password`,
 `token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column is
