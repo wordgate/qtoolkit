@@ -31,16 +31,16 @@ service's business; the kit has the pieces for the usual ways. `users` below sta
 `limiter` and `codes` for `auth.NewLimiter(rdb)` and `auth.NewCodes(rdb)` (a go-redis client; `codes` also needs
 `auth.code_secret`).
 
+**The account is the stored address, not what the user typed.** Look the user up first and pass `u.Email` to `Limiter` and
+`Codes`, and mail codes there. The kit folds only ASCII case and spaces; a database collation folds much more (`é` = `e`).
+With the typed address, someone who owns a look-alike domain gets a code by mail, and the lookup then finds the real user.
+
 **Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
 against an empty hash, so that it takes as long as a wrong password:
 
 ```go
 func loginPassword(c *gin.Context) {
 	ctx, email, pw := c.Request.Context(), c.PostForm("email"), c.PostForm("password")
-	if err := limiter.Attempt(ctx, email, c.ClientIP()); err != nil { // 429, or 503 when redis is down
-		api.Fail(c, err)
-		return
-	}
 	u, err := users.ByEmail(ctx, email) // nil when there is no such account
 	if err != nil {
 		api.Fail(c, err)
@@ -48,7 +48,11 @@ func loginPassword(c *gin.Context) {
 	}
 	hash := ""
 	if u != nil {
-		hash = u.PasswordHash
+		email, hash = u.Email, u.PasswordHash
+	}
+	if err := limiter.Attempt(ctx, email, c.ClientIP()); err != nil { // 429, or 503 when redis is down
+		api.Fail(c, err)
+		return
 	}
 	ok, err := auth.CheckPassword(pw, hash)
 	if err != nil || u == nil || !ok {
@@ -70,23 +74,36 @@ The account is any string, so a service with several brands passes `"brand:" + e
 
 ```go
 func sendCode(c *gin.Context) {
-	code, err := codes.Issue(c.Request.Context(), "myapp:"+c.PostForm("email"), c.ClientIP())
-	if err != nil { // 429, or 503 when redis is down
+	ctx := c.Request.Context()
+	u, err := users.ByEmail(ctx, c.PostForm("email"))
+	if err != nil {
 		api.Fail(c, err)
 		return
 	}
-	mail(c.PostForm("email"), code)
+	if u != nil {
+		code, err := codes.Issue(ctx, "myapp:"+u.Email, c.ClientIP())
+		if err != nil { // 429, or 503 when redis is down
+			api.Fail(c, err)
+			return
+		}
+		mail(u.Email, code)
+	}
+	api.OK(c, nil) // the same answer without an account; only a 429 can tell
 }
 
 func loginCode(c *gin.Context) {
-	ctx, email := c.Request.Context(), c.PostForm("email")
-	if err := codes.Check(ctx, "myapp:"+email, c.PostForm("code")); err != nil { // 422, 429 or 503
+	ctx := c.Request.Context()
+	u, err := users.ByEmail(ctx, c.PostForm("email"))
+	if err != nil {
 		api.Fail(c, err)
 		return
 	}
-	u, err := users.ByEmail(ctx, email)
-	if err != nil || u == nil {
-		api.Fail(c, api.NewError(http.StatusUnauthorized, "no such account"))
+	if u == nil {
+		api.Fail(c, api.Invalid("code", "invalid")) // what Check answers for a wrong code
+		return
+	}
+	if err := codes.Check(ctx, "myapp:"+u.Email, c.PostForm("code")); err != nil { // 422, 429 or 503
+		api.Fail(c, err)
 		return
 	}
 	tokens, err := kit.Login(ctx, u.ID)
@@ -98,6 +115,8 @@ func loginCode(c *gin.Context) {
 }
 ```
 
+- To sign up with a code there is no stored address yet: issue and check for the typed one, store exactly that one, and
+  refuse it if the lookup finds an account.
 - A code is six digits and valid for 10 minutes. Issuing again within that time returns **the same code** (a delayed
   first mail stays usable) with a fresh 10 minutes, and does not reset the wrong attempts. A code that was used or killed
   is gone; the next `Issue` makes a new one.
@@ -158,7 +177,7 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
   standard library does it: `cop := http.NewCrossOriginProtection()` once, `if err := cop.Check(c.Request); err != nil`
   → 403 at the top of the handler. See `example/main.go`.
 - `/auth/refresh` and `/auth/logout` do this themselves, also for a request without cookies: a refresh token in a JSON
-  body or an `Authorization` header marks an app, which another site cannot imitate.
+  body or a bearer token marks an app, which another site cannot imitate.
 - The refresh cookie travels on every request to the site (`Path=/` is required by `__Host-`). It is `HttpOnly` and
   rotated on every use.
 - Refresh and logout answer `Cache-Control: no-store`. A refresh that fails with 401 clears the cookies; one that fails
