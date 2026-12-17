@@ -1,0 +1,18 @@
+package {{.Pkg}}
+
+import (
+{{range .FactoryImports}}	"{{.}}"
+{{end}})
+{{if .NeedsSeq}}
+// seq makes the values of unique fields differ from call to call.
+var seq atomic.Int64
+{{end}}{{if .NeedsPtr}}
+func ptr[T any](v T) *T { return &v }
+{{end}}
+// valid returns a row that passes every validation rule. The contract tests
+// build their requests from it.
+func valid() {{.Name}} {
+	return {{.Name}}{
+{{range .UserFields}}		{{.Name}}: {{.Sample}},
+{{end}}	}
+}

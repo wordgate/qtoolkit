@@ -109,15 +109,15 @@ func TestMigrate_IsRepeatableAndHoldsOnlyHashes(t *testing.T) {
 	}
 	sort.Strings(got)
 	assert.Equal(t, []string{
-		"auth_refresh_tokens.session_id:varchar(128)",
+		"auth_refresh_tokens.session_id:varbinary(128)",
 		"auth_refresh_tokens.token_hash:binary(32)",
 		"auth_refresh_tokens.used_at:datetime(6)",
 		"auth_sessions.auth_time:datetime(6)",
 		"auth_sessions.expires_at:datetime(6)",
-		"auth_sessions.id:varchar(128)",
+		"auth_sessions.id:varbinary(128)",
 		"auth_sessions.mfa:tinyint(1)",
 		"auth_sessions.revoked_at:datetime(6)",
-		"auth_sessions.user_id:varchar(128)",
+		"auth_sessions.user_id:varbinary(128)",
 	}, got)
 }
 
