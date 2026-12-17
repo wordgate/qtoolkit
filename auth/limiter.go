@@ -38,10 +38,13 @@ type Limiter struct{ rdb redis.UniversalClient }
 
 func NewLimiter(rdb redis.UniversalClient) *Limiter { return &Limiter{rdb} }
 
-// normalise makes one account of "A@x.com " and "a@x.com", and keeps what the
-// caller typed out of key names.
+// normaliseAccount makes one account of "A@x.com " and "a@x.com", and keeps what
+// the caller typed out of key names. Only ASCII letters and ASCII spaces are
+// folded: strings.ToLower would make U+212A (Kelvin sign) a "k" and U+0130 an
+// "i", so a look-alike address would share the record, and the e-mail code,
+// of the real one.
 func normaliseAccount(account string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(account))))
+	sum := sha256.Sum256([]byte(asciiLower(strings.Trim(account, " \t\r\n"))))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -93,4 +96,14 @@ func (l *Limiter) Succeeded(ctx context.Context, account, ip string) error {
 		return errLimiterDown
 	}
 	return nil
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

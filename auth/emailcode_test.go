@@ -541,3 +541,31 @@ func TestCodes_RedisDown503(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, status(t, c.Check(context.Background(), "d@x.com", "123456")))
 	})
 }
+
+// strings.ToLower folds U+212A (Kelvin sign) to "k" and U+0130 to "i": an address
+// that only looks like another one would share its code, and the mail for it
+// would go to the wrong person. Only ASCII letters are folded.
+func TestNormaliseAccount_FoldsOnlyASCII(t *testing.T) {
+	assert.Equal(t, normaliseAccount("a@x.com"), normaliseAccount("  A@X.COM "))
+	for _, lookalike := range [][2]string{
+		{"victim@g\u0130thub.com", "victim@github.com"},
+		{"victim@gith\u212Aub.com", "victim@githkub.com"},
+		{"\u212Aevin@x.com", "kevin@x.com"},
+		{"\u00C9@x.com", "\u00E9@x.com"},
+	} {
+		assert.NotEqual(t, normaliseAccount(lookalike[0]), normaliseAccount(lookalike[1]), "%q and %q are one account", lookalike[0], lookalike[1])
+	}
+}
+
+func TestCodes_LookalikeAccountsAreSeparate(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		c := newCodes(t, e)
+		base := uniq("lk")
+		code := issue(t, c, base+"@g\u0130thub.com")
+		// nothing was issued for the ASCII address: no code works for it
+		requireInvalid(t, c.Check(context.Background(), base+"@github.com", code))
+		n, err := e.rdb.Exists(context.Background(), codeKey(base+"@github.com")).Result()
+		require.NoError(t, err)
+		assert.Zero(t, n)
+	})
+}
