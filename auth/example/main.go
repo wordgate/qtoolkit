@@ -77,10 +77,10 @@ func main() {
 				api.Fail(c, err)
 				return
 			}
-			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
+			api.OK(c, gin.H{"expiresIn": tokens.ExpiresIn})
 			return
 		}
-		api.OK(c, gin.H{"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "expires_in": tokens.ExpiresIn})
+		api.OK(c, gin.H{"accessToken": tokens.AccessToken, "refreshToken": tokens.RefreshToken, "expiresIn": tokens.ExpiresIn})
 	})
 
 	// Required: a valid access token. A revoked session still passes until the token expires.

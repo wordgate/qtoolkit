@@ -94,7 +94,7 @@ func (a *app) member(email string, tenantID int, role string) (tokens map[string
 	require.NoError(a.t, err)
 	status, tokens := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, password))
 	require.Equal(a.t, 200, status)
-	return tokens, tokens["access_token"].(string)
+	return tokens, tokens["accessToken"].(string)
 }
 
 func TestExample_TenantFromPrincipal(t *testing.T) {
@@ -139,13 +139,13 @@ func TestExample_AuthStoreBesideGuard(t *testing.T) {
 	assert.ErrorIs(t, db.MustGet().Find(&[]course.Course{}).Error, tenant.ErrUnsafe, "the guard is open")
 
 	tokens, _ := a.member("ann@store.test", 21, "admin")
-	refresh := fmt.Sprintf(`{"refresh_token":%q}`, tokens["refresh_token"])
+	refresh := fmt.Sprintf(`{"refreshToken":%q}`, tokens["refreshToken"])
 	status, fresh := a.do("", "POST", "/auth/refresh", refresh, "Content-Type", "application/json")
 	require.Equal(t, 200, status)
-	status, _ = a.do(fresh["access_token"].(string), "GET", "/tenants/21/courses", "")
+	status, _ = a.do(fresh["accessToken"].(string), "GET", "/tenants/21/courses", "")
 	assert.Equal(t, 200, status)
 
-	refresh = fmt.Sprintf(`{"refresh_token":%q}`, fresh["refresh_token"])
+	refresh = fmt.Sprintf(`{"refreshToken":%q}`, fresh["refreshToken"])
 	status, _ = a.do("", "POST", "/auth/logout", refresh, "Content-Type", "application/json")
 	require.Equal(t, 200, status)
 	status, _ = a.do("", "POST", "/auth/refresh", refresh, "Content-Type", "application/json")

@@ -121,8 +121,8 @@ func TestPasswordLogin_AppGetsTokensInTheBody(t *testing.T) {
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 		assert.Empty(t, setCookies(w))
-		assert.Contains(t, w.Body.String(), `"access_token"`)
-		assert.Contains(t, w.Body.String(), `"refresh_token"`)
+		assert.Contains(t, w.Body.String(), `"accessToken"`)
+		assert.Contains(t, w.Body.String(), `"refreshToken"`)
 	})
 }
 
@@ -135,8 +135,8 @@ func TestPasswordLogin_BrowserGetsCookies(t *testing.T) {
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 		assert.Len(t, setCookies(w), 2)
-		assert.NotContains(t, w.Body.String(), "access_token")
-		assert.NotContains(t, w.Body.String(), "refresh_token")
+		assert.NotContains(t, w.Body.String(), "accessToken")
+		assert.NotContains(t, w.Body.String(), "refreshToken")
 	})
 }
 
@@ -408,13 +408,13 @@ func TestCodeLogin(t *testing.T) {
 		w := l.post("/auth/code/login", fmt.Sprintf(`{"email":"anén@example.com","code":%q}`, m.code))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
-		assert.Contains(t, w.Body.String(), `"refresh_token"`)
+		assert.Contains(t, w.Body.String(), `"refreshToken"`)
 		assert.Empty(t, setCookies(w))
 
 		w = l.post("/auth/code/login?cookies=1", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, m.code), "Sec-Fetch-Site", "same-origin")
 		require.Equal(t, 200, w.Code, "the code is still good for ten seconds: %s", w.Body.String())
 		assert.Len(t, setCookies(w), 2)
-		assert.NotContains(t, w.Body.String(), "refresh_token")
+		assert.NotContains(t, w.Body.String(), "refreshToken")
 	})
 }
 
@@ -538,5 +538,23 @@ func TestSendCode_ErrorAndPanicTextHoldNeitherAddressNorCode(t *testing.T) {
 				assert.NotContains(t, out.String(), m.code)
 			})
 		}
+	})
+}
+
+// A hash that is not argon2id (an old service's bcrypt) can never match. The client
+// reads the same 401, so the log has to say why nobody gets in, without the hash.
+func TestPasswordLogin_UnreadableHashIsLogged(t *testing.T) {
+	const bcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		l := newLoginEnv(t, e)
+		out := logs(t)
+		l.account.PasswordHash = bcryptHash
+		w := l.password(l.email, "the right one")
+		assert.Equal(t, 401, w.Code)
+		assert.Contains(t, w.Body.String(), "wrong e-mail or password")
+		assert.Contains(t, out.String(), "not an argon2id hash")
+		assert.Contains(t, out.String(), "account=7")
+		assert.NotContains(t, out.String(), bcryptHash)
+		assert.NotContains(t, out.String(), "the right one")
 	})
 }

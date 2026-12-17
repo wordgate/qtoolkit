@@ -166,17 +166,17 @@ func TestRefresh_BodyInBodyOut(t *testing.T) {
 	k, _, _, h := httpKit(t, nil)
 	first, _ := login(t, k)
 	// a cross-site header changes nothing: this is not a cookie request
-	w := req{path: "/auth/refresh", body: `{"refresh_token":"` + first.RefreshToken + `"}`,
+	w := req{path: "/auth/refresh", body: `{"refreshToken":"` + first.RefreshToken + `"}`,
 		header: map[string]string{"Sec-Fetch-Site": "cross-site"}}.do(h)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	assert.Empty(t, w.Result().Cookies(), "no cookies for an app")
 	data := body(t, w)["data"].(map[string]any)
-	assert.NotEmpty(t, data["access_token"])
-	assert.NotEmpty(t, data["refresh_token"])
-	assert.NotEqual(t, first.RefreshToken, data["refresh_token"])
-	assert.EqualValues(t, 600, data["expires_in"])
-	_, err := k.Verify(context.Background(), data["access_token"].(string))
+	assert.NotEmpty(t, data["accessToken"])
+	assert.NotEmpty(t, data["refreshToken"])
+	assert.NotEqual(t, first.RefreshToken, data["refreshToken"])
+	assert.EqualValues(t, 600, data["expiresIn"])
+	_, err := k.Verify(context.Background(), data["accessToken"].(string))
 	assert.NoError(t, err)
 }
 
@@ -205,7 +205,7 @@ func TestRefresh_401ClearsCookies(t *testing.T) {
 	cases := map[string]req{
 		"unknown token": {path: "/auth/refresh", cookies: map[string]string{a: "x", r: "unknown"}},
 		"no token":      {path: "/auth/refresh"},
-		"garbage body":  {path: "/auth/refresh", body: `{"refresh_token":"unknown"}`},
+		"garbage body":  {path: "/auth/refresh", body: `{"refreshToken":"unknown"}`},
 	}
 	for name, q := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -277,7 +277,7 @@ func TestLogout_OnlyRefreshTokenLeft(t *testing.T) {
 func TestLogout_AppWithBodyOrBearer(t *testing.T) {
 	k, _, _, h := httpKit(t, nil)
 	first, p := login(t, k)
-	w := req{path: "/auth/logout", body: `{"refresh_token":"` + first.RefreshToken + `"}`}.do(h)
+	w := req{path: "/auth/logout", body: `{"refreshToken":"` + first.RefreshToken + `"}`}.do(h)
 	assert.Equal(t, 200, w.Code)
 	assert.True(t, revoked(t, k, p.SessionID))
 
@@ -433,7 +433,7 @@ func TestCrossSite_AppRequestsAreNotChecked(t *testing.T) {
 	assert.True(t, revoked(t, k, p.SessionID))
 
 	second, p2 := login(t, k)
-	assert.Equal(t, 200, req{path: "/auth/logout", body: `{"refresh_token":"` + second.RefreshToken + `"}`, header: cross}.do(h).Code)
+	assert.Equal(t, 200, req{path: "/auth/logout", body: `{"refreshToken":"` + second.RefreshToken + `"}`, header: cross}.do(h).Code)
 	assert.True(t, revoked(t, k, p2.SessionID))
 }
 
@@ -442,21 +442,21 @@ func TestRefresh_BodyTokenWinsOverCookies(t *testing.T) {
 	k, _, _, h := httpKit(t, nil)
 	app, _ := login(t, k)
 	browser, _ := login(t, k)
-	w := req{path: "/auth/refresh", body: `{"refresh_token":"` + app.RefreshToken + `"}`, cookies: cookiesOf(browser)}.do(h)
+	w := req{path: "/auth/refresh", body: `{"refreshToken":"` + app.RefreshToken + `"}`, cookies: cookiesOf(browser)}.do(h)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	assert.Empty(t, w.Result().Cookies(), "the answer goes where the refresh token came from")
 	data := body(t, w)["data"].(map[string]any)
-	assert.NotEmpty(t, data["access_token"])
-	assert.NotEmpty(t, data["refresh_token"])
-	assert.NotEqual(t, app.RefreshToken, data["refresh_token"])
+	assert.NotEmpty(t, data["accessToken"])
+	assert.NotEmpty(t, data["refreshToken"])
+	assert.NotEqual(t, app.RefreshToken, data["refreshToken"])
 
 	// and only the access cookie next to a body token
 	app2, _ := login(t, k)
 	a, _ := cookieNames("")
-	w = req{path: "/auth/refresh", body: `{"refresh_token":"` + app2.RefreshToken + `"}`, cookies: map[string]string{a: browser.AccessToken}}.do(h)
+	w = req{path: "/auth/refresh", body: `{"refreshToken":"` + app2.RefreshToken + `"}`, cookies: map[string]string{a: browser.AccessToken}}.do(h)
 	require.Equal(t, 200, w.Code)
 	assert.Empty(t, w.Result().Cookies())
-	assert.NotEmpty(t, body(t, w)["data"].(map[string]any)["refresh_token"])
+	assert.NotEmpty(t, body(t, w)["data"].(map[string]any)["refreshToken"])
 }
 
 // A browser sends "Authorization: Basic" by itself when a form on another site

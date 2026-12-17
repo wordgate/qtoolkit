@@ -48,7 +48,7 @@ r.SetTrustedProxies(nil)                                     // see below
 ```
 
 Nothing is mounted for you and there is no user store: sign-up, changing a password and a second factor stay with
-the service. A browser asks for cookies with `?cookies=1`, an app gets `{access_token, refresh_token, expires_in}` in
+the service. A browser asks for cookies with `?cookies=1`, an app gets `{accessToken, refreshToken, expiresIn}` in
 the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account
 with an empty `ID` or `Email` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
 and `limiter.WithPrefix("brand:")` and the same address gets separate codes and separate limits per account. The limit
@@ -149,7 +149,7 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 ## Browsers and apps
 
 - **Apps** send `Authorization: Bearer <access token>` and keep the refresh token themselves: `POST /auth/refresh` with
-  `{"refresh_token": "..."}` returns `{access_token, refresh_token, expires_in}` in the body.
+  `{"refreshToken": "..."}` returns `{accessToken, refreshToken, expiresIn}` in the body.
 - **Browsers** get `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/` cookies from `SetCookies`. The names are
   `__Host-auth_access` and `__Host-auth_refresh`: the browser then refuses a cookie that a sibling subdomain sets, but
   it requires `Path=/` and no `Domain`. With `auth.cookie_domain` set (to share the login between subdomains) the names

@@ -68,7 +68,11 @@ func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc 
 			api.Fail(c, err)
 			return
 		}
-		if ok, err := CheckPassword(in.Password, hash); err != nil || !ok {
+		ok, err := CheckPassword(in.Password, hash)
+		if err != nil { // the account has a hash of another kind: say so here, not to the client
+			slog.ErrorContext(ctx, "auth: the stored password hash is not an argon2id hash", "account", a.ID)
+		}
+		if err != nil || !ok {
 			api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
 			return
 		}
@@ -248,8 +252,8 @@ func (k *Kit) answer(c *gin.Context, tokens Tokens) {
 			api.Fail(c, err)
 			return
 		}
-		api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
+		api.OK(c, gin.H{"expiresIn": tokens.ExpiresIn})
 		return
 	}
-	api.OK(c, gin.H{"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "expires_in": tokens.ExpiresIn})
+	api.OK(c, gin.H{"accessToken": tokens.AccessToken, "refreshToken": tokens.RefreshToken, "expiresIn": tokens.ExpiresIn})
 }

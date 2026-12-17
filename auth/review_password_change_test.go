@@ -33,7 +33,7 @@ func TestReview_OldPasswordLoginSurvivesAPasswordChange(t *testing.T) {
 		require.Equal(t, 401, l.password("ann@example.com", "the right one").Code, "the old password is gone")
 		var out struct {
 			Data struct {
-				Access string `json:"access_token"`
+				Access string `json:"accessToken"`
 			}
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))

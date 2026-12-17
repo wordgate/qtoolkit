@@ -71,7 +71,7 @@ func setCookie(c *gin.Context, name, value string, maxAge int, domain string) {
 // Mount adds POST /auth/refresh, POST /auth/logout and GET /.well-known/jwks.json.
 //
 // A browser sends its refresh token in a cookie and gets new cookies back, with
-// nothing in the body. An app sends {"refresh_token": "..."} and gets the tokens
+// nothing in the body. An app sends {"refreshToken": "..."} and gets the tokens
 // in the body, without cookies. A request that authenticates with a cookie passes
 // http.CrossOriginProtection. Both endpoints answer Cache-Control: no-store.
 func (k *Kit) Mount(r gin.IRouter) {
@@ -103,7 +103,7 @@ func readCredentials(c *gin.Context) credentials {
 	accessName, refreshName := cookieNames(domain)
 
 	var body struct {
-		RefreshToken string `json:"refresh_token"`
+		RefreshToken string `json:"refreshToken"`
 	}
 	if c.Request.Body != nil && strings.HasPrefix(c.ContentType(), "application/json") {
 		_ = json.NewDecoder(io.LimitReader(c.Request.Body, 4096)).Decode(&body)
@@ -154,10 +154,10 @@ func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
 		}
 		if cr.refreshInCookie {
 			k.setCookies(c, tokens)
-			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
+			api.OK(c, gin.H{"expiresIn": tokens.ExpiresIn})
 			return
 		}
-		api.OK(c, gin.H{"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken, "expires_in": tokens.ExpiresIn})
+		api.OK(c, gin.H{"accessToken": tokens.AccessToken, "refreshToken": tokens.RefreshToken, "expiresIn": tokens.ExpiresIn})
 	}
 }
 
