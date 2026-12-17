@@ -1,17 +1,19 @@
 # WordGate Mods - Configuration Guide
 
-## Claude Code plugin
+This directory contains reusable modules for the WordGate platform. Before using these modules, you need to configure the sensitive values marked with placeholders.
 
-`qtoolkit` adds a `make_api` tool and an `api` skill that write tested CRUD resources for Go services built on these modules (see `qt/README.md`):
+## CRUD, tenant and login kits
 
-```
-/plugin marketplace add wordgate/qtoolkit
-/plugin install qtoolkit --marketplace wordgate/qtoolkit
+- [`api`](api), [`crud`](crud) and [`qt`](qt): CRUD endpoints from a model and a short declaration, with generated files and tests.
+- [`auth`](auth): passwords, e-mail codes, sessions, social login and Gin middleware.
+
+The Claude Code plugin gives Claude the generator as a tool (`make_api`) and a skill that says where a change goes:
+
+```bash
+claude plugin install qtoolkit --marketplace wordgate/qtoolkit
 ```
 
 It starts `go run github.com/wordgate/qtoolkit/qt@<version> mcp`, so Go must be installed.
-
-This directory contains reusable modules for the WordGate platform. Before using these modules, you need to configure the sensitive values marked with placeholders.
 
 ## Configuration Files
 
