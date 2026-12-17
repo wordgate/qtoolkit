@@ -40,7 +40,7 @@ var s256 = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 // call is one request to an endpoint. It travels in the context, because the
 // library calls storage several times for one request and hands on only its own types.
 type call struct {
-	arrived time.Time
+	arrived time.Time   // when all of it was here
 	browser string      // the cookie's value
 	request *requestRow // of /authorize/callback
 	grant   *Grant      // whose tokens are being issued
@@ -89,7 +89,7 @@ func (p *Provider) Mount(r gin.IRouter) {
 // endpoint checks what holds for every request and parses its form.
 func (p *Provider) endpoint(next gin.HandlerFunc, methods ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		cl := &call{arrived: p.time()}
+		cl := &call{}
 		c.Header("Cache-Control", "no-store")
 		c.Header("Pragma", "no-cache")
 		if !slices.Contains(methods, c.Request.Method) {
@@ -112,6 +112,9 @@ func (p *Provider) endpoint(next gin.HandlerFunc, methods ...string) gin.Handler
 			refuse(c, http.StatusBadRequest, "invalid_request", "malformed parameters")
 			return
 		}
+		// Not before the body was read: the sender decides how long that takes, and
+		// could otherwise use an old refresh token as if it had come in time.
+		cl.arrived = p.time()
 		for name, values := range c.Request.Form {
 			// The library reads "Prompt" as prompt too, and would see what the checks
 			// here do not. An unknown parameter is ignored, as the protocol wants.

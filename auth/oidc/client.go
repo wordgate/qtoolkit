@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,6 +37,10 @@ func (c *client) secretIs(secret string) bool {
 	return !c.public() && subtle.ConstantTimeCompare(got[:], want) == 1
 }
 
+// scopeToken is what the protocol allows as a scope (RFC 6749, 3.3). Anything else
+// could match a pattern and then be read as two scopes.
+var scopeToken = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
+
 // grant returns the requested scopes that the client is registered for, each once.
 func (c *client) grant(requested []string) []string {
 	var granted []string
@@ -44,7 +49,7 @@ func (c *client) grant(requested []string) []string {
 			prefix, pattern := strings.CutSuffix(registered, "*")
 			return s == registered || pattern && len(s) > len(prefix) && strings.HasPrefix(s, prefix)
 		})
-		if ok && !slices.Contains(granted, s) {
+		if ok && scopeToken.MatchString(s) && !slices.Contains(granted, s) {
 			granted = append(granted, s)
 		}
 	}

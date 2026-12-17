@@ -95,6 +95,10 @@ func TestScopes_Match(t *testing.T) {
 		assert.Equal(t, want, strings.Join(laptop.grant(strings.Fields(requested)), " "), requested)
 	}
 	assert.Equal(t, []string{"openid"}, c.clients["cli"].grant([]string{"openid", "facts"}))
+	// Not a scope (RFC 6749, 3.3), and a reader may take it for two.
+	for _, s := range []string{"org:1\tadmin", "org:1\nadmin", "org:1 admin", "org:1\u00a0admin", "org:\"1", "org:\\1"} {
+		assert.Empty(t, laptop.grant([]string{s}), "%q", s)
+	}
 }
 
 func TestRedirects_Match(t *testing.T) {

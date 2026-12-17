@@ -3,6 +3,8 @@ package oidc
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +57,32 @@ func TestRefresh_Window(t *testing.T) {
 	assert.Equal(t, "invalid_grant", errorOf(e.refresh(third.Refresh)), "the grant has ended")
 	assert.Equal(t, 401, e.userInfo(third.Access).Code)
 }
+
+// Somebody who opens a request in time and sends its body later comes later.
+func TestRefresh_SlowBody(t *testing.T) {
+	e := newEnv(t)
+	first := e.signIn()
+	second := tokensOf(t, e.refresh(first.Refresh))
+	body := form("grant_type", "refresh_token", "client_id", "cli", "refresh_token", first.Refresh).Encode()
+	r := httptest.NewRequest("POST", testIssuer+"/oauth/token", readFunc(func(p []byte) (int, error) {
+		if body == "" {
+			return 0, io.EOF
+		}
+		e.clock.move(reuseWindow + time.Second)
+		n := copy(p, body)
+		body = body[n:]
+		return n, nil
+	}))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, r)
+	assert.Equal(t, "invalid_grant", errorOf(w))
+	assert.Equal(t, 401, e.userInfo(second.Access).Code, "the grant has ended")
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestRefresh_Lifetime(t *testing.T) {
 	e := newEnv(t)
