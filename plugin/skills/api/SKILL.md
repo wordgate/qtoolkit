@@ -29,6 +29,6 @@ Where a change goes, in the files `make_api` wrote:
 - `resource.go` holds `Filter`, `Search`, `Sort`, `Scope` (the rows a caller can reach, for every endpoint) and `Use` (permission checks, per operation).
 - An endpoint that is not CRUD, such as a report over several tables, is a plain Gin handler: `api.Bind` for the body, `api.OK` for the answer, `api.Fail` for errors.
 - With tenants, serve the resource from the handle of `tenant.Guard`, behind `tenant.Bind`; the shared handle refuses tenant models. The guarded handle refuses `Raw`, `Exec`, joins, `Save` of a changed or missing row, and string literals in a fragment: use a model, `Preload` and parameters. `tenant.Bypass(ctx, reason)` only for a migration or a report over all tenants, with the reason written. A `unique` field is unique per tenant.
-- Do not edit the generated `api_test.go` to make it pass: fix the rule or the declaration. Add one test per business rule.
+- Do not edit the generated `api_test.go` to make it pass: fix the rule or the declaration. The one allowed edit: after `Use(...)` guards an operation, add `crudtest.With(...)` to `crudtest.Run` to sign in a caller who may do it, or the contract test fails for that operation. Add one test per business rule.
 - After a change run `go test ./internal/<name>/`; `QTOOLKIT_TEST_DSN` must point at a MariaDB where the user may create databases.
 <!-- rules:end -->

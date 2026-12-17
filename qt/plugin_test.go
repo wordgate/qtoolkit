@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -121,4 +122,23 @@ func TestPlugin_NextForATenantResource(t *testing.T) {
 		assert.Contains(t, all, want)
 	}
 	assert.NotContains(t, all, "Mount(router")
+	for _, want := range []string{"kit.Required()", "example/internal/access/access.go", "<your module>/internal/course"} {
+		assert.Contains(t, all, want)
+	}
+	assert.NotContains(t, all, "tenantOfUser")
+}
+
+func TestPlugin_NextNamesTheModuleOfTheService(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/svc\n\ngo 1.26.0\n"), 0o644))
+	res, err := connect(t, root, "").CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "make_api", Arguments: map[string]any{"name": "Course", "fields": []string{"title:string"}}})
+	require.NoError(t, err)
+	raw, _ := json.Marshal(res.StructuredContent)
+	assert.Contains(t, string(raw), "from package example.com/svc/internal/course")
+	assert.NotContains(t, string(raw), "<your module>")
+}
+
+func TestPlugin_RulesSaySignInWithCrudtestWith(t *testing.T) {
+	assert.Contains(t, rules, "crudtest.With(")
 }

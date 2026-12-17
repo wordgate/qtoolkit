@@ -122,3 +122,11 @@ func snapshot(t *testing.T, root string) map[string]string {
 	})
 	return m
 }
+
+func TestMake_FactoryWithoutImportsHasNoEmptyImportBlock(t *testing.T) {
+	files, err := Make(t.TempDir(), Options{Name: "Course", Fields: []string{"title:string"}, DryRun: true})
+	require.NoError(t, err)
+	for _, f := range files {
+		assert.NotContains(t, f.Content, "import ()", f.Path)
+	}
+}

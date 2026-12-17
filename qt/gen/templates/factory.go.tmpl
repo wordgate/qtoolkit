@@ -1,9 +1,9 @@
 package {{.Pkg}}
 
-import (
+{{if .FactoryImports}}import (
 {{range .FactoryImports}}	"{{.}}"
 {{end}})
-{{if .NeedsSeq}}
+{{end}}{{if .NeedsSeq}}
 // seq makes the values of unique fields differ from call to call.
 var seq atomic.Int64
 {{end}}{{if .NeedsPtr}}
