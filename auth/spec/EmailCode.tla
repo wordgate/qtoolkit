@@ -4,9 +4,11 @@
 
    Source: docs/superpowers/specs/2026-12-17-auth-kit-design.md, "E-mail
    codes", and Task 2 of docs/superpowers/plans/2026-12-17-auth-kit.md.
-   Source read at 32ded92. The code did not exist yet: whoever writes
-   auth/emailcode.go compares it with this model and replaces this paragraph
-   with the source lines and the commit.
+   Source read at 478decd: auth/emailcode.go lines 37-49 (issueScript, Issue),
+   58-77 (recordScript, Record), 124-142 (Codes.Issue), 148-173 (Codes.Check,
+   with the limits that the model leaves out), 177-187 (read, the Read step),
+   189-200 (record, the Record step). Compared line by line on 2026-12-17: no
+   difference found.
    Covers: Codes.Issue, Codes.Check and the redis record of one account.
 
    The steps are the atomic units of the design:

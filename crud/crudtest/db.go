@@ -86,14 +86,16 @@ func create(dsn string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	pool, err := server.DB()
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Close()
 	quoted := "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	for _, sql := range []string{"DROP DATABASE IF EXISTS " + quoted, "CREATE DATABASE " + quoted + " CHARACTER SET utf8mb4"} {
-		if err := server.Exec(sql).Error; err != nil {
+		if _, err := pool.Exec(sql); err != nil {
 			return nil, err
 		}
-	}
-	if pool, err := server.DB(); err == nil {
-		pool.Close()
 	}
 	cfg.DBName = name
 	return open(cfg)
