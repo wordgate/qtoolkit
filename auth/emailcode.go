@@ -82,6 +82,16 @@ return 0`)
 type Codes struct {
 	rdb    redis.UniversalClient
 	secret []byte
+	prefix string
+}
+
+// WithPrefix returns Codes whose accounts all start with prefix, for a service with
+// several brands: "brand-a:" gives brand a its own codes and its own limits per
+// address. Use one per brand, on the same redis.
+func (c *Codes) WithPrefix(prefix string) *Codes {
+	d := *c
+	d.prefix = prefix
+	return &d
 }
 
 // NewCodes reads auth.code_secret: base64 that decodes to at least 32 bytes.
@@ -128,6 +138,7 @@ func (c *Codes) count(ctx context.Context, keys []string, windows ...any) ([]int
 // wrong checks; after a kill or a use it is a new code. 429 past 5 issues per
 // account or 20 per IP an hour, 503 if redis fails.
 func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
+	account = c.prefix + account
 	a := normaliseAccount(account)
 	counts, err := c.count(ctx, []string{codePrefix + "iss:acct:" + a, codePrefix + "iss:ip:" + ipKey(ip)}, 3600, 3600)
 	if err != nil {
@@ -152,6 +163,7 @@ func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
 // minutes or 30 a day, 503 if redis fails; no answer is given before the
 // recording script has run.
 func (c *Codes) Check(ctx context.Context, account, code string) error {
+	account = c.prefix + account
 	a := normaliseAccount(account)
 	counts, err := c.count(ctx, []string{codePrefix + "chk15:" + a, codePrefix + "chkday:" + a}, 15*60, 24*3600)
 	if err != nil {
