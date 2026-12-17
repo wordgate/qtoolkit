@@ -6,6 +6,8 @@ use (
 	./api
 	./appstore
 	./asynq
+	./auth
+	./auth/social
 	./auth/totp
 	./aws/cloudwatch
 	./aws/ec2
@@ -33,6 +35,7 @@ use (
 	./riverqueue
 	./slack
 	./slogger
+	./tenant
 	./unred
 	./util
 )

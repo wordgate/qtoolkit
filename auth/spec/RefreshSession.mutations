@@ -1,0 +1,119 @@
+# Bugs that the properties of RefreshSession.tla must catch. For mutate.py.
+
+mutation a refresh does not lock, so two requests use a token for the first time
+detects OneFirstUse
+only requests=2
+- /\ lock = Free
+-   /\ lock' = r
++ /\ lock' = r
+
+mutation a revoke does not wait for the refresh in progress
+detects NoTokenAfterRevoke
+only requests=1
+-   /\ lock = Free
+-   /\ ~revoked
++   /\ ~revoked
+
+mutation the revoke is rolled back because the refresh is refused with an error
+detects LateReuseRevokes
+only requests=1
+- Reuse == [NoPlan EXCEPT !.revoke = TRUE, !.answer = "refused"]
++ Reuse == [NoPlan EXCEPT !.revoke = TRUE, !.answer = "refused", !.commit = FALSE]
+
+mutation the window starts when the token was made, so a late first retry is refused
+detects RetryInWindowSucceeds
+only requests=1
+- InWindow(r) == at[r] <= row[r].used + Window
++ InWindow(r) == at[r] <= born[tok[r]] + Window
+
+mutation a late reuse is refused but the session lives on
+detects LateReuseRevokes
+only requests=1
+- Reuse == [NoPlan EXCEPT !.revoke = TRUE, !.answer = "refused"]
++ Reuse == [NoPlan EXCEPT !.answer = "refused"]
+
+mutation a late reuse gets a token as if it were in time
+detects LateReuseRevokes
+only requests=1
+-         ELSE IF InWindow(r) THEN Sibling
++         ELSE IF TRUE THEN Sibling
+
+mutation the window branch does not look at the revoke flag
+detects NoTokenAfterRevoke
+only requests=1
+-       [(IF row[r].revoked THEN Refuse
++       [(IF row[r].revoked /\ ~(row[r].used # None /\ InWindow(r)) THEN Refuse
+
+mutation the first use does not look at the revoke flag
+detects NoTokenAfterRevoke
+only requests=1
+-       [(IF row[r].revoked THEN Refuse
++       [(IF row[r].revoked /\ row[r].used # None THEN Refuse
+
+mutation every reuse marks the token again, so the window slides
+detects LateReuseRevokes
+only three answers
+- Sibling == [NoPlan EXCEPT !.add = TRUE, !.answer = "token"]
++ Sibling == [NoPlan EXCEPT !.mark = now, !.add = TRUE, !.answer = "token"]
+
+mutation the window is judged by the time under the lock, not by the arrival
+detects RetryInWindowSucceeds
+only requests=1
+- InWindow(r) == at[r] <= row[r].used + Window
++ InWindow(r) == now <= row[r].used + Window
+
+mutation the first use is stamped with the arrival, before the wait for the lock
+detects RetryInWindowSucceeds
+only requests=2
+- FirstUse(r) == [NoPlan EXCEPT !.mark = now, !.add = TRUE, !.answer = "token"]
++ FirstUse(r) == [NoPlan EXCEPT !.mark = at[r], !.add = TRUE, !.answer = "token"]
+
+mutation the window branch answers with a token that it never stored
+detects AnswerWorks
+only requests=1
+- Sibling == [NoPlan EXCEPT !.add = TRUE, !.answer = "token"]
++ Sibling == [NoPlan EXCEPT !.answer = "token"]
+
+mutation the end of the window is exclusive by one step too many
+detects RetryInWindowSucceeds
+only requests=1
+- InWindow(r) == at[r] <= row[r].used + Window
++ InWindow(r) == at[r] < row[r].used + Window
+
+mutation a token is made without being marked as used
+detects OneFirstUse
+only requests=1
+- FirstUse(r) == [NoPlan EXCEPT !.mark = now, !.add = TRUE, !.answer = "token"]
++ FirstUse(r) == [NoPlan EXCEPT !.add = TRUE, !.answer = "token"]
+
+mutation the answer carries a token beyond the bound
+detects TypeOK
+only requests=1
+-   /\ plan'[r].add => next <= MaxToken
++   /\ TRUE
+
+mutation a late reuse revokes the session but still gets a token
+detects NoTokenAfterRevoke
+only requests=1
+- Reuse == [NoPlan EXCEPT !.revoke = TRUE, !.answer = "refused"]
++ Reuse == [NoPlan EXCEPT !.revoke = TRUE, !.add = TRUE, !.answer = "token"]
+
+mutation the lock is per token, so two tokens of one session do not exclude each other
+detects NoTokenAfterRevoke
+only requests=2
+- /\ lock = Free
+-   /\ lock' = r
++ /\ IF lock = Free THEN TRUE ELSE tok[lock] # tok[r]
++   /\ lock' = r
+
+mutation the session is read from a snapshot older than the lock
+detects NoTokenAfterRevoke
+only requests=1
+-   /\ row' = [row EXCEPT ![r] = [revoked |-> revoked, used |-> used[tok[r]]]]
++   /\ row' = [row EXCEPT ![r] = [revoked |-> FALSE, used |-> used[tok[r]]]]
+
+mutation the window ends one step late
+detects LateReuseRevokes
+only requests=1
+- InWindow(r) == at[r] <= row[r].used + Window
++ InWindow(r) == at[r] <= row[r].used + Window + 1

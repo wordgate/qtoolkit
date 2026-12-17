@@ -1,0 +1,62 @@
+# Mistakes in the rotation that KeyRotation.tla must catch. For mutate.py.
+
+mutation signing_key is switched in the deployment that adds the key
+detects ValidTokenAccepted
+only instances=2 ttl=1
+- Signing(s) == IF s < 2 THEN "old" ELSE "new"
++ Signing(s) == IF s < 1 THEN "old" ELSE "new"
+
+mutation the old key is removed without waiting for access_ttl
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ stage = 2 => now > doneAt + TTL
++   /\ TRUE
+
+mutation the wait is one step too short
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ stage = 2 => now > doneAt + TTL
++   /\ stage = 2 => now >= doneAt + TTL
+
+mutation the wait runs from the first instance that switched, not from the last
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ doneAt' = now
++   /\ doneAt' = IF stage = 2 /\ \E j \in Instances : at[j] = stage THEN doneAt ELSE now
+
+mutation the next deployment starts before the previous one is finished everywhere
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ Finished
+-   /\ stage = 2 => now > doneAt + TTL
++   /\ stage = 2 => now > doneAt + TTL
+
+mutation the old key is removed in the deployment that switches signing_key
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-                [] s = 2 -> {"old", "new"}
++                [] s = 2 -> {"new"}
+
+mutation a fourth deployment is started
+detects TypeOK
+only instances=2 ttl=1
+-   /\ stage < 3
++   /\ stage < 4
+
+mutation deployment 3 removes the new key instead of the old one
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-                [] s = 3 -> {"new"}
++                [] s = 3 -> {"old"}
+
+mutation deployment 1 is skipped
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ stage' = stage + 1
++   /\ stage' = IF stage = 0 THEN 2 ELSE stage + 1
+
+mutation an instance comes back with the settings of deployment 1 during deployment 3
+detects ValidTokenAccepted
+only instances=2 ttl=1
+-   /\ at' = [at EXCEPT ![i] = stage]
++   /\ \E s \in {stage, IF stage = 3 THEN 1 ELSE stage} : at' = [at EXCEPT ![i] = s]

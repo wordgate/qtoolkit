@@ -1,0 +1,37 @@
+# Auth Configuration Template
+# Add this to your main config.yml file
+
+auth:
+  # Token issuer URL and the audience tokens are issued for (required)
+  issuer: "https://accounts.example.com"
+  audience: "example"
+
+  # Access token lifetime (default: 10m)
+  access_ttl: "10m"
+  # Absolute session lifetime (default: 720h)
+  session_ttl: "720h"
+
+  # Cookie domain, e.g. ".example.com". Empty keeps cookies host-only (__Host- prefix).
+  cookie_domain: ""
+  # Origins allowed to send cookie-authenticated cross-site requests
+  trusted_origins: []
+
+  # Issuing service only: the key that signs, and every key that still verifies.
+  # Rotation takes three deployments, each finished on every instance before the next:
+  #   1. add the new key to keys
+  #   2. switch signing_key to it
+  #   3. after access_ttl, remove the old key
+  # Generate a key: openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+  signing_key: "2026-12"
+  keys:
+    - kid: "2026-12"
+      private_key: "YOUR_ES256_PRIVATE_KEY_PEM"
+
+  # Verify-only services: the issuer's JWKS URL, instead of signing_key and keys
+  jwks_url: ""
+
+  # Only for e-mail codes: at least 32 random bytes, base64
+  code_secret: "YOUR_RANDOM_32_BYTES_BASE64"
+
+# Security Notes:
+# - Never commit real private keys or secrets to version control
