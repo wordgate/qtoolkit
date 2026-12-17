@@ -199,3 +199,18 @@ func TestBuild_WithoutTenantThereIsNoTenantID(t *testing.T) {
 		assert.NotEqual(t, "TenantID", f.Name)
 	}
 }
+
+// A blank line would detach the comment from the variable.
+func TestRender_ResourceKeepsItsDocComment(t *testing.T) {
+	for _, tenant := range []bool{false, true} {
+		m, err := build(Options{Name: "Course", Tenant: tenant})
+		require.NoError(t, err)
+		files, err := render("internal", m)
+		require.NoError(t, err)
+		for _, f := range files {
+			if strings.HasSuffix(f.Path, "resource.go") {
+				assert.Regexp(t, `(?m)^//\tResource\.Mount\(.*\)\nvar Resource = `, f.Content)
+			}
+		}
+	}
+}

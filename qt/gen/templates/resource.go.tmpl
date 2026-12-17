@@ -9,7 +9,7 @@ import "github.com/wordgate/qtoolkit/crud"
 //	Resource.Mount(api, "/{{.PathLit}}", s)
 {{else}}//
 //	Resource.Mount(router, "/{{.PathLit}}", db)
-{{end}}
+{{end -}}
 var Resource = crud.New[{{.Name}}]().
 {{- if .Filters}}
 	Filter({{.FilterArgs}}).
