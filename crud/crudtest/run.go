@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -15,25 +17,36 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 
 	"github.com/wordgate/qtoolkit/crud"
 	"github.com/wordgate/qtoolkit/crud/internal/field"
+	"github.com/wordgate/qtoolkit/tenant"
 )
 
 // Option adjusts Run.
 type Option func(*options)
 
 type options struct {
-	before []gin.HandlerFunc
+	before  []gin.HandlerFunc
+	tenants []any // two or none
 }
 
 // With runs handlers before the endpoints, for example to sign in the user that
 // Use or Scope read.
 func With(h ...gin.HandlerFunc) Option {
 	return func(o *options) { o.before = append(o.before, h...) }
+}
+
+// Tenants checks that tenant a cannot reach the rows of tenant b. The whole
+// contract runs on a handle from tenant.Guard, with a bound to each request
+// after the handlers of With. It also runs tenant.Lint on the test's module.
+func Tenants(a, b any) Option {
+	return func(o *options) { o.tenants = []any{a, b} }
 }
 
 // Run checks that the endpoints of r do what its declaration says. The subtests
@@ -84,6 +97,9 @@ func Run[T any](t *testing.T, r *crud.Resource[T], valid func() T, opts ...Optio
 			c.rules(t, f)
 		}
 	}
+	if c.tenants != nil {
+		c.isolation(t)
+	}
 }
 
 func writable(f *schema.Field, op crud.Op) bool {
@@ -108,14 +124,14 @@ type object map[string]json.RawMessage
 // server is one mounted resource on an empty table.
 type server[T any] struct {
 	*contract[T]
-	t  *testing.T
-	db *gorm.DB
-	h  *gin.Engine
+	t      *testing.T
+	db     *gorm.DB
+	h      *gin.Engine
+	tenant any // of the requests and of db, with Tenants
 }
 
 func (c *contract[T]) serve(t *testing.T) *server[T] {
-	db := DB(t, new(T))
-	h := gin.New()
+	s, h := &server[T]{contract: c, t: t, db: DB(t, new(T))}, gin.New()
 	h.Use(func(c *gin.Context) {
 		c.Next()
 		for _, err := range c.Errors {
@@ -123,8 +139,33 @@ func (c *contract[T]) serve(t *testing.T) *server[T] {
 		}
 	})
 	h.Use(c.before...)
-	c.resource.Mount(h, "/rows", db)
-	return &server[T]{c, t, db, h}
+	if c.tenants != nil {
+		s.db = guarded(t, s.db)
+		s.as(c.tenants[0])
+		h.Use(func(c *gin.Context) { c.Request = c.Request.WithContext(tenant.With(c.Request.Context(), s.tenant)) })
+	}
+	c.resource.Mount(h, "/rows", s.db)
+	s.h = h
+	return s
+}
+
+// guarded opens its own handle on db's transaction first: Guard makes the handle
+// it gets refuse tenants' models, and db is shared by the tests of the package.
+func guarded(t *testing.T, db *gorm.DB) *gorm.DB {
+	shared, err := gorm.Open(mysql.New(mysql.Config{Conn: db.Statement.ConnPool}), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := tenant.Guard(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// as switches to another tenant, or to none if id is nil.
+func (s *server[T]) as(id any) {
+	s.tenant, s.db = id, s.db.WithContext(tenant.With(context.Background(), id))
 }
 
 type reply struct {
@@ -369,6 +410,96 @@ func (s *server[T]) empty() {
 	if err := s.db.Model(new(T)).Count(&n).Error; err != nil || n != 0 {
 		s.t.Fatalf("a refused request stored %d rows (%v)", n, err)
 	}
+}
+
+// isolation sends requests of one tenant for the rows of the other.
+func (c *contract[T]) isolation(t *testing.T) {
+	a, b := c.tenants[0], c.tenants[1]
+	type request struct {
+		name, method, action string
+		body                 object
+	}
+	var requests []request // for one row
+	if c.has(crud.Get) {
+		requests = append(requests, request{"get", "GET", "", nil})
+	}
+	if c.has(crud.Update) {
+		body, row := object{}, c.valid()
+		for _, f := range c.schema.Fields {
+			if writable(f, crud.Update) {
+				body[field.JSONName(f)] = encode(t, value(f, &row).Interface())
+			}
+		}
+		requests = append(requests, request{"patch", "PATCH", "", body})
+	}
+	for _, name := range c.spec.Actions {
+		requests = append(requests, request{"action/" + name, "POST", "/" + name, nil})
+	}
+	if c.has(crud.Delete) {
+		requests = append(requests, request{"delete", "DELETE", "", nil})
+	}
+
+	for _, r := range requests {
+		t.Run("tenant/"+r.name, func(t *testing.T) {
+			s := c.serve(t)
+			s.as(b)
+			row := s.insert()
+			s.as(a)
+			s.want(404, s.do(r.method, s.path(row)+r.action, r.body))
+			s.as(b)
+			s.unchanged(row)
+		})
+	}
+	if c.has(crud.List) {
+		t.Run("tenant/list", func(t *testing.T) {
+			s := c.serve(t)
+			s.as(b)
+			s.insert()
+			s.insert()
+			s.as(a)
+			s.insert()
+			if p := s.list(url.Values{}); len(p.Items) != 1 || p.Pagination.Total != 1 {
+				t.Fatalf("1 own row and 2 of the other tenant: got %d rows and total %d", len(p.Items), p.Pagination.Total)
+			}
+		})
+	}
+	t.Run("tenant/unbound", func(t *testing.T) {
+		s := c.serve(t)
+		row := s.insert()
+		refused := func(r reply) {
+			if r.status < 400 {
+				t.Errorf("%s without a tenant: got %d %s", r.request, r.status, r.Data)
+			}
+		}
+		s.as(nil)
+		for _, r := range requests {
+			refused(s.do(r.method, s.path(row)+r.action, r.body))
+		}
+		if c.has(crud.List) {
+			refused(s.do("GET", "", nil))
+		}
+		if c.has(crud.Create) {
+			fresh := c.valid()
+			refused(s.do("POST", "", s.body(&fresh)))
+		}
+		s.as(a)
+		s.unchanged(row)
+	})
+	t.Run("tenant/lint", func(t *testing.T) {
+		cmd := exec.Command("go", "env", "GOMOD")
+		cmd.Dir = packageDir
+		mod, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tenant.Lint(t, filepath.Dir(string(mod)))
+	})
+}
+
+func (s *server[T]) unchanged(row *T) {
+	s.t.Helper()
+	want := s.encodeRow(row)
+	s.same("the stored row", s.encodeRow(s.stored(row)), want, slices.Collect(maps.Keys(want)))
 }
 
 // rules breaks each `binding` rule of a field that has a known way to break.
