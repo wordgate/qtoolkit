@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vet and test the kit modules in workspace mode, so unpublished siblings resolve locally.
+# Vet and test the kit modules in workspace mode, so changes in a sibling are tested together.
 # Usage: scripts/kit-test.sh [module ...] [-- go test flags]   (no module = all that exist)
 # On k2ci (labtest suite "kits") MariaDB and redis come from LABTEST_*; elsewhere set
 # QTOOLKIT_TEST_DSN and QTOOLKIT_TEST_REDIS yourself.

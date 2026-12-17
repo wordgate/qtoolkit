@@ -117,6 +117,17 @@ asynq.Handle("task:type", func(ctx context.Context, payload []byte) error {
 })
 ```
 
+### Scheduled tasks
+
+Register them before the worker starts, next to the handlers:
+
+```go
+asynq.Cron("@every 5m", "metrics:collect", nil)
+asynq.Cron("0 9 * * 1", "report:weekly", nil) // Mondays at 9:00
+```
+
+The expression has five fields (minute, hour, day, month, weekday), or is `@hourly`, `@daily` or `@every 30m`.
+
 ### 监控 UI
 
 ```go
