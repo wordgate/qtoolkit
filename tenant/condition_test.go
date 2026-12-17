@@ -103,6 +103,11 @@ func TestCondition_Refused(t *testing.T) {
 		"subquery, aggregate of a function": {"credits IN (?)", w.A.Model(&Course{}).Select("MAX(ASCII(title))").Group("title")},
 		"subquery, second column":           {"(id, credits) IN (?)", w.A.Model(&Course{}).Select("id, ASCII(title)")},
 		"subquery, renamed":                 {"credits IN (?)", w.A.Model(&Course{}).Select("ASCII(title) AS credits")},
+		"subquery, one value":               {"id = (?)", w.A.Model(&Course{}).Select("id")}, // fails with two rows
+		"subquery, one value, maximum":      {"credits >= (?)", w.A.Model(&Course{}).Select("MAX(credits)")},
+		"subquery in a list":                {"id IN (?, (?))", 1, w.A.Model(&Course{}).Select("id")},
+		"subquery in a row":                 {"(id, (?)) IN ((?, ?))", w.A.Model(&Course{}).Select("id"), 1, 2},
+		"subquery in between":               {"id BETWEEN ? AND (?)", 1, w.A.Model(&Course{}).Select("id")},
 		"exists, function":                  {"EXISTS (?)", w.A.Model(&Course{}).Select("ASCII(title)")},
 		"subquery, where":                   {"id IN (?)", w.A.Model(&Lesson{}).Select("course_id").Where("ASCII(name) > ?", 0)},
 		"subquery, having":                  {"id IN (?)", w.A.Model(&Lesson{}).Select("course_id").Group("course_id").Having("ASCII(name) > ?", 0)},
@@ -181,7 +186,7 @@ func TestCondition_Allowed(t *testing.T) {
 			{"TRUE"}, {"NOT FALSE"}, {"((TRUE) AND (id) = (?)) OR id = ?", 1, 2}, {"? = id OR ? = `id`", 1, 2}, {"courses.id > ? AND `courses` . `id` > ?", 0, 0},
 			{"ID > ?", 0}, {"title >= title"}, {"(id, title) IN ((?, ?), (?, ?))", 1, "own one", 2, "own two"}, {"(id, credits) >= (?, ?)", 1, 0},
 			{"id\n>\t?", 0}, {"title <> ?", 5},
-			{"id IN (?) OR credits = (?)", w.A.Model(&Lesson{}).Select("course_id"), w.A.Model(&Course{}).Select("MAX(credits)")},
+			{"id IN (?) OR credits IN (?)", w.A.Model(&Lesson{}).Select("course_id"), w.A.Model(&Course{}).Select("MAX(credits)")},
 			{"EXISTS (?) AND NOT EXISTS (?)", w.A.Model(&Lesson{}), w.A.Model(&Lesson{}).Where("id = ?", 2)},
 			{"(id, title) IN (?)", w.A.Model(&Course{}).Select("`courses`.`id`", "title")}, {"id IN (?)", w.A.Model(&Course{}).Distinct("id")},
 			{"credits IN (?)", w.A.Model(&Course{}).Select("MAX(credits)").Group("title").Having("COUNT(*) > ?", 0).Order("title")},
@@ -249,6 +254,25 @@ func TestFragment_AddsNoClause(t *testing.T) {
 			})},
 			attempt{"group " + tail, find(func(db *gorm.DB) *gorm.DB { return db.Select("title").Group("title " + tail) })},
 		)
+	}
+	// Where a value ends is not where it seems to: 1. and 1.e1 are numbers, also
+	// after the driver has put 1 in place of ?, escape can be a column, and the
+	// server takes \v and \f for spaces.
+	for _, end := range []string{"1. ", "1.e1", ".5e1", "1e+1", "?. ", "?.e1", "?e1", "escape ", "courses.mod ", "title\v", "title\f", "title\x00"} {
+		var vars []any
+		if strings.Contains(end, "?") {
+			vars = []any{1}
+		}
+		cases = append(cases,
+			attempt{fmt.Sprintf("order %q", end), find(func(db *gorm.DB) *gorm.DB {
+				return db.Clauses(clause.OrderBy{Expression: raw("id, "+end+"LIMIT 1", vars...)})
+			})},
+		)
+		if len(vars) == 0 { // Group takes no parameters
+			cases = append(cases, attempt{fmt.Sprintf("group %q", end), find(func(db *gorm.DB) *gorm.DB {
+				return db.Select("title").Group("title, " + end + "HAVING (ASCII(title) > 5)")
+			})})
+		}
 	}
 	after := func(name, text string) func(*gorm.DB) (any, error) {
 		return find(func(db *gorm.DB) *gorm.DB {

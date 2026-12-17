@@ -104,12 +104,8 @@ func (p *grammar) condition() error {
 }
 
 func (p *grammar) comparison() error {
-	if p.accept("EXISTS", "(") {
-		if len(p.tokens) == 0 || !p.tokens[0].subquery {
-			return p.unexpected()
-		}
-		p.tokens = p.tokens[1:]
-		if !p.accept(")") {
+	if p.accept("EXISTS") {
+		if !p.subquery() {
 			return p.unexpected()
 		}
 		return nil
@@ -145,7 +141,13 @@ func (p *grammar) comparison() error {
 			}
 			next()
 		}
-	case p.accept("IN", "("):
+	case p.accept("IN"):
+		if p.subquery() {
+			return nil
+		}
+		if !p.accept("(") {
+			return p.unexpected()
+		}
 		for next() && p.accept(",") {
 		}
 		if err == nil && !p.accept(")") {
@@ -160,6 +162,15 @@ func (p *grammar) comparison() error {
 		err = convertible(rows)
 	}
 	return err
+}
+
+// subquery accepts one in its parentheses. They never get into a write, see scan.
+func (p *grammar) subquery() bool {
+	if len(p.tokens) < 3 || p.tokens[0].text != "(" || !p.tokens[1].subquery || p.tokens[2].text != ")" {
+		return false
+	}
+	p.tokens = p.tokens[3:]
+	return true
 }
 
 func (p *grammar) operator() bool {
@@ -206,9 +217,8 @@ func (p *grammar) value() (value, error) {
 	}
 	t := p.tokens[0]
 	switch {
-	case t.subquery:
-		p.tokens = p.tokens[1:]
-		return value{}, nil
+	case t.subquery: // as one value it fails with two rows, if the server gets there
+		return value{}, errors.New("a subquery stands behind IN or EXISTS only: read a single value first")
 	case t.text == "?":
 		p.tokens = p.tokens[1:]
 		return value{arg: t.arg}, nil

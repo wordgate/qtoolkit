@@ -52,11 +52,11 @@ func TestGuard_TenantFitsTheColumn(t *testing.T) {
 		{"INT(5) UNSIGNED ZEROFILL", createAs[uintTenant], []any{1<<32 - 1}, []any{1 << 32}},
 		{"BIGINT", createAs[uintTenant], []any{1<<63 - 1}, []any{uint64(1 << 63)}},
 		{"BIGINT UNSIGNED", createAs[uintTenant], []any{uint64(1<<64 - 1)}, nil},
-		{"VARCHAR(10)", createAs[stringTenant], []any{big[:10], "é", "a "}, []any{big, strings.Repeat("é", 6)}},
+		{"VARCHAR(10)", createAs[stringTenant], []any{big[:10], "é", "a "}, []any{big, strings.Repeat("é", 6), "a\xff", "a\xffb"}},
 		{"VARCHAR(10) CHARACTER SET latin1", createAs[stringTenant], []any{"abc"}, []any{"日", "é"}},
 		{"CHAR(10)", createAs[stringTenant], []any{"a"}, []any{"a ", big}},
-		{"TEXT", createAs[stringTenant], []any{big}, nil},
-		{"VARBINARY(10)", createAs[bytesTenant], []any{"日"}, []any{big}},
+		{"TEXT", createAs[stringTenant], []any{big}, []any{"a\xff"}},
+		{"VARBINARY(10)", createAs[bytesTenant], []any{"日", "a\xff"}, []any{big}},
 		{"BINARY(4)", createAs[bytesTenant], []any{"abcd"}, []any{"abc", "abcde"}},
 		{"INT", createAs[stringTenant], nil, []any{"1abc", "1"}},        // a number to the server, a text to Go
 		{"VARCHAR(10)", createAs[intTenant], nil, []any{1}},             // equal to '1', '01' and '1abc'

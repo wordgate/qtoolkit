@@ -227,7 +227,8 @@ func buildGroup(c clause.Clause, stmt *gorm.Statement, next clause.ClauseBuilder
 
 // noClause refuses a clause that a fragment adds behind its expression, such as
 // LIMIT ROWS EXAMINED, which counts the rows of every tenant. A word that follows
-// a value has to be an operator.
+// a value has to be an operator. The words that start a clause are refused
+// everywhere, because an operator can also be the name of a column.
 func noClause(tokens []word) error {
 	depth, value := 0, false // whether a value has just ended
 	for _, t := range tokens {
@@ -240,6 +241,8 @@ func noClause(tokens []word) error {
 			depth--
 			value = true
 		case depth > 0:
+		case t.name && !t.quoted && clauses[upper]:
+			return fmt.Errorf("%s is not allowed here, quote it if it is a column", upper)
 		case t.name && !t.quoted && operators[upper]:
 			value = false
 		case t.name && !t.quoted && value && !endings[upper]:
@@ -254,6 +257,7 @@ func noClause(tokens []word) error {
 var (
 	operators = set("AND OR XOR NOT IS IN LIKE ESCAPE BETWEEN REGEXP RLIKE DIV MOD COLLATE CASE WHEN THEN ELSE OVER")
 	endings   = set("ASC DESC END")
+	clauses   = set("HAVING WINDOW WITH ORDER LIMIT OFFSET FETCH PROCEDURE INTO FOR LOCK UNION EXCEPT INTERSECT RETURNING")
 )
 
 func set(words string) map[string]bool {
@@ -363,8 +367,14 @@ func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error
 		return nil, errors.New("unexpected start")
 	}
 	for i := range len(sql) {
-		if sql[i] >= 0x80 { // a space or half a character, depending on the connection
-			return nil, errors.New("only ASCII is allowed, pass values as parameters")
+		// The server takes \v and \f for spaces, and other bytes for a space or
+		// half a character, depending on the connection.
+		if c := sql[i]; c >= 0x7f || c < ' ' && !strings.ContainsRune("\t\n\r", rune(c)) {
+			return nil, errors.New("only printable ASCII is allowed, pass values as parameters")
+		}
+		// The driver may put a number in place of ?, and "?.e1HAVING" is two words.
+		if sql[i] == '?' && i+1 < len(sql) && (sql[i+1] == '.' || letter(sql[i+1])) {
+			return nil, errors.New("a placeholder needs a space behind it")
 		}
 	}
 	args := stmt.Vars[vars:]
@@ -389,7 +399,7 @@ func scan(stmt *gorm.Statement, prefix, not string, build func()) ([]word, error
 			continue
 		case c == '\'', c == '"', c == ';', c == '#', strings.HasPrefix(sql, "--"), strings.HasPrefix(sql, "/*"):
 			return nil, errors.New("literals, comments and semicolons are not allowed, pass values as parameters")
-		case '0' <= c && c <= '9': // "1e1FROM" is a number and a word
+		case '0' <= c && c <= '9': // "1.e1FROM" is a number and a word
 			t = word{text: number.FindString(sql), number: true}
 		case letter(c):
 			n := 1
@@ -459,7 +469,7 @@ func subquery(stmt *gorm.Statement, sql string) (body, rest string, err error) {
 }
 
 var (
-	number       = regexp.MustCompile(`^[0-9]+([eE][0-9]+)?`)
+	number       = regexp.MustCompile(`^[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?`)
 	operator     = regexp.MustCompile(`^(<=>|<=|>=|<>|!=|.)`)
 	plainColumns = func() *regexp.Regexp {
 		const name = "(`[^`]+`|[A-Za-z0-9_$]+)"

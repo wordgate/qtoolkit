@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -148,7 +149,7 @@ func (c *tenantColumn) fits(id any) bool {
 		}
 		return err == nil
 	}
-	if len(s) > c.size || c.charset != "" && c.charset != "utf8mb4" && strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 }) {
+	if len(s) > c.size || c.charset == "utf8mb4" && !utf8.ValidString(s) || c.charset != "" && c.charset != "utf8mb4" && strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 }) {
 		return false
 	}
 	switch c.dataType {

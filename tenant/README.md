@@ -32,7 +32,7 @@ The shared handle refuses models with a `TenantID` from then on.
 
 ## Refused, and what to do instead
 
-The server tests conditions in the order it likes, also on the rows of other tenants: with an index on `title`, a condition on `title` comes before the one on `tenant_id`. A function there could copy a row, fail or sleep depending on it. So conditions are plain comparisons, and this is a list of what is allowed: columns of the model, parameters, `TRUE`, `FALSE`, `NULL`, `= <> != < > <= >= <=>`, `IN`, `BETWEEN`, `LIKE` with `ESCAPE`, `IS NULL`, `EXISTS`, `AND`, `OR`, `NOT` and parentheses. `Select`, `Order`, `Group` and the values of an update may use functions and arithmetic.
+The server tests conditions in the order it likes, also on the rows of other tenants: with an index on `title`, a condition on `title` comes before the one on `tenant_id`. A function there could copy a row, fail or sleep depending on it. So conditions are plain comparisons, and this is a list of what is allowed: columns of the model, parameters, `TRUE`, `FALSE`, `NULL`, `= <> != < > <= >= <=>`, `IN`, `BETWEEN`, `LIKE` with `ESCAPE`, `IS NULL`, subqueries in `IN` and `EXISTS`, `AND`, `OR`, `NOT` and parentheses. `Select`, `Order`, `Group` and the values of an update may use functions and arithmetic.
 
 | Refused | Instead |
 |---|---|
@@ -41,6 +41,7 @@ The server tests conditions in the order it likes, also on the rows of other ten
 | `Having` on a column or an alias | on `COUNT`, `SUM`, `MIN`, `MAX` or `AVG` of a column; a condition on a column goes into `Where` |
 | a word that is no column of the model, as in a condition that links a subquery to the outer row | `Where("id IN (?)", s.WithContext(ctx).Model(&Lesson{}).Select("course_id"))` |
 | a subquery that selects an expression | select a column, or an aggregate of one |
+| a subquery as a single value: `credits > (?)` | `IN (?)`, `EXISTS (?)`, or read the value first |
 | a subquery in a create, update or delete | read the values first (`Pluck`), in the same transaction if it matters |
 | comparing a column with a value of another type in an update or delete: a text with `5`, a number with `"abc"` | a value of the column's type |
 | `Order("id LIMIT 5")`, `Group("title HAVING ...")` and the like | `Limit`, `Having`, `clause.Locking` |
