@@ -110,11 +110,12 @@ func (r *Resource[T]) Action(name string, f func(ctx context.Context, tx *gorm.D
 type Spec struct {
 	Ops     []Op
 	Filters []string // columns
+	Sorts   []string // columns, the default first; none = primary key order
 	Actions []string
 }
 
 func (r *Resource[T]) Spec() Spec {
-	s := Spec{Ops: slices.Clone(r.ops), Filters: slices.Clone(r.filters)}
+	s := Spec{Ops: slices.Clone(r.ops), Filters: slices.Clone(r.filters), Sorts: slices.Clone(r.sorts)}
 	for _, a := range r.actions {
 		s.Actions = append(s.Actions, a.name)
 	}

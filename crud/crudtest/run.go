@@ -34,6 +34,7 @@ type Option func(*options)
 type options struct {
 	before  []gin.HandlerFunc
 	tenants []any // two or none
+	noIndex []string
 }
 
 // With runs handlers before the endpoints, for example to sign in the user that
@@ -49,10 +50,17 @@ func Tenants(a, b any) Option {
 	return func(o *options) { o.tenants = []any{a, b} }
 }
 
+// NoIndex accepts that the list filters or sorts by these columns without an
+// index, for a table that stays small.
+func NoIndex(columns ...string) Option {
+	return func(o *options) { o.noIndex = append(o.noIndex, columns...) }
+}
+
 // Run checks that the endpoints of r do what its declaration says. The subtests
 // are derived from the operations, filters, and `crud` and `binding` tags; what
 // cannot be derived is logged as "not covered". Business rules and actions need
-// tests of their own.
+// tests of their own. Each column that a list sorts or filters by needs an index,
+// which starts with tenant_id if the table has one; see NoIndex.
 //
 // valid returns a row that the rules and BeforeSave accept as it is, inside the
 // Scope if there is one. Unique columns must differ between calls. Tables that
@@ -75,6 +83,7 @@ func Run[T any](t *testing.T, r *crud.Resource[T], valid func() T, opts ...Optio
 	}
 	if c.has(crud.List) {
 		t.Run("list/page", c.page)
+		t.Run("index", c.indexes)
 		for _, col := range c.spec.Filters {
 			t.Run("filter/"+col, func(t *testing.T) { c.filter(t, parsed.FieldsByDBName[col]) })
 		}

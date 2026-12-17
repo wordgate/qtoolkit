@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,19 +30,19 @@ type maker struct {
 
 type widget struct {
 	ID        uint64         `json:"id" gorm:"primaryKey"`
-	CreatedAt time.Time      `json:"createdAt"`
+	CreatedAt time.Time      `json:"createdAt" gorm:"index"`
 	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
 
 	Name    string     `json:"name" gorm:"size:20;not null" crud:"write" binding:"required,max=20"`
 	Code    *string    `json:"code" gorm:"size:20;unique" crud:"write" binding:"omitempty,min=2"`
-	Mode    string     `json:"mode" gorm:"size:20;not null;default:auto" crud:"write" binding:"oneof=auto manual"`
-	Qty     int        `json:"qty,omitempty" gorm:"not null;default:0" crud:"write" binding:"max=99"`
+	Mode    string     `json:"mode" gorm:"size:20;not null;default:auto;index" crud:"write" binding:"oneof=auto manual"`
+	Qty     int        `json:"qty,omitempty" gorm:"not null;default:0;index" crud:"write" binding:"max=99"`
 	Limit   *int       `json:"limit" gorm:"not null;default:5" crud:"write"`
 	Labels  []string   `json:"labels" gorm:"serializer:json" crud:"write"`
-	StartAt time.Time  `json:"startAt" gorm:"not null" crud:"write"`
-	EndAt   *time.Time `json:"endAt" crud:"write"`
-	Active  bool       `json:"active" gorm:"not null;default:false"`
-	Owner   string     `json:"owner" gorm:"size:20;not null" crud:"create" binding:"required"`
+	StartAt time.Time  `json:"startAt" gorm:"not null;index" crud:"write"`
+	EndAt   *time.Time `json:"endAt" gorm:"index" crud:"write"`
+	Active  bool       `json:"active" gorm:"not null;default:false;index"`
+	Owner   string     `json:"owner" gorm:"size:20;not null;index" crud:"create" binding:"required"`
 	MakerID *uint64    `json:"makerId" crud:"write"`
 	Maker   *maker     `json:"maker"`
 }
@@ -119,30 +120,41 @@ var faults = map[string]struct {
 	},
 }
 
-// A contract test that cannot fail proves nothing: run it on broken resources,
-// in a child process because the failures are expected.
-func TestRun_CatchesBrokenResource(t *testing.T) {
-	if fault, ok := os.LookupEnv("CRUDTEST_FAULT"); ok {
-		crudtest.Run(t, faults[fault].resource, valid)
-		return
-	}
+// planted names the fault to run in a child process.
+func planted() string { return os.Getenv("CRUDTEST_FAULT") }
+
+// child runs the calling test with a planted fault, in a child process because
+// the failures are expected.
+func child(t *testing.T, fault string) (string, error) {
+	t.Helper()
 	crudtest.DB(t) // skips or fails without a server
 	cfg, err := driver.ParseDSN(os.Getenv("QTOOLKIT_TEST_DSN"))
 	require.NoError(t, err)
 	cfg.DBName += "_child" // the child recreates its database
+	test, _, _ := strings.Cut(t.Name(), "/")
+	cmd := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.v")
+	cmd.Env = append(os.Environ(), "CRUDTEST_FAULT="+fault, "QTOOLKIT_TEST_DSN="+cfg.FormatDSN())
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// A contract test that cannot fail proves nothing: run it on broken resources.
+func TestRun_CatchesBrokenResource(t *testing.T) {
+	if fault := planted(); fault != "" {
+		crudtest.Run(t, faults[fault].resource, valid)
+		return
+	}
 	for name, fault := range faults {
 		t.Run(name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestRun_CatchesBrokenResource$", "-test.v")
-			cmd.Env = append(os.Environ(), "CRUDTEST_FAULT="+name, "QTOOLKIT_TEST_DSN="+cfg.FormatDSN())
-			out, err := cmd.CombinedOutput()
+			out, err := child(t, name)
 			if fault.caught == nil {
 				require.NoError(t, err, "%s", out)
-				assert.Contains(t, string(out), "not covered: code: min=2")
+				assert.Contains(t, out, "not covered: code: min=2")
 				return
 			}
 			require.Error(t, err, "%s", out)
 			for _, sub := range fault.caught {
-				assert.Contains(t, string(out), "--- FAIL: TestRun_CatchesBrokenResource/"+sub+" ", "%s", out)
+				assert.Contains(t, out, "--- FAIL: TestRun_CatchesBrokenResource/"+sub+" ", "%s", out)
 			}
 		})
 	}
