@@ -183,7 +183,7 @@ func TestPasswordLogin_AnotherSiteIsRefusedFirst(t *testing.T) {
 			w := l.password("ann@example.com", "the right one", otherSite...)
 			require.Equal(t, 403, w.Code)
 			assert.Empty(t, setCookies(w))
-			assert.NotContains(t, w.Body.String(), "token")
+			assert.NotContains(t, w.Body.String(), "Token")
 		}
 		assert.EqualValues(t, 0, l.found.Load(), "no lookup for another site")
 		// nothing was counted: 10 wrong attempts are allowed, and the 11th is the first to be refused
@@ -227,7 +227,7 @@ func TestPasswordLogin_TooManyIsNotALogin(t *testing.T) {
 		}
 		w := l.password("ann@example.com", "the right one")
 		assert.Equal(t, 429, w.Code, "counted before the password is checked, so the right one is refused too")
-		assert.NotContains(t, w.Body.String(), "token")
+		assert.NotContains(t, w.Body.String(), "Token")
 	})
 }
 
@@ -242,7 +242,7 @@ func TestPasswordLogin_AccountWithoutIDOrEmailIsAnError(t *testing.T) {
 				mutate(&l.account)
 				w := l.password("ann@example.com", "the right one")
 				assert.Equal(t, 500, w.Code, w.Body.String())
-				assert.NotContains(t, w.Body.String(), "token")
+				assert.NotContains(t, w.Body.String(), "Token")
 				assert.Empty(t, setCookies(w))
 				code := l.post("/auth/code/login", `{"email":"ann@example.com","code":"123456"}`)
 				assert.Equal(t, 500, code.Code, "also for a code login")
@@ -484,7 +484,42 @@ func TestPasswordLogin_SecondReadDecides(t *testing.T) {
 					assert.Equal(t, 1, l.live())
 					return
 				}
-				assert.NotContains(t, w.Body.String(), "token")
+				assert.NotContains(t, w.Body.String(), "Token")
+				assert.Empty(t, setCookies(w))
+				assert.Equal(t, 0, l.live(), "the session of the failed login is ended")
+			})
+		}
+	})
+}
+
+// The same for a code: it proves who reads the stored address, and the address may
+// change, with RevokeUser, between the check of the code and the new session.
+func TestCodeLogin_SecondReadDecides(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		for name, tc := range map[string]struct {
+			second func(l *loginEnv) (*Account, error)
+			want   int
+		}{
+			"address changed":  {func(l *loginEnv) (*Account, error) { a := l.account; a.Email = "new@example.com"; return &a, nil }, 422},
+			"password changed": {func(l *loginEnv) (*Account, error) { a := l.account; a.PasswordHash = "changed"; return &a, nil }, 422},
+			"another user":     {func(l *loginEnv) (*Account, error) { a := l.account; a.ID = "8"; return &a, nil }, 422},
+			"account gone":     {func(l *loginEnv) (*Account, error) { return nil, nil }, 422},
+			"find fails":       {func(l *loginEnv) (*Account, error) { return nil, errors.New("replica lag") }, 500},
+			"same":             {func(l *loginEnv) (*Account, error) { a := l.account; return &a, nil }, 200},
+		} {
+			t.Run(name, func(t *testing.T) {
+				l := newLoginEnv(t, e)
+				require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
+				m := l.mailed(t)
+				l.found.Store(0)
+				l.second = func() (*Account, error) { return tc.second(l) }
+				w := l.post("/auth/code/login", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, m.code))
+				assert.Equal(t, tc.want, w.Code, w.Body.String())
+				if tc.want == 200 {
+					assert.Equal(t, 1, l.live())
+					return
+				}
+				assert.NotContains(t, w.Body.String(), "Token")
 				assert.Empty(t, setCookies(w))
 				assert.Equal(t, 0, l.live(), "the session of the failed login is ended")
 			})
@@ -501,7 +536,7 @@ func TestCodeLogin_MissingAccountWithARightCodeGetsNoSession(t *testing.T) {
 		require.NoError(t, err)
 		w := l.post("/auth/code/login", fmt.Sprintf(`{"email":%q,"code":%q}`, typed, code))
 		assert.Equal(t, 422, w.Code, w.Body.String())
-		assert.NotContains(t, w.Body.String(), "token")
+		assert.NotContains(t, w.Body.String(), "Token")
 		assert.Empty(t, setCookies(w))
 		assert.Equal(t, 0, l.live(), "no session")
 	})
