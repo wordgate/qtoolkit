@@ -203,3 +203,30 @@ func TestRequire_DomainPassedThrough(t *testing.T) {
 	assert.Equal(t, 200, serve(t, s, "alice", Require(e, byParam, "docs", "read"), true).code)
 	assert.Equal(t, 403, serve(t, s, "bob", Require(e, byParam, "docs", "read"), true).code, "bob is only in t2")
 }
+
+// With g(), a policy subject is a user or a role, and Casbin cannot tell them
+// apart. A user whose id is a role's name has that role's rights, so roles need a
+// prefix that no user id has.
+func TestRequire_UserIDEqualToRoleName(t *testing.T) {
+	const rbac = `
+[request_definition]
+r = sub, obj, act
+[policy_definition]
+p = sub, obj, act
+[role_definition]
+g = _, _
+[policy_effect]
+e = some(where (p.eft == allow))
+[matchers]
+m = g(r.sub, p.sub) && r.obj == p.obj && r.act == p.act
+`
+	s := newSigner(t)
+	for role, want := range map[string]int{"admin": 200, "role:admin": 403} {
+		t.Run(role, func(t *testing.T) {
+			e := enforcer(t, rbac, []string{role, "docs", "write"})
+			// "admin" is nobody's role here: the user just has that id.
+			got := serve(t, s, "admin", Require(e, nil, "docs", "write"), true)
+			assert.Equal(t, want, got.code, got.body)
+		})
+	}
+}

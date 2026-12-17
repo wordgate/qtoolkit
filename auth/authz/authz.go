@@ -14,7 +14,9 @@ import (
 // Require lets a request through when the enforcer allows the signed-in user to
 // do action on object. The request is checked as (user id, object, action), or
 // as (user id, domain, object, action) when domain is not nil; the model must
-// declare the same request definition. Without a principal the answer is 401, a
+// declare the same request definition. With g() in the model, name roles with a
+// prefix that no user id has, such as "role:admin": a user whose id is "admin"
+// would otherwise have the rights of the role admin. Without a principal the answer is 401, a
 // refusal is 403, and an enforcer error is 500 and refuses too: the client
 // never sees the error, c.Errors holds it for the logger. Run it after
 // Verifier.Required.

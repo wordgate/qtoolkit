@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/spf13/viper"
 	"github.com/wordgate/qtoolkit/api"
 	"github.com/wordgate/qtoolkit/auth"
 	"github.com/wordgate/qtoolkit/example/internal/access"
@@ -15,16 +14,7 @@ import (
 // login checks a password. An app gets the tokens in the body, a browser asks for
 // cookies with ?cookies=1.
 func login(kit *auth.Kit, limiter *auth.Limiter, g *gorm.DB) gin.HandlerFunc {
-	cop := http.NewCrossOriginProtection()
-	for _, origin := range viper.GetStringSlice("auth.trusted_origins") {
-		_ = cop.AddTrustedOrigin(origin) // kit.Mount panics on a bad one
-	}
 	return func(c *gin.Context) {
-		// Another site must not sign the visitor in to somebody else's account.
-		if cop.Check(c.Request) != nil {
-			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
-			return
-		}
 		var in struct {
 			Email    string `json:"email" binding:"required"`
 			Password string `json:"password" binding:"required"`
@@ -59,7 +49,10 @@ func login(kit *auth.Kit, limiter *auth.Limiter, g *gorm.DB) gin.HandlerFunc {
 		}
 		c.Header("Cache-Control", "no-store")
 		if c.Query("cookies") == "1" {
-			kit.SetCookies(c, tokens)
+			if err := kit.SetCookies(c, tokens); err != nil { // 403 for a request from another site
+				api.Fail(c, err)
+				return
+			}
 			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
 			return
 		}
