@@ -77,7 +77,7 @@ the config file; give no fields then.`,
 				fmt.Fprintf(out, "%-8s %s\n", f.Status, f.Path)
 			}
 			if !o.DryRun {
-				for _, step := range nextSteps(makeInput{Name: o.Name, Table: o.Table, Tenant: o.Tenant, Actions: o.Actions}, files) {
+				for _, step := range nextSteps(".", makeInput{Name: o.Name, Table: o.Table, Tenant: o.Tenant, Actions: o.Actions}, files) {
 					fmt.Fprintln(out, "next:", step)
 				}
 			}

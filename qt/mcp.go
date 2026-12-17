@@ -4,7 +4,10 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wordgate/qtoolkit/qt/gen"
@@ -41,19 +44,22 @@ type makeOutput struct {
 }
 
 // nextSteps names what to do with the files, whichever file the caller read.
-func nextSteps(in makeInput, files []gen.File) []string {
+func nextSteps(root string, in makeInput, files []gen.File) []string {
 	if len(files) == 0 {
 		return nil
 	}
 	dir := path.Dir(files[0].Path)
 	urlPath := gen.URLPath(gen.Options{Name: in.Name, Table: in.Table})
 	mount := fmt.Sprintf("Resource.Mount(router, \"/%s\", db)", urlPath)
-	next := []string{fmt.Sprintf("Mount it: %s, from package <your module>/%s", mount, dir)}
+	pkg := modulePath(root)
+	if pkg == "" {
+		pkg = "<your module>"
+	}
+	pkg += "/" + dir
+	next := []string{fmt.Sprintf("Mount it: %s, from package %s", mount, pkg)}
 	// A table with a tenant_id column is a tenant resource without the flag.
 	if in.Tenant || files[0].Tenant {
-		next = []string{
-			fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", signIn, tenant.Bind(func(c *gin.Context) (any, error) { return tenantOfUser(c) })); Resource.Mount(api, \"/%s\", s). tenantOfUser checks the membership; an error answers 403. Package <your module>/%s", urlPath, dir),
-		}
+		next = []string{fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", kit.Required(), tenant.Bind(resolver)); Resource.Mount(api, \"/%s\", s), from package %s. kit.Required() is from the auth module. The resolver must look the membership up on the guarded handle, inside the requested tenant (the shared handle answers ErrUnsafe); see func Tenant in github.com/wordgate/qtoolkit example/internal/access/access.go", urlPath, pkg)}
 	}
 	if in.Table != "" {
 		next = append(next, fmt.Sprintf("Read the top of %s/model.go: it says whether AutoMigrate is safe on this table, and every column is writable unless you remove its crud tag", dir))
@@ -63,6 +69,20 @@ func nextSteps(in makeInput, files []gen.File) []string {
 		next = append(next, fmt.Sprintf("Write the actions in %s/actions.go and the TestAction stubs in %s/api_test.go", dir, dir))
 	}
 	return append(next, fmt.Sprintf("Run: go test ./%s/", dir))
+}
+
+// modulePath is the module line of root/go.mod, or "" when there is none.
+func modulePath(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "module" {
+			return strings.Trim(f[1], `"`)
+		}
+	}
+	return ""
 }
 
 // newServer serves make_api for the repository at root. config is the viper
@@ -86,7 +106,7 @@ func newServer(root, config string) *mcp.Server {
 		if err != nil {
 			return nil, makeOutput{}, err
 		}
-		out := makeOutput{Files: []fileResult{}, Rules: rules, Next: nextSteps(in, files)}
+		out := makeOutput{Files: []fileResult{}, Rules: rules, Next: nextSteps(root, in, files)}
 		for _, f := range files {
 			r := fileResult{Path: f.Path, Status: f.Status}
 			if in.DryRun {
