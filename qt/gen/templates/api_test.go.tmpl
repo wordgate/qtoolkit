@@ -11,4 +11,9 @@ func TestResource(t *testing.T) {
 	crudtest.Run(t, Resource, valid{{.TestOptions}})
 }
 
-// TODO: one test per business rule in hooks.go and actions.go.
+{{range .Actions}}
+func TestAction{{pascal .}}(t *testing.T) {
+	t.Skip("TODO: create a row, POST /:id/{{.}}, check what it changed and what it refuses")
+}
+{{end}}
+// TODO: one test per business rule in hooks.go.

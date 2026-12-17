@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,10 @@ func TestMountAndList(t *testing.T) {
 	assert.Contains(t, w.Body.String(), row.Title)
 }
 `
+
+// The generated action tests are placeholders that skip; anything else skipping
+// means the database was missing.
+var skipped = regexp.MustCompile(`--- SKIP: (TestResource|TestMountAndList)`)
 
 // wide has one field of every type and rule that changes the generated code,
 // including a MySQL reserved word as a column name.
@@ -80,9 +85,6 @@ func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
 	_, err = Make(app, wide)
 	require.NoError(t, err)
 	pkg := filepath.Join(app, "internal", "course")
-	// TODO(crudtest.Run merged): keep api_test.go and drop this removal. Until
-	// then the generated test does not compile.
-	require.NoError(t, os.Remove(filepath.Join(pkg, "api_test.go")))
 	write(filepath.Join(pkg, "mount_test.go"), mountTest)
 
 	run := func(args ...string) string {
@@ -96,7 +98,13 @@ func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
 		return string(out)
 	}
 	run("vet", "./...")
-	if out := run("test", "-count=1", "-v", "./..."); strings.Contains(out, "--- SKIP") {
+	out := run("test", "-count=1", "-v", "./...")
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "--- PASS") { // not SKIP lines: the suite fails on those
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+	if skipped.MatchString(out) {
 		t.Skip("generated tests were skipped (QTOOLKIT_TEST_DSN not set)")
 	}
 }

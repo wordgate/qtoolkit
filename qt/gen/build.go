@@ -42,6 +42,12 @@ func build(o Options) (*model, error) {
 	if slices.Contains(taken, m.Name) {
 		return nil, fmt.Errorf("name %q: %q is reserved for the generated code", o.Name, m.Name)
 	}
+	if o.Tenant {
+		// Without the guard a tenant model would be served unscoped, and a
+		// column-level unique would span tenants. Both are decided with the
+		// tenant module.
+		return nil, errors.New("tenant: not supported yet")
+	}
 	if o.Table != "" && len(o.Fields) > 0 {
 		return nil, errors.New("table and fields exclude each other: give one")
 	}

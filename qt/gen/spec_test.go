@@ -114,6 +114,7 @@ func TestBuild_Errors(t *testing.T) {
 		{"action twice", Options{Name: "Course", Actions: []string{"publish", "publish"}}, "publish"},
 		{"action not identifier", Options{Name: "Course", Actions: []string{"pub-lish"}}, "pub-lish"},
 		{"action keyword", Options{Name: "Course", Actions: []string{"go"}}, "go"},
+		{"tenant waits for the tenant module", Options{Name: "Course", Tenant: true}, "tenant"},
 		{"action reserved", Options{Name: "Course", Actions: []string{"valid"}}, "valid"},
 	}
 	for _, c := range bad {

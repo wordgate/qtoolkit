@@ -17,7 +17,7 @@ import (
 //go:embed templates/*.tmpl
 var templates embed.FS
 
-var tmpl = template.Must(template.ParseFS(templates, "templates/*.tmpl"))
+var tmpl = template.Must(template.New("").Funcs(template.FuncMap{"pascal": pascal}).ParseFS(templates, "templates/*.tmpl"))
 
 // File is one generated file. Status is created, exists or dry-run. Content is
 // empty for a file that exists.
