@@ -34,7 +34,11 @@ func forEachRedis(t *testing.T, fn func(t *testing.T, e redisEnv)) {
 		mr := miniredis.RunT(t)
 		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), DialTimeout: 200 * time.Millisecond, ReadTimeout: 200 * time.Millisecond, MaxRetries: -1})
 		t.Cleanup(func() { _ = rdb.Close() })
-		fn(t, redisEnv{rdb: rdb, clock: mr.FastForward, kill: mr.Close, dump: func() map[string]string {
+		now := time.Now()
+		// miniredis keeps TTLs and the TIME command apart: move both.
+		clock := func(d time.Duration) { now = now.Add(d); mr.SetTime(now); mr.FastForward(d) }
+		mr.SetTime(now)
+		fn(t, redisEnv{rdb: rdb, clock: clock, kill: mr.Close, dump: func() map[string]string {
 			out := map[string]string{}
 			for _, k := range mr.Keys() {
 				if v, err := mr.Get(k); err == nil {

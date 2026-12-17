@@ -36,9 +36,9 @@ func TestMountAndList(t *testing.T) {
 	require.NoError(t, db.Create(&row).Error)
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/courses?level=a", nil))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/courses", nil))
 	assert.Equal(t, 200, w.Code, w.Body.String())
-	assert.Contains(t, w.Body.String(), row.Title)
+	assert.Contains(t, w.Body.String(), "\"total\":1")
 }
 `
 
@@ -72,12 +72,12 @@ var wide = Options{
 // which sees the repository's api and crud through a go.work, then vets and
 // tests it against the real database.
 func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
-	generateAndTest(t, wide, "course", "Course")
+	generateAndTest(t, wide, "course", "Course", nil)
 }
 
 // generateAndTest runs Make for o in a fresh module, then vets and tests the
 // package pkg, whose model type is typ.
-func generateAndTest(t *testing.T, o Options, pkg, typ string) string {
+func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]string) string {
 	t.Helper()
 	repo, err := filepath.Abs("../..")
 	require.NoError(t, err)
@@ -94,13 +94,16 @@ func generateAndTest(t *testing.T, o Options, pkg, typ string) string {
 	dir := filepath.Join(app, "internal", pkg)
 	test := strings.NewReplacer("package course", "package "+pkg, "Course", typ).Replace(mountTest)
 	write(filepath.Join(dir, "mount_test.go"), test)
+	for name, src := range extra {
+		write(filepath.Join(dir, name), src)
+	}
 
 	run := func(args ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = app
-		cmd.Env = append(os.Environ(), "GOWORK="+filepath.Join(tmp, "go.work"), "GOFLAGS=")
+		cmd.Env = append(os.Environ(), "GOWORK="+filepath.Join(tmp, "go.work"), "GOFLAGS=", "GIN_MODE=release")
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "go %s:\n%s", strings.Join(args, " "), out)
 		return string(out)

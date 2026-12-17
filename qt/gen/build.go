@@ -21,6 +21,7 @@ type model struct {
 	Actions      []string
 	Tenant       bool
 	HasCreatedAt bool
+	Warnings     []string // columns that AutoMigrate would change
 }
 
 // Names the generated files already use at package level.
@@ -35,10 +36,10 @@ var (
 	typeNameR = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 )
 
-func build(o Options) (*model, error) { return buildFrom(o, readColumns) }
+func build(o Options) (*model, error) { return buildFrom(o, readTable) }
 
 // buildFrom reads table columns through read, so tests can supply them.
-func buildFrom(o Options, read func(dsn, table string) ([]column, error)) (*model, error) {
+func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*model, error) {
 	if !typeNameR.MatchString(o.Name) {
 		return nil, fmt.Errorf("name %q: want letters, digits and _, starting with a letter", o.Name)
 	}
@@ -59,11 +60,11 @@ func buildFrom(o Options, read func(dsn, table string) ([]column, error)) (*mode
 		return nil, errors.New("table and fields exclude each other: give one")
 	}
 	if o.Table != "" {
-		cols, err := read(o.DSN, o.Table)
+		info, err := read(o.DSN, o.Table)
 		if err != nil {
 			return nil, err
 		}
-		if err := fromColumns(m, o.Table, cols); err != nil {
+		if err := fromColumns(m, o.Table, info); err != nil {
 			return nil, err
 		}
 		return withActions(m, o.Actions)
