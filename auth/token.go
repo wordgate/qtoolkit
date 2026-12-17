@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -84,7 +85,31 @@ type Verifier struct {
 	v *oidc.IDTokenVerifier
 }
 
-var errInvalidToken = api.NewError(http.StatusUnauthorized, "invalid token")
+var (
+	errInvalidToken    = api.NewError(http.StatusUnauthorized, "invalid token")
+	errKeysUnavailable = api.NewError(http.StatusServiceUnavailable, "signing keys unavailable")
+
+	// jwksTimeout bounds one fetch of the remote JWKS.
+	jwksTimeout = 10 * time.Second
+)
+
+type unavailableKey struct{}
+
+// remoteKeys marks, per Verify call, that the JWKS could not be fetched: the
+// token may be fine, so the caller must not answer 401. go-oidc reports this
+// only as an error string, and the verifier flattens errors to text, hence the
+// flag in the context; TestRemote_UnreachableIs503 fails if the text changes.
+type remoteKeys struct{ *oidc.RemoteKeySet }
+
+func (r remoteKeys) VerifySignature(ctx context.Context, jwt string) ([]byte, error) {
+	payload, err := r.RemoteKeySet.VerifySignature(ctx, jwt)
+	if err != nil && strings.HasPrefix(err.Error(), "fetching keys") {
+		if flag, ok := ctx.Value(unavailableKey{}).(*bool); ok {
+			*flag = true
+		}
+	}
+	return payload, err
+}
 
 // NewVerifier reads auth.* from viper. auth.keys gives a fixed key set,
 // auth.jwks_url a remote one that is refetched when an unknown kid shows up.
@@ -106,7 +131,8 @@ func NewVerifier() (*Verifier, error) {
 		}
 		set = static
 	case c.JWKSURL != "":
-		set = oidc.NewRemoteKeySet(context.Background(), c.JWKSURL)
+		ctx := oidc.ClientContext(context.Background(), &http.Client{Timeout: jwksTimeout})
+		set = remoteKeys{oidc.NewRemoteKeySet(ctx, c.JWKSURL)}
 	default:
 		return nil, errors.New("auth.keys or auth.jwks_url is required to verify tokens")
 	}
@@ -119,7 +145,11 @@ func NewVerifier() (*Verifier, error) {
 // Verify checks signature, algorithm, issuer, audience and expiry. Every
 // failure is the same 401, so the response says nothing about the cause.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Principal, error) {
-	tok, err := v.v.Verify(ctx, raw)
+	unavailable := false
+	tok, err := v.v.Verify(context.WithValue(ctx, unavailableKey{}, &unavailable), raw)
+	if unavailable {
+		return Principal{}, errKeysUnavailable
+	}
 	if err != nil || tok.Subject == "" {
 		return Principal{}, errInvalidToken
 	}
