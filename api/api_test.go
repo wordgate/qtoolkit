@@ -36,6 +36,18 @@ func TestList(t *testing.T) {
 	assert.JSONEq(t, `{"code":0,"data":{"items":[7],"pagination":{"page":2,"pageSize":10,"total":11}}}`, w.Body.String())
 }
 
+func TestAnswer(t *testing.T) {
+	w, c := call("GET", "/", "", func(c *gin.Context) { Answer(c, gin.H{"id": 1}, nil) })
+	assert.Equal(t, 200, w.Code)
+	assert.JSONEq(t, `{"code":0,"data":{"id":1}}`, w.Body.String())
+	assert.False(t, c.IsAborted())
+
+	w, c = call("GET", "/", "", func(c *gin.Context) { Answer(c, gin.H{"id": 1}, NewError(404, "not found")) })
+	assert.Equal(t, 404, w.Code)
+	assert.JSONEq(t, `{"code":404,"message":"not found"}`, w.Body.String())
+	assert.True(t, c.IsAborted())
+}
+
 func TestFail_HTTPStatusFromCode(t *testing.T) {
 	for code, status := range map[int]int{404: 404, 403007: 403, 422: 422, 99: 500, 200: 500, 0: 500, 999: 500, 4040: 500} {
 		w, c := call("GET", "/", "", func(c *gin.Context) { Fail(c, NewError(code, "m")) })

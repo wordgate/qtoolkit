@@ -76,6 +76,15 @@ func Fail(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(e.status(), e)
 }
 
+// Answer answers with v, or with err if there is one.
+func Answer(c *gin.Context, v any, err error) {
+	if err != nil {
+		Fail(c, err)
+		return
+	}
+	OK(c, v)
+}
+
 type Page struct {
 	Page     int   `json:"page"`
 	PageSize int   `json:"pageSize"`

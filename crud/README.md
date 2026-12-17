@@ -46,7 +46,65 @@ Views  int    `json:"views"`
 - Associations are never written.
 - A duplicate key or a foreign key violation is a 409. A value the column cannot hold is a 422 if the client may write the column.
 
+- A path with an `:id` above the resource, such as `/courses/:id/lessons`, panics in `Mount`: `:id` is the row. `crud` takes nothing else from the path either. Mount `/lessons` with `Filter("course_id")` and ask for `/lessons?courseId=7`.
+
 An endpoint that does not fit is an ordinary Gin handler: leave it out with `Only` and register it next to the resource.
+
+## Relations
+
+A row that belongs to another declares it in the model, as usual in GORM:
+
+```go
+CourseID uint64  `json:"courseId" gorm:"not null" crud:"write" binding:"required"`
+Course   *Course `json:"course,omitempty" gorm:"-:migration"`
+```
+
+A create, and an update that changes `courseId`, then looks the course up before `BeforeSave`. One that is missing, softly deleted or of another tenant (on the handle of `tenant.Guard`) is a 422 `courseId: not found`. Only columns the client may write are checked. `-:migration` keeps `AutoMigrate` from adding a foreign key; leave it out to get one.
+
+The course is not locked. If another request deletes it between the look-up and the insert, the lesson is stored without a course. A foreign key prevents that for rows that are really deleted: the create is then a 409. Where `innodb_snapshot_isolation` is on (MariaDB 11.8, not 10.6), it is a 500, also for a softly deleted course. Deleting a course leaves its lessons, unless a foreign key refuses it with a 409.
+
+**Show the related row** with one more statement for the whole page. The answers to create and update do not have it.
+
+```go
+Scope(func(c *gin.Context, q *gorm.DB) *gorm.DB { return q.Preload("Course") })
+```
+
+To show fewer fields, point to a smaller type with the same `TableName`. Keep three things: `-:migration`, or `AutoMigrate` changes the table to the small type; `TenantID`, or the guard refuses the read; `DeletedAt`, or deleted courses are shown and accepted.
+
+**Many-to-many** is a resource for the link table:
+
+```go
+type Enrollment struct {
+	ID       uint64  `json:"id" gorm:"primaryKey"`
+	TenantID int64   `json:"-" gorm:"not null;index;uniqueIndex:idx_enrollment,priority:1;index:idx_enrollments_member_id,priority:1"`
+	CourseID uint64  `json:"courseId" gorm:"not null;uniqueIndex:idx_enrollment,priority:2" crud:"create" binding:"required"`
+	Course   *Course `json:"course,omitempty" gorm:"-:migration"`
+	MemberID uint64  `json:"memberId" gorm:"not null;uniqueIndex:idx_enrollment,priority:3;index:idx_enrollments_member_id,priority:2" crud:"create" binding:"required"`
+}
+
+crud.New[Enrollment]().Only(crud.List, crud.Create, crud.Delete).Filter("course_id", "member_id")
+```
+
+Joining twice is a 409. Give it no `DeletedAt`: a deleted link would keep its unique key, and joining again would be a 409. If the links have rules of their own ("a course keeps one owner"), write the endpoints by hand.
+
+**Filter over two relations**, here the lessons of a teacher, with a subquery on the same `db` that `Mount` gets:
+
+```go
+Scope(func(c *gin.Context, q *gorm.DB) *gorm.DB {
+	if s, ok := c.GetQuery("teacherId"); ok {
+		id, err := strconv.ParseUint(s, 10, 64)
+		if err != nil {
+			_ = q.AddError(api.Invalid("teacherId", "must be a number"))
+			return q
+		}
+		courses := db.WithContext(c.Request.Context()).Model(&Course{}).Select("id").Where("teacher_id = ?", id)
+		q = q.Where("course_id IN (?)", courses)
+	}
+	return q
+})
+```
+
+Parse the value: MariaDB reads the text `abc` as 0. Both columns need an index, and `crudtest` does not check them.
 
 ## Tests
 
@@ -56,22 +114,28 @@ func TestContract(t *testing.T) { crudtest.Run(t, Resource, Valid) }
 
 `crudtest.Run` derives tests from the declaration. `Valid` returns a row that passes every rule, with different values for unique columns on each call. `crudtest.With(mw)` signs in a user for `Use` or `Scope`. With `go test -v`, lines with `not covered` name what it could not derive. Test business rules and actions yourself.
 
+A model that belongs to another needs the row that `Valid` points to; `Run` then also tests that a missing one, and with `Tenants` one of the other tenant, is refused:
+
+```go
+crudtest.Rows(func() []any { return []any{&Course{ID: 1, Title: "Go"}} })
+```
+
 Each column that a list sorts or filters by needs an index that starts with it, or with `tenant_id` and it if the table has a `tenant_id`; without `Sort` that is the primary key. `Run` reads the indexes of the real table and fails with the tag to add. For a table that stays small, say so in the test: `crudtest.NoIndex("brand")`. `Search` is not checked: no index helps `LIKE '%x%'`, so it reads every row that the filters leave. Columns that only a `Scope` uses are not checked either.
 
 `crudtest.DB(t, &Model{})` returns a transaction that is rolled back when the test ends. It needs `QTOOLKIT_TEST_DSN`, a server on which it may create and drop databases named `<database>_<hash>`. Without it, tests are skipped, or fail when `CI=true`.
 
 ## Example
 
-[`example/announcement`](example/announcement) is the announcement admin API of k2app (`api/api_admin_announcements.go` at `f4d132704`) on this module. Run it with `go run ./example -dsn '...'`.
+[`example/announcement`](example/announcement) is the announcement admin API of an existing service, written again on this module. Run it with `go run ./example -dsn '...'`.
 
-| Code lines | k2app | here |
+| Code lines | by hand | here |
 |---|---|---|
 | endpoints, rules and model | 298 (281 + 17) | 68 |
-| shared runtime | | 555 |
+| shared runtime | | 593 |
 
 Counted with `grep -vE '^\s*(//.*)?$' | wc -l`: without blank and comment lines, for the example `{model,resource,hooks,actions}.go`.
 
-It differs from k2app on purpose:
+It differs from the original on purpose:
 
 - `PATCH` instead of `PUT`; a missing field stays as it is.
 - An error has a real HTTP status, not 200.

@@ -99,7 +99,8 @@ func (m *mounted[T]) delete(c *gin.Context) {
 	m.answer(c, gin.H{}, err)
 }
 
-// apply puts the client's values into row, then validates and calls the hook.
+// apply puts the client's values into row, then validates, looks for the rows it
+// points to and calls the hook.
 func (m *mounted[T]) apply(ctx context.Context, tx *gorm.DB, set []change, old, row *T) error {
 	for _, s := range set {
 		value(ctx, s.field, row).Set(s.value)
@@ -110,10 +111,35 @@ func (m *mounted[T]) apply(ctx context.Context, tx *gorm.DB, set []change, old, 
 	if err := api.Validate(row); err != nil {
 		return err
 	}
+	if err := m.parents(ctx, tx, old, row); err != nil {
+		return err
+	}
 	if m.before != nil {
 		return m.before(ctx, tx, old, row)
 	}
 	return nil
+}
+
+// parents checks that the rows exist which the client made this one belong to. It
+// reads their model on tx, so a deleted row or one of another tenant is missing.
+func (m *mounted[T]) parents(ctx context.Context, tx *gorm.DB, old, row *T) error {
+	bad := map[string]string{}
+	for _, rel := range m.schema.Relationships.BelongsTo {
+		f := rel.References[0].ForeignKey
+		id, empty := f.ValueOf(ctx, reflect.ValueOf(row).Elem())
+		if empty || !writable(f, Create) || old != nil && same(ctx, f, old, row) {
+			continue
+		}
+		var n int64
+		key := clause.Eq{Column: column(rel.References[0].PrimaryKey.DBName), Value: id}
+		if err := tx.Model(reflect.New(rel.FieldSchema.ModelType).Interface()).Where(key).Count(&n).Error; err != nil {
+			return err
+		}
+		if n == 0 {
+			bad[field.JSONName(f)] = "not found"
+		}
+	}
+	return invalid(bad)
 }
 
 // defaults gives empty values the column's default. GORM does the same on

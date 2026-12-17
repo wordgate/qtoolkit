@@ -35,6 +35,7 @@ type options struct {
 	before  []gin.HandlerFunc
 	tenants []any // two or none
 	noIndex []string
+	rows    func() []any
 }
 
 // With runs handlers before the endpoints, for example to sign in the user that
@@ -55,6 +56,11 @@ func Tenants(a, b any) Option {
 func NoIndex(columns ...string) Option {
 	return func(o *options) { o.noIndex = append(o.noIndex, columns...) }
 }
+
+// Rows stores the rows that valid belongs to before each test, for tenant a with
+// Tenants. f returns pointers to new values of other models than T each time, with
+// the ids that valid uses: &Course{ID: 1}.
+func Rows(f func() []any) Option { return func(o *options) { o.rows = f } }
 
 // Run checks that the endpoints of r do what its declaration says. The subtests
 // are derived from the operations, filters, and `crud` and `binding` tags; what
@@ -91,10 +97,20 @@ func Run[T any](t *testing.T, r *crud.Resource[T], valid func() T, opts ...Optio
 	if c.has(crud.Delete) {
 		t.Run("delete", c.delete)
 	}
+	belongs := map[*schema.Field]bool{}
+	for _, rel := range parsed.Relationships.BelongsTo {
+		f := rel.References[0].ForeignKey
+		if belongs[f] = true; writable(f, crud.Create) {
+			t.Run("parent/"+field.JSONName(f), func(t *testing.T) { c.parent(t, f, rel.FieldSchema) })
+		}
+	}
 	for _, f := range parsed.Fields {
 		name := field.JSONName(f)
 		if name == "" {
 			continue
+		}
+		if strings.HasSuffix(f.DBName, "_id") && writable(f, crud.Create) && !belongs[f] {
+			t.Logf("not covered: %s: the model has no relation for it, so nothing checks that the row exists", f.DBName)
 		}
 		if c.has(crud.Update) && writable(f, crud.Update) {
 			t.Run("patch/"+name, func(t *testing.T) { c.patch(t, f) })
@@ -123,6 +139,7 @@ type contract[T any] struct {
 	spec     crud.Spec
 	schema   *schema.Schema
 	pk       *schema.Field
+	last     *gorm.DB // of the last server
 }
 
 func (c *contract[T]) has(op crud.Op) bool { return slices.Contains(c.spec.Ops, op) }
@@ -139,8 +156,35 @@ type server[T any] struct {
 	tenant any // of the requests and of db, with Tenants
 }
 
+// serve stores the Rows too.
 func (c *contract[T]) serve(t *testing.T) *server[T] {
-	s, h := &server[T]{contract: c, t: t, db: DB(t, new(T))}, gin.New()
+	s := c.bare(t)
+	s.addRows()
+	return s
+}
+
+func (s *server[T]) addRows() {
+	s.t.Helper()
+	if s.rows == nil {
+		return
+	}
+	for _, row := range s.rows() {
+		if err := s.db.Create(row).Error; err != nil {
+			s.t.Fatalf("storing %T from Rows: %v", row, err)
+		}
+	}
+}
+
+func (c *contract[T]) bare(t *testing.T) *server[T] {
+	models := []any{new(T)}
+	if c.rows != nil {
+		models = append(models, c.rows()...)
+	}
+	if c.last != nil {
+		c.last.Rollback() // or it keeps the ids of Rows locked in a test with two servers
+	}
+	c.last = DB(t, models...)
+	s, h := &server[T]{contract: c, t: t, db: c.last}, gin.New()
 	h.Use(func(c *gin.Context) {
 		c.Next()
 		for _, err := range c.Errors {
@@ -395,6 +439,44 @@ func (c *contract[T]) delete(t *testing.T) {
 		t.Fatalf("the row is still there (%v)", err)
 	}
 	s.stored(kept)
+}
+
+// parent makes the row belong to one that is not there, and to one that only the
+// other tenant has.
+func (c *contract[T]) parent(t *testing.T, f *schema.Field, parent *schema.Schema) {
+	name := field.JSONName(f)
+	if row := c.valid(); value(f, &row).IsZero() {
+		t.Logf("not covered: parent %s: valid() leaves it empty", name)
+		return
+	}
+	refused := func(t *testing.T, s *server[T]) {
+		row := c.valid()
+		body := s.body(&row)
+		if c.has(crud.Create) {
+			s.refused(s.do("POST", "", body), name)
+			s.empty()
+		}
+		different, ok := other(value(f, &row))
+		if !c.has(crud.Update) || !writable(f, crud.Update) || !ok {
+			return
+		}
+		value(f, &row).Set(different)
+		if err := s.db.Omit(clause.Associations).Create(&row).Error; err != nil {
+			t.Logf("not covered: patch %s to a missing row: no row to change: %v", name, err)
+			return
+		}
+		s.refused(s.do("PATCH", s.path(&row), object{name: body[name]}), name)
+	}
+	t.Run("missing", func(t *testing.T) { refused(t, c.bare(t)) })
+	if c.tenants != nil && parent.FieldsByDBName["tenant_id"] != nil {
+		t.Run("tenant", func(t *testing.T) {
+			s := c.bare(t)
+			s.as(c.tenants[1])
+			s.addRows()
+			s.as(c.tenants[0])
+			refused(t, s)
+		})
+	}
 }
 
 func (c *contract[T]) unwritable(t *testing.T, f *schema.Field) {

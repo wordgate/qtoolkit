@@ -2,7 +2,9 @@ package crud
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	gopath "path"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,9 +18,17 @@ import (
 )
 
 // Mount registers the endpoints. It panics on a declaration that cannot work,
-// such as an unknown column. A resource can be mounted more than once.
+// such as an unknown column, and on a path that has an :id already. A resource
+// can be mounted more than once.
 func (r *Resource[T]) Mount(g gin.IRouter, path string, db *gorm.DB) {
 	m := parse(r, db)
+	full := path
+	if b, ok := g.(interface{ BasePath() string }); ok {
+		full = gopath.Join(b.BasePath(), path)
+	}
+	if slices.Contains(strings.Split(full, "/"), ":id") {
+		panic(fmt.Sprintf("crud: %s: %s: :id is the row, name the parameter above it after its resource", m.schema.Name, full))
+	}
 	for _, e := range []struct {
 		op     Op
 		method string

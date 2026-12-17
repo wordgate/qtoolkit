@@ -445,30 +445,53 @@ func TestMount_Panics(t *testing.T) {
 		A uint64 `json:"a" gorm:"primaryKey"`
 		B uint64 `json:"b" gorm:"primaryKey"`
 	}
+	type region struct {
+		Country string `gorm:"primaryKey"`
+		Code    string `gorm:"primaryKey"`
+	}
+	type twoColumns struct {
+		Key
+		Country string  `json:"country"`
+		Code    string  `json:"code" crud:"write"`
+		Region  *region `json:"-" gorm:"foreignKey:Country,Code"`
+	}
 	noop := func(context.Context, *gorm.DB, *widget) error { return nil }
 	db := crudtest.DB(t)
 	for want, mount := range map[string]func(g gin.IRouter){
-		"Qty: default 5 needs a pointer":          func(g gin.IRouter) { crud.New[intDefault]().Mount(g, "/x", db) },
-		"On: default true needs a pointer":        func(g gin.IRouter) { crud.New[boolDefault]().Mount(g, "/x", db) },
-		`Qty: unknown tag crud:"wirte"`:           func(g gin.IRouter) { crud.New[badTag]().Mount(g, "/x", db) },
-		"Qty: writable without a JSON name":       func(g gin.IRouter) { crud.New[hidden]().Mount(g, "/x", db) },
-		"Parts: writable without a column":        func(g gin.IRouter) { crud.New[relation]().Mount(g, "/x", db) },
-		"ID: a primary key cannot be updated":     func(g gin.IRouter) { crud.New[writableKey]().Mount(g, "/x", db) },
-		"needs one primary key":                   func(g gin.IRouter) { crud.New[twoKeys]().Mount(g, "/x", db) },
-		`unknown column "nope"`:                   func(g gin.IRouter) { widgets().Filter("nope").Mount(g, "/x", db) },
-		`unknown column "isActive"`:               func(g gin.IRouter) { widgets().Search("isActive").Mount(g, "/x", db) },
-		`unknown column "-qty"`:                   func(g gin.IRouter) { widgets().Sort("qty", "-qty").Mount(g, "/x", db) },
-		`column "secret" has no JSON name`:        func(g gin.IRouter) { widgets().Filter("secret").Mount(g, "/x", db) },
-		`unknown operation "lsit"`:                func(g gin.IRouter) { widgets().Only("lsit").Mount(g, "/x", db) },
-		`unknown operation "publsh"`:              func(g gin.IRouter) { widgets().Action("publish", noop).Use("publsh").Mount(g, "/x", db) },
-		`action "publish" declared twice`:         func(g gin.IRouter) { widgets().Action("publish", noop).Action("publish", noop).Mount(g, "/x", db) },
-		`action "delete" has the name of an oper`: func(g gin.IRouter) { widgets().Action("delete", noop).Mount(g, "/x", db) },
+		"Qty: default 5 needs a pointer":               func(g gin.IRouter) { crud.New[intDefault]().Mount(g, "/x", db) },
+		"On: default true needs a pointer":             func(g gin.IRouter) { crud.New[boolDefault]().Mount(g, "/x", db) },
+		`Qty: unknown tag crud:"wirte"`:                func(g gin.IRouter) { crud.New[badTag]().Mount(g, "/x", db) },
+		"Qty: writable without a JSON name":            func(g gin.IRouter) { crud.New[hidden]().Mount(g, "/x", db) },
+		"Parts: writable without a column":             func(g gin.IRouter) { crud.New[relation]().Mount(g, "/x", db) },
+		"ID: a primary key cannot be updated":          func(g gin.IRouter) { crud.New[writableKey]().Mount(g, "/x", db) },
+		"needs one primary key":                        func(g gin.IRouter) { crud.New[twoKeys]().Mount(g, "/x", db) },
+		"Region: needs one column to point to its row": func(g gin.IRouter) { crud.New[twoColumns]().Mount(g, "/x", db) },
+		"widget: /a/:id/x: :id is the row, ":           func(g gin.IRouter) { widgets().Mount(g, "/a/:id/x", db) },
+		"widget: /b/:id/c/x: :id is the row, ":         func(g gin.IRouter) { widgets().Mount(g.Group("/b/:id/c"), "/x", db) },
+		`unknown column "nope"`:                        func(g gin.IRouter) { widgets().Filter("nope").Mount(g, "/x", db) },
+		`unknown column "isActive"`:                    func(g gin.IRouter) { widgets().Search("isActive").Mount(g, "/x", db) },
+		`unknown column "-qty"`:                        func(g gin.IRouter) { widgets().Sort("qty", "-qty").Mount(g, "/x", db) },
+		`column "secret" has no JSON name`:             func(g gin.IRouter) { widgets().Filter("secret").Mount(g, "/x", db) },
+		`unknown operation "lsit"`:                     func(g gin.IRouter) { widgets().Only("lsit").Mount(g, "/x", db) },
+		`unknown operation "publsh"`:                   func(g gin.IRouter) { widgets().Action("publish", noop).Use("publsh").Mount(g, "/x", db) },
+		`action "publish" declared twice`:              func(g gin.IRouter) { widgets().Action("publish", noop).Action("publish", noop).Mount(g, "/x", db) },
+		`action "delete" has the name of an oper`:      func(g gin.IRouter) { widgets().Action("delete", noop).Mount(g, "/x", db) },
 	} {
 		t.Run(want, func(t *testing.T) {
 			defer func() { assert.Contains(t, fmt.Sprint(recover()), want) }()
 			mount(gin.New())
 		})
 	}
+}
+
+func TestMount_BelowAnotherParameter(t *testing.T) {
+	db, h := crudtest.DB(t, &widget{}, &part{}), gin.New()
+	widgets().Mount(h.Group("/makers/:maker"), "/widgets", db)
+	w := widget{Name: "w"}
+	require.NoError(t, db.Create(&w).Error)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/makers/7/widgets"+id(w), nil))
+	assert.Equal(t, 200, rec.Code, rec.Body)
 }
 
 func TestMount_Twice(t *testing.T) {

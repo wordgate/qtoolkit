@@ -63,6 +63,13 @@ func parse[T any](r *Resource[T], db *gorm.DB) *mounted[T] {
 		}
 	}
 	delete(m.byJSON, "")
+	for _, rel := range m.schema.Relationships.BelongsTo {
+		for _, ref := range rel.References {
+			if len(rel.References) > 1 && writable(ref.ForeignKey, Create) {
+				fail("%s: needs one column to point to its row, if a client may write it", rel.Name)
+			}
+		}
+	}
 
 	for _, c := range slices.Concat(r.filters, r.search, r.sorts) {
 		if m.schema.FieldsByDBName[c] == nil {
