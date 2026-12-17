@@ -58,7 +58,7 @@ func TestPlugin_NextNamesTheFilesAndTheCommands(t *testing.T) {
 	raw, _ := json.Marshal(res.StructuredContent)
 	require.NoError(t, json.Unmarshal(raw, &out))
 	all := strings.Join(out.Next, "\n")
-	for _, want := range []string{`Resource.Mount(router, "/courses", db)`, "internal/course/hooks.go", "internal/course/actions.go", "go test ./internal/course/"} {
+	for _, want := range []string{`Resource.Mount(api, "/courses", db)`, "kit.Required()", "AutoMigrate", "internal/course/hooks.go", "internal/course/actions.go", "go test ./internal/course/"} {
 		assert.Contains(t, all, want)
 	}
 }

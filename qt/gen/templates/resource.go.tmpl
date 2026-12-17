@@ -8,7 +8,8 @@ import "github.com/wordgate/qtoolkit/crud"
 //	api := router.Group("/api", signIn, tenant.Bind(tenantOfUser))
 //	Resource.Mount(api, "/{{.PathLit}}", s)
 {{else}}//
-//	Resource.Mount(router, "/{{.PathLit}}", db)
+//	api := router.Group("/api", signIn) // without it the endpoints are open to everybody
+//	Resource.Mount(api, "/{{.PathLit}}", db)
 {{end -}}
 var Resource = crud.New[{{.Name}}]().
 {{- if .Filters}}

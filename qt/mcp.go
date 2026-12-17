@@ -51,13 +51,16 @@ func nextSteps(root string, in makeInput, files []gen.File) []string {
 	}
 	dir := path.Dir(files[0].Path)
 	urlPath := gen.URLPath(gen.Options{Name: in.Name, Table: in.Table})
-	mount := fmt.Sprintf("Resource.Mount(router, \"/%s\", db)", urlPath)
+	mount := fmt.Sprintf("api := router.Group(\"/api\", kit.Required()); Resource.Mount(api, \"/%s\", db)", urlPath)
 	pkg := modulePath(root)
 	if pkg == "" {
 		pkg = "<your module>"
 	}
 	pkg += "/" + dir
-	next := []string{fmt.Sprintf("Mount it: %s, from package %s", mount, pkg)}
+	next := []string{fmt.Sprintf("Mount it behind the login: %s, from package %s. kit.Required() is from the auth module, or use the service's own sign-in middleware; who may do what goes into Use in resource.go. Mounted on a bare router it is open to everybody", mount, pkg)}
+	if in.Table == "" {
+		next = append(next, "Create the table: db.AutoMigrate on the model, or the service's own migrations")
+	}
 	// A table with a tenant_id column is a tenant resource without the flag.
 	if in.Tenant || files[0].Tenant {
 		next = []string{fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", kit.Required(), tenant.Bind(resolver)); Resource.Mount(api, \"/%s\", s), from package %s. kit.Required() is from the auth module. The resolver must look the membership up on the guarded handle, inside the requested tenant (the shared handle answers ErrUnsafe); see func Tenant in github.com/wordgate/qtoolkit example/internal/access/access.go", urlPath, pkg)}

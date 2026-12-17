@@ -9,7 +9,8 @@ var Resource = crud.New[Announcement]().
 	BeforeSave(checkVersions).
 	Action("activate", activate)
 
-Resource.Mount(router, "/announcements", db)
+api := router.Group("/api", signIn) // without it the endpoints are open to everybody
+Resource.Mount(api, "/announcements", db)
 ```
 
 | Endpoint | Does |
