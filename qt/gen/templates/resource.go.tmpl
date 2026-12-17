@@ -1,0 +1,16 @@
+package {{.Pkg}}
+
+import "github.com/wordgate/qtoolkit/crud"
+
+// Resource serves the endpoints of {{.Name}}. Mount it on a router:
+//
+//	Resource.Mount(router, "/{{.PathLit}}", db)
+var Resource = crud.New[{{.Name}}]().
+{{- if .Filters}}
+	Filter({{.FilterArgs}}).
+{{- end}}
+{{- if .HasCreatedAt}}
+	Sort("-created_at").
+{{- end}}
+	BeforeSave(beforeSave){{range .Actions}}.
+	Action("{{.}}", {{.}}){{end}}
