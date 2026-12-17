@@ -13,71 +13,83 @@ import (
 	"github.com/wordgate/qtoolkit/api"
 )
 
-// Account is what a service tells the login handlers about a user: ID is what goes
-// into the session, Email is the stored address that limits and codes count and
-// codes are mailed to, PasswordHash is an argon2id hash (empty for no password).
-type Account struct{ ID, Email, PasswordHash string }
+// Account is what a service tells the handlers about a user. ID is what goes into the
+// session. Login is the name the user signs in with, as it is stored: limits count on
+// it. It may be an e-mail address or not. Email is where codes are mailed to; without
+// one the account gets no codes. PasswordHash is an argon2id hash, empty for no password.
+type Account struct{ ID, Login, Email, PasswordHash string }
 
-// FindAccount looks a user up by the address that was typed, as the service's
-// database matches it. It returns nil, nil when there is no such account.
-type FindAccount func(ctx context.Context, email string) (*Account, error)
+// FindAccount looks a user up by the login that was typed, as the service's database
+// matches it. It returns nil, nil when there is no such account.
+type FindAccount func(ctx context.Context, login string) (*Account, error)
 
-var errBrokenAccount = errors.New("auth: FindAccount returned an account without ID or Email")
+var errBrokenAccount = errors.New("auth: FindAccount returned an account without ID or Login")
 
-// find looks the account up. A nil account is not an error.
-func (f FindAccount) find(ctx context.Context, email string) (*Account, error) {
-	a, err := f(ctx, email)
-	if err == nil && a != nil && (a.ID == "" || a.Email == "") {
-		return nil, errBrokenAccount
+// find looks the account up. Without one, ok is false and the account has only the
+// typed login, so that the handlers count and check for it as for any other.
+func (f FindAccount) find(ctx context.Context, login string) (a Account, ok bool, err error) {
+	p, err := f(ctx, login)
+	switch {
+	case err != nil:
+		return Account{}, false, err
+	case p == nil:
+		return Account{Login: login}, false, nil
+	case p.ID == "" || p.Login == "":
+		return Account{}, false, errBrokenAccount
 	}
-	return a, err
+	return *p, true, nil
 }
 
-// PasswordLogin is POST {"email", "password"}. In this order: refuse another site;
-// read the body; look the account up; count the attempt on the stored address (the
+// begin refuses another site, then reads the body into in. After a false the answer
+// has been given.
+func begin(c *gin.Context, in any) bool {
+	c.Header("Cache-Control", "no-store")
+	err := RefuseCrossSite(c)
+	if err == nil {
+		err = api.Bind(c, in)
+	}
+	if err != nil {
+		api.Fail(c, err)
+	}
+	return err == nil
+}
+
+// PasswordLogin is POST {"login", "password"}. In this order: refuse another site;
+// read the body; look the account up; count the attempt on the stored login (the
 // typed one when there is no account); check the password, against an empty hash
 // for a missing account so that it takes as long; clear the account+IP counter;
 // start the session. A browser asks for cookies with ?cookies=1, an app gets the
 // tokens in the body. See the README for what each step is for.
 func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc {
+	refused := api.NewError(http.StatusUnauthorized, "wrong login or password")
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		if err := RefuseCrossSite(c); err != nil {
-			api.Fail(c, err)
-			return
-		}
 		var in struct {
-			Email    string `json:"email" binding:"required,max=254"`
+			Login    string `json:"login" binding:"required,max=254"`
 			Password string `json:"password" binding:"required,max=256"`
 		}
-		if err := api.Bind(c, &in); err != nil {
-			api.Fail(c, err)
+		if !begin(c, &in) {
 			return
 		}
 		ctx, ip := c.Request.Context(), c.ClientIP()
-		a, err := find.find(ctx, in.Email)
+		a, _, err := find.find(ctx, in.Login)
 		if err != nil {
 			api.Fail(c, err)
 			return
 		}
-		account, hash := in.Email, ""
-		if a != nil {
-			account, hash = a.Email, a.PasswordHash
-		}
-		if err := limiter.Attempt(ctx, account, ip); err != nil {
+		if err := limiter.Attempt(ctx, a.Login, ip); err != nil {
 			api.Fail(c, err)
 			return
 		}
-		ok, err := CheckPassword(in.Password, hash)
+		ok, err := CheckPassword(in.Password, a.PasswordHash)
 		if err != nil { // the account has a hash of another kind: say so here, not to the client
 			slog.ErrorContext(ctx, "auth: the stored password hash is not an argon2id hash", "account", a.ID)
 		}
 		if err != nil || !ok {
-			api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
+			api.Fail(c, refused)
 			return
 		}
-		_ = limiter.Succeeded(ctx, account, ip)
-		k.start(c, find, in.Email, a, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
+		_ = limiter.Succeeded(ctx, a.Login, ip)
+		k.start(c, find, in.Login, a, refused)
 	}
 }
 
@@ -86,11 +98,11 @@ func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc 
 // change stores the new value and then ends the sessions: a session of the old one that
 // was started before RevokeUser is ended by it, and one started after it sees the new
 // value in stillSame, before anything leaves the server. The answer is then refused.
-func (k *Kit) start(c *gin.Context, find FindAccount, email string, a *Account, refused error) {
+func (k *Kit) start(c *gin.Context, find FindAccount, login string, a Account, refused error) {
 	ctx := c.Request.Context()
 	tokens, err := k.Login(ctx, a.ID)
 	if err == nil {
-		err = k.stillSame(ctx, find, email, a, tokens, refused)
+		err = k.stillSame(ctx, find, login, a, tokens, refused)
 	}
 	if err != nil {
 		api.Fail(c, err)
@@ -99,12 +111,12 @@ func (k *Kit) start(c *gin.Context, find FindAccount, email string, a *Account, 
 	k.answer(c, tokens)
 }
 
-// stillSame reads the account again after Login and ends the new session unless ID,
-// address and password hash are the same. It returns refused when they are not and
-// the error of find, or of ending the session, when that fails.
-func (k *Kit) stillSame(ctx context.Context, find FindAccount, email string, was *Account, tokens Tokens, refused error) error {
-	now, err := find.find(ctx, email)
-	if err == nil && now != nil && *now == *was {
+// stillSame reads the account again after Login and ends the new session unless
+// everything about it is the same. It returns refused when it is not and the error of
+// find, or of ending the session, when that fails.
+func (k *Kit) stillSame(ctx context.Context, find FindAccount, login string, was Account, tokens Tokens, refused error) error {
+	now, ok, err := find.find(ctx, login)
+	if err == nil && ok && now == was {
 		return nil
 	}
 	p, verr := k.Verify(ctx, tokens.AccessToken)
@@ -120,103 +132,164 @@ func (k *Kit) stillSame(ctx context.Context, find FindAccount, email string, was
 	return refused
 }
 
-// CodeLogin is POST {"email", "code"}: refuse another site, look the account up,
-// check the code for the stored address (Codes counts the checks), start the
-// session, unless the account changed meanwhile. No account answers like a wrong code.
+// checkCode looks the account up and checks the code for it. A missing account, or one
+// without an address, takes the same path and is then refused like a wrong code, so
+// that 429, 503 and the time say nothing.
+func checkCode(c *gin.Context, codes *Codes, find FindAccount, login, code string) (Account, error) {
+	ctx := c.Request.Context()
+	a, ok, err := find.find(ctx, login)
+	if err != nil {
+		return a, err
+	}
+	acct, rec := codes.slot(a)
+	if err := codes.check(ctx, acct, rec, c.ClientIP(), code); err != nil {
+		return a, err
+	}
+	if !ok || a.Email == "" {
+		return a, errInvalidCode()
+	}
+	return a, nil
+}
+
+// CodeLogin is POST {"login", "code"}, with a code of SendCode: refuse another site,
+// look the account up, check the code (Codes counts the checks), start the session,
+// unless the account changed meanwhile. No account answers like a wrong code.
 func (k *Kit) CodeLogin(codes *Codes, find FindAccount) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		if err := RefuseCrossSite(c); err != nil {
-			api.Fail(c, err)
-			return
-		}
 		var in struct {
-			Email string `json:"email" binding:"required,max=254"`
+			Login string `json:"login" binding:"required,max=254"`
 			Code  string `json:"code" binding:"required,max=16"`
 		}
-		if err := api.Bind(c, &in); err != nil {
-			api.Fail(c, err)
+		if !begin(c, &in) {
 			return
 		}
-		ctx := c.Request.Context()
-		a, err := find.find(ctx, in.Email)
+		a, err := checkCode(c, codes, find, in.Login, in.Code)
 		if err != nil {
 			api.Fail(c, err)
 			return
 		}
-		// A missing account takes the same path with the typed address, so that 429, 503
-		// and the time say nothing. A code may exist for it (a sign-up): it is not accepted.
-		account := in.Email
-		if a != nil {
-			account = a.Email
-		}
-		if err := codes.Check(ctx, account, in.Code); err != nil {
-			api.Fail(c, err)
-			return
-		}
-		if a == nil {
-			api.Fail(c, errInvalidCode())
-			return
-		}
-		k.start(c, find, in.Email, a, errInvalidCode())
+		k.start(c, find, in.Login, a, errInvalidCode())
 	}
 }
 
-// SendCode is POST {"email"}: refuse another site, look the account up, issue a
-// code for the stored address and mail it there. The answer is the same with and
-// without an account. The mail is sent in the background, so that sending takes no
-// part in the answer's timing; mail gets a context that outlives the request. A
-// panic or an error in mail is logged with slog, with the address and the code
-// replaced where they appear in the text.
-func SendCode(codes *Codes, find FindAccount, mail func(ctx context.Context, to, code string) error) gin.HandlerFunc {
+// StorePassword stores the hash of a new password, but only if the account is still
+// what it was, in one statement:
+//
+//	UPDATE users SET password_hash = ? WHERE id = ? AND login = ? AND email = ? AND password_hash = ?
+//
+// It reports whether that changed the row.
+type StorePassword func(ctx context.Context, was Account, hash string) (stored bool, err error)
+
+// SetPassword is POST {"login", "code", "password"}, with a code of SendCode: refuse
+// another site; read the body, and refuse a password that is too short before the code
+// is spent on it; look the account up and check the code; store the password, unless
+// the account changed meanwhile; end every session of the user. It starts none: the
+// client signs in with the new password. No account answers like a wrong code.
+//
+// After a 500 or 503 the password may be stored and the old sessions may be alive.
+// Setting the password once more, with a new code, ends them.
+func (k *Kit) SetPassword(codes *Codes, find FindAccount, store StorePassword) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		if err := RefuseCrossSite(c); err != nil {
-			api.Fail(c, err)
-			return
-		}
 		var in struct {
-			Email string `json:"email" binding:"required,max=254"`
+			Login    string `json:"login" binding:"required,max=254"`
+			Code     string `json:"code" binding:"required,max=16"`
+			Password string `json:"password" binding:"required"`
 		}
-		if err := api.Bind(c, &in); err != nil {
+		if !begin(c, &in) {
+			return
+		}
+		if err := validPassword(in.Password); err != nil {
 			api.Fail(c, err)
 			return
 		}
-		ctx := c.Request.Context()
-		a, err := find.find(ctx, in.Email)
+		a, err := checkCode(c, codes, find, in.Login, in.Code)
 		if err != nil {
 			api.Fail(c, err)
 			return
 		}
-		// A missing account takes the same path with the typed address: Issue counts, and
-		// its code is thrown away, so that 429, 503 and the time say nothing.
-		email := in.Email
-		if a != nil {
-			email = a.Email
-		}
-		code, err := codes.Issue(ctx, email, c.ClientIP())
+		hash, err := HashPassword(in.Password)
 		if err != nil {
 			api.Fail(c, err)
 			return
 		}
-		if a != nil {
-			go sendMail(context.WithoutCancel(ctx), mail, email, code)
+		// A client that hangs up here must not leave the old sessions behind.
+		ctx := context.WithoutCancel(c.Request.Context())
+		stored, err := store(ctx, a, hash)
+		if err == nil && !stored {
+			api.Fail(c, errInvalidCode())
+			return
+		}
+		// Also after an error: the password may be stored all the same (a lost connection).
+		revoked := k.RevokeUser(ctx, a.ID)
+		if revoked != nil {
+			_ = c.Error(revoked)
+			revoked = errSessionStore
+		}
+		if err == nil {
+			err = revoked
+		}
+		if err != nil {
+			api.Fail(c, err)
+			return
 		}
 		api.OK(c, nil)
 	}
 }
 
-func sendMail(ctx context.Context, mail func(context.Context, string, string) error, to, code string) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	defer func() {
-		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "auth: sending a login code panicked", "panic", redact(fmt.Sprint(r), to, code))
+// SendCode is POST {"login"}: refuse another site, look the account up, issue a
+// code and mail it to the account's address. The answer is the same with and without
+// an account or an address. The mail goes out with SendInBackground, so that sending
+// takes no part in the answer's timing. The code is for CodeLogin or SetPassword with
+// the same Codes, and for the account as it is now.
+func SendCode(codes *Codes, find FindAccount, mail func(ctx context.Context, to Account, code string) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var in struct {
+			Login string `json:"login" binding:"required,max=254"`
+		}
+		if !begin(c, &in) {
+			return
+		}
+		ctx := c.Request.Context()
+		a, ok, err := find.find(ctx, in.Login)
+		if err != nil {
+			api.Fail(c, err)
+			return
+		}
+		// A missing account takes the same path: the issue counts, and its code is thrown
+		// away, so that 429, 503 and the time say nothing.
+		acct, rec := codes.slot(a)
+		code, err := codes.issue(ctx, acct, rec, c.ClientIP())
+		if err != nil {
+			api.Fail(c, err)
+			return
+		}
+		if ok && a.Email != "" {
+			SendInBackground(ctx, func(ctx context.Context) error { return mail(ctx, a, code) },
+				a.Email, a.Login, a.PasswordHash, code)
+		}
+		api.OK(c, nil)
+	}
+}
+
+// SendInBackground runs send, which mails something, and returns at once: sending
+// inside a request takes time that tells whether there was anybody to mail. send gets
+// a context that outlives the request and ends after 30 seconds. An error or a panic
+// is logged with slog, with each of the secrets (the address, a code, a link) replaced
+// where it appears in the text.
+func SendInBackground(ctx context.Context, send func(ctx context.Context) error, secrets ...string) {
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "auth: sending a mail panicked", "panic", redact(fmt.Sprint(r), secrets...))
+			}
+		}()
+		if err := send(ctx); err != nil {
+			slog.ErrorContext(ctx, "auth: sending a mail failed", "err", redact(err.Error(), secrets...))
 		}
 	}()
-	if err := mail(ctx, to, code); err != nil {
-		slog.ErrorContext(ctx, "auth: sending a login code failed", "err", redact(err.Error(), to, code))
-	}
 }
 
 // redact replaces each secret in s, whatever the ASCII case, with "[redacted]". Mail

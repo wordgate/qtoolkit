@@ -28,10 +28,17 @@ var (
 
 // HashPassword returns an argon2id hash of pw, 8 to 256 characters long.
 func HashPassword(pw string) (string, error) {
-	if n := utf8.RuneCountInString(pw); n < minPasswordLen || n > maxPasswordLen {
-		return "", api.Invalid("password", "must be 8 to 256 characters")
+	if err := validPassword(pw); err != nil {
+		return "", err
 	}
 	return argon2id.CreateHash(pw, passwordParams)
+}
+
+func validPassword(pw string) error {
+	if n := utf8.RuneCountInString(pw); n < minPasswordLen || n > maxPasswordLen {
+		return api.Invalid("password", "must be 8 to 256 characters")
+	}
+	return nil
 }
 
 // CheckPassword reports whether pw matches hash. An empty hash (no such

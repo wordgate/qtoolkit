@@ -19,6 +19,7 @@ import (
 	"github.com/wordgate/qtoolkit/db"
 	"github.com/wordgate/qtoolkit/example/internal/access"
 	"github.com/wordgate/qtoolkit/example/internal/course"
+	"github.com/wordgate/qtoolkit/mail"
 	"github.com/wordgate/qtoolkit/redis"
 	"github.com/wordgate/qtoolkit/tenant"
 	"gorm.io/gorm"
@@ -62,6 +63,13 @@ func service() (*gin.Engine, *gorm.DB, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	codes, err := auth.NewCodes(redis.Client())
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := mail.Config("mail").Check(); err != nil { // missing settings show now, not with the first code
+		return nil, nil, err
+	}
 
 	r := gin.Default()
 	// Behind a load balancer, list its addresses here. Gin's default believes every
@@ -70,7 +78,13 @@ func service() (*gin.Engine, *gorm.DB, error) {
 		return nil, nil, err
 	}
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
-	r.POST("/auth/login", kit.PasswordLogin(auth.NewLimiter(redis.Client()), findAccount(g)))
+	find, limiter := findAccount(g), auth.NewLimiter(redis.Client())
+	r.POST("/auth/login", kit.PasswordLogin(limiter, find))
+	r.POST("/auth/code", auth.SendCode(codes, find, mailCode("Your login code")))
+	r.POST("/auth/code/login", kit.CodeLogin(codes, find))
+	resets := codes.WithPrefix("password:") // a login code sets no password
+	r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode("Your code for a new password")))
+	r.POST("/auth/password", kit.SetPassword(resets, find, storePassword(g)))
 
 	t := r.Group("/tenants/:tenant", kit.Required(), tenant.Bind(access.Tenant(s)))
 	course.Resource.Mount(t, "/courses", s)

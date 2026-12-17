@@ -20,14 +20,18 @@ import (
 // E-mail code rules, from the design. The model auth/spec/EmailCode.tla
 // describes the record and the two scripts.
 const (
-	codeTTLms      = 10 * 60 * 1000 // life of a code, renewed by issuing again
-	codeWindowMs   = 10 * 1000      // a used code is accepted once more within this
-	codeMaxWrong   = 5
-	issuePerAcct   = 5  // per hour
-	issuePerIP     = 20 // per hour
-	checkPerAcct15 = 10 // per 15 minutes
-	checkPerDay    = 30
-	codePrefix     = "{auth:code}:" // one hash tag: the keys of a call share a cluster slot
+	codeTTLms    = 10 * 60 * 1000 // life of a code, renewed by issuing again
+	codeWindowMs = 10 * 1000      // a used code is accepted once more within this
+	codeMaxWrong = 5
+	issuePerAcct = 5              // per hour
+	issuePerIP   = 20             // per hour
+	codePrefix   = "{auth:code}:" // one hash tag: the keys of a call share a cluster slot
+
+	// With a third for each address, whatever one address does, the limit of the account
+	// never refuses its user at another address, see auth/spec/CodeLimits.tla.
+	checkPerAcct   = 30               // per account, 24 hours
+	checkPerAcctIP = checkPerAcct / 3 // per account and IP, 24 hours
+	checkPerIP     = 60               // per IP, 1 hour
 )
 
 // issueScript keeps a live code (its nonce and its wrong checks) and only
@@ -110,15 +114,24 @@ func NewCodes(rdb redis.UniversalClient) (*Codes, error) {
 	return &Codes{rdb: rdb, secret: secret}, nil
 }
 
-// codeKey takes the account key of accountKey.
+// codeKey takes the name of a record: the account key, or what slot returns.
 func codeKey(a string) string { return codePrefix + "rec:" + a }
 
-// code is the six digits for an account and a nonce.
+// code is the six digits for a record and a nonce.
 func (c *Codes) code(a, nonce string) string {
 	m := hmac.New(sha256.New, c.secret)
 	m.Write([]byte(a + ":" + nonce))
 	sum := m.Sum(nil)
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[:4])&0x7fffffff)%1_000_000)
+}
+
+// slot is where the handlers keep the code of an account. It counts on the login, so
+// nothing about the account resets its limits. The record is another one as soon as
+// anything about the account changes: a code that was mailed to an old address, or
+// before the password changed, is then a code that was never issued.
+func (c *Codes) slot(a Account) (acct, rec string) {
+	acct = accountKey(c.prefix, a.Login)
+	return acct, hashOf(acct, a.ID, a.Login, a.Email, a.PasswordHash)
 }
 
 // Issue returns the code to mail. The account should be the canonical value the
@@ -132,42 +145,54 @@ func (c *Codes) code(a, nonce string) string {
 // account or 20 per IP an hour, 503 if redis fails.
 func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
 	a := accountKey(c.prefix, account)
+	return c.issue(ctx, a, a, ip)
+}
+
+// issue counts on acct, an account key, and issues the code of the record rec.
+func (c *Codes) issue(ctx context.Context, acct, rec, ip string) (string, error) {
 	if err := count(ctx, c.rdb,
 		counter{codePrefix + "iss:ip:" + ipKey(ip), 3600, issuePerIP},
-		counter{codePrefix + "iss:acct:" + a, 3600, issuePerAcct}); err != nil {
+		counter{codePrefix + "iss:acct:" + acct, 3600, issuePerAcct}); err != nil {
 		return "", err
 	}
 	fresh := make([]byte, 16)
 	if _, err := rand.Read(fresh); err != nil {
 		return "", err
 	}
-	nonce, err := issueScript.Run(ctx, c.rdb, []string{codeKey(a)}, codeTTLms, hex.EncodeToString(fresh), codeMaxWrong).Text()
+	nonce, err := issueScript.Run(ctx, c.rdb, []string{codeKey(rec)}, codeTTLms, hex.EncodeToString(fresh), codeMaxWrong).Text()
 	if err != nil || nonce == "" {
 		return "", errLimiterDown
 	}
-	return c.code(a, nonce), nil
+	return c.code(rec, nonce), nil
 }
 
 // Check accepts a code. A wrong, expired, killed, replaced or never issued code
-// is the same 422 {"code":"invalid"}. 429 past 10 checks per account in 15
-// minutes or 30 a day, 503 if redis fails; no answer is given before the
-// recording script has run.
-func (c *Codes) Check(ctx context.Context, account, code string) error {
+// is the same 422 {"code":"invalid"}. 429 past 10 checks per account and IP or 30 per
+// account a day, or 60 per IP an hour; 503 if redis fails; no answer is given before
+// the recording script has run.
+func (c *Codes) Check(ctx context.Context, account, ip, code string) error {
 	a := accountKey(c.prefix, account)
+	return c.check(ctx, a, a, ip, code)
+}
+
+// check counts on acct, an account key, and checks the code of the record rec.
+func (c *Codes) check(ctx context.Context, acct, rec, ip, code string) error {
+	byIP := ipKey(ip)
 	if err := count(ctx, c.rdb,
-		counter{codePrefix + "chk15:" + a, 15 * 60, checkPerAcct15},
-		counter{codePrefix + "chkday:" + a, 24 * 3600, checkPerDay}); err != nil {
+		counter{codePrefix + "chk:ai:" + acct + ":" + byIP, 24 * 3600, checkPerAcctIP},
+		counter{codePrefix + "chk:ip:" + byIP, 3600, checkPerIP},
+		counter{codePrefix + "chk:acct:" + acct, 24 * 3600, checkPerAcct}); err != nil {
 		return err
 	}
-	nonce, err := c.read(ctx, a)
+	nonce, err := c.read(ctx, rec)
 	if err != nil {
 		return err
 	}
 	if nonce == "" {
 		return errInvalidCode()
 	}
-	right := subtle.ConstantTimeCompare([]byte(code), []byte(c.code(a, nonce))) == 1
-	ok, err := c.record(ctx, a, nonce, right)
+	right := subtle.ConstantTimeCompare([]byte(code), []byte(c.code(rec, nonce))) == 1
+	ok, err := c.record(ctx, rec, nonce, right)
 	if err != nil {
 		return err
 	}

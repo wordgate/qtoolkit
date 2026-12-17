@@ -202,28 +202,3 @@ func (k *Kit) revokeByRefreshToken(ctx context.Context, token string) error {
 		return tx.Revoke(s.ID, k.now())
 	})
 }
-
-// RequireLive refuses a request whose session was revoked or has ended, which
-// Required only notices when the access token expires. It reads the store, so
-// use it on routes that cannot wait up to access_ttl. Run it after Required. A
-// store failure is 503, not 401: the session may be fine.
-func (k *Kit) RequireLive() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		p, ok := From(c.Request.Context())
-		if !ok {
-			api.Fail(c, errInvalidToken)
-			return
-		}
-		s, err := k.store.Session(c.Request.Context(), p.SessionID)
-		if err != nil {
-			_ = c.Error(err)
-			api.Fail(c, errSessionStore)
-			return
-		}
-		if s == nil || s.RevokedAt != nil || !k.now().Before(s.ExpiresAt) {
-			api.Fail(c, errInvalidToken)
-			return
-		}
-		c.Next()
-	}
-}

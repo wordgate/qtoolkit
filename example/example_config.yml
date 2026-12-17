@@ -1,6 +1,6 @@
 # Example Service Configuration Template
 # Copy to config.yml (not committed) and fill in. All options of each part:
-# db/db_config.yml, redis/redis_config.yml, auth/auth_config.yml
+# db/db_config.yml, redis/redis_config.yml, auth/auth_config.yml, mail/mail_config.yml
 
 database:
   # An existing database. Keep loc=UTC: the session store needs it.
@@ -11,7 +11,16 @@ redis:
   password: ""
   db: 0
 
+mail:
+  send_from: "login@example.com"
+  smtp_host: "YOUR_SMTP_HOST"
+  smtp_port: 465
+  username: "YOUR_SMTP_USER"
+  password: "YOUR_SMTP_PASSWORD"
+
 auth:
+  # openssl rand -base64 32
+  code_secret: "YOUR_RANDOM_32_BYTES_BASE64"
   issuer: "http://localhost:8080"
   audience: "example"
   signing_key: "k1"

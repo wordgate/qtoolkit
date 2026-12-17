@@ -119,8 +119,8 @@ func (k *Kit) Refresh(ctx context.Context, token string) (Tokens, error) {
 	return k.tokens(*session, next, arrived)
 }
 
-// Revoke ends a session. Its access token works until it expires, except where
-// RequireLive checks.
+// Revoke ends a session. The kit's Required and Optional refuse its access token at
+// once; a service that only verifies accepts it until it expires.
 func (k *Kit) Revoke(ctx context.Context, sessionID string) error {
 	return k.store.Tx(ctx, func(tx SessionTx) error { return tx.Revoke(sessionID, k.now()) })
 }

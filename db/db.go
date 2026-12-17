@@ -127,6 +127,9 @@ func initialize() {
 	var dbErr error
 	globalDB, dbErr = gorm.Open(mysql.Open(cfg.DSN), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
+		// "Duplicate entry '<value>'" becomes gorm.ErrDuplicatedKey
+		TranslateError: true,
+		Logger:         newLogger(),
 	})
 	if dbErr != nil {
 		initErr = fmt.Errorf("failed to connect to database: %v", dbErr)

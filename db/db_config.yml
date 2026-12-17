@@ -6,7 +6,7 @@ database:
   # Format: username:password@tcp(host:port)/database?charset=utf8mb4&parseTime=True&loc=Local
   dsn: "user:password@tcp(localhost:3306)/dbname?charset=utf8mb4&parseTime=True&loc=Local"
   
-  # Enable debug mode (prints SQL queries)
+  # Enable debug mode: prints every statement, with "?" for its values
   debug: false
 
   # Connection pool tuning (all optional; omit to use defaults).

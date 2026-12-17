@@ -1,0 +1,11 @@
+# TLC matrix for CodeLimits.tla. A window of Day=3 ticks ends in the middle of the other
+# one's; the values are coarse, only their order matters. The last run has the shipped
+# limits. The user makes more checks than one address may (UserChecks > PerAcctIP).
+spec CodeLimits.tla
+check INVARIANTS TypeOK UserIsNotLockedOut OneAddressTakesLess
+reach AttackerStopped | small
+reach WorstCase | small
+run small | PerAcctIP=2 PerIP=3 PerAcct=5 Day=3 Hour=1 UserChecks=4 MaxTime=7
+run limit per IP out of reach | PerAcctIP=1 PerIP=8 PerAcct=2 Day=2 Hour=1 UserChecks=4 MaxTime=7
+run long day | PerAcctIP=3 PerIP=4 PerAcct=8 Day=5 Hour=2 UserChecks=5 MaxTime=9
+run shipped limits | PerAcctIP=10 PerIP=60 PerAcct=30 Day=2 Hour=1 UserChecks=12 MaxTime=4

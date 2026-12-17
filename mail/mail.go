@@ -62,7 +62,7 @@ type config struct {
 type sender struct {
 	prefix   string
 	cfg      *config
-	smtp     *gomail.Dialer
+	smtp     *smtpServer
 	ses      *sesv2.Client
 	initOnce sync.Once
 	initErr  error
@@ -70,23 +70,28 @@ type sender struct {
 
 var registry sync.Map // string -> *sender
 
-// Config returns a Sender bound to the given viper key prefix.
-//
-// The underlying dialer / SES client is lazy-loaded on first Send.
-// Passing an empty prefix is legal; it fails at Send() with ErrEmptyPrefix.
+// Config returns the Sender of the given viper key prefix. Nothing is read before
+// its first Check or Send.
 //
 // Example:
 //
-//	err := mail.Config("edm").Send(&mail.Message{...})
+//	err := mail.Config("edm").Send(ctx, &mail.Message{...})
 func Config(prefix string) *Sender {
 	return &Sender{prefix: prefix}
 }
 
-// Send dispatches msg using the sender identity bound to s.prefix.
-func (s *Sender) Send(msg *Message) error {
-	if s.prefix == "" {
-		return ErrEmptyPrefix
-	}
+// Check reads the configuration and says what is missing in it, so that a service
+// can refuse to start instead of finding out with its first mail. It does not
+// connect to the server.
+func (s *Sender) Check() error {
+	_, err := resolveSender(s.prefix)
+	return err
+}
+
+// Send sends msg. ctx bounds all of it: when it ends, the connection is closed and
+// Send returns its error. Without a deadline in ctx a server that stops answering
+// keeps Send waiting.
+func (s *Sender) Send(ctx context.Context, msg *Message) error {
 	if err := validateMessage(msg); err != nil {
 		return err
 	}
@@ -95,36 +100,26 @@ func (s *Sender) Send(msg *Message) error {
 		return err
 	}
 	if snd.cfg.Provider == "ses" {
-		return sendViaSES(snd, msg)
+		return sendViaSES(ctx, snd, msg)
 	}
-	return sendViaSMTP(snd, msg)
+	return sendViaSMTP(ctx, snd, msg)
 }
 
-// Send is the package-level shortcut for Config("mail").Send(msg).
+// Send is Config("mail").Send(ctx, msg).
 //
 // Example:
 //
-//	// 纯文本邮件
-//	mail.Send(&mail.Message{
-//	    To:      "user@example.com",
-//	    Subject: "Hello",
-//	    Body:    "Hello World",
-//	})
-//
-//	// HTML 邮件带附件
-//	mail.Send(&mail.Message{
+//	err := mail.Send(ctx, &mail.Message{
 //	    To:      "user@example.com",
 //	    Subject: "Report",
 //	    Body:    "<h1>Monthly Report</h1>",
 //	    IsHTML:  true,
-//	    ReplyTo: "noreply@example.com",
-//	    Cc:      []string{"boss@example.com"},
 //	    Attachments: []mail.Attachment{
 //	        {Filename: "report.csv", Data: csvData},
 //	    },
 //	})
-func Send(msg *Message) error {
-	return Config("mail").Send(msg)
+func Send(ctx context.Context, msg *Message) error {
+	return Config("mail").Send(ctx, msg)
 }
 
 // ResetForTest clears the sender registry.
@@ -140,6 +135,9 @@ func ResetForTest() {
 
 // resolveSender returns (and lazy-initializes) the *sender for prefix.
 func resolveSender(prefix string) (*sender, error) {
+	if prefix == "" {
+		return nil, ErrEmptyPrefix
+	}
 	v, _ := registry.LoadOrStore(prefix, &sender{prefix: prefix})
 	snd := v.(*sender)
 	snd.initOnce.Do(func() {
@@ -151,7 +149,11 @@ func resolveSender(prefix string) (*sender, error) {
 		snd.cfg = cfg
 		switch cfg.Provider {
 		case "smtp":
-			snd.smtp = gomail.NewDialer(cfg.SMTPHost, cfg.SMTPPort, cfg.Username, cfg.Password)
+			snd.smtp = &smtpServer{
+				host: cfg.SMTPHost, port: cfg.SMTPPort,
+				username: cfg.Username, password: cfg.Password,
+				tls: cfg.SMTPPort == 465,
+			}
 		case "ses":
 			client, err := ses.NewClient(&ses.Config{
 				AccessKey:   cfg.AccessKey,
@@ -206,16 +208,15 @@ func loadConfig(prefix string) (*config, error) {
 	}
 	switch cfg.Provider {
 	case "smtp":
-		for _, pair := range []struct {
-			name, val string
-		}{
-			{"smtp_host", cfg.SMTPHost},
-			{"username", cfg.Username},
-			{"password", cfg.Password},
-		} {
-			if pair.val == "" {
-				return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, pair.name)
-			}
+		if cfg.SMTPHost == "" {
+			return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, "smtp_host")
+		}
+		// neither is a server without login; one of the two is a mistake
+		if cfg.Username == "" && cfg.Password != "" {
+			return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, "username")
+		}
+		if cfg.Username != "" && cfg.Password == "" {
+			return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, "password")
 		}
 		if cfg.SMTPPort == 0 {
 			return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, "smtp_port")
@@ -256,7 +257,7 @@ func validateMessage(msg *Message) error {
 	return nil
 }
 
-func sendViaSMTP(snd *sender, msg *Message) error {
+func sendViaSMTP(ctx context.Context, snd *sender, msg *Message) error {
 	m := gomail.NewMessage()
 	if name := fromName(snd.cfg, msg); name != "" {
 		m.SetAddressHeader("From", snd.cfg.SendFrom, name)
@@ -284,10 +285,10 @@ func sendViaSMTP(snd *sender, msg *Message) error {
 			return err
 		}
 	}
-	return snd.smtp.DialAndSend(m)
+	return snd.smtp.send(ctx, m)
 }
 
-func sendViaSES(snd *sender, msg *Message) error {
+func sendViaSES(ctx context.Context, snd *sender, msg *Message) error {
 	req := &ses.EmailRequest{
 		From:    sesFrom(snd.cfg, msg),
 		To:      []string{msg.To},
@@ -310,7 +311,7 @@ func sendViaSES(snd *sender, msg *Message) error {
 			Data:     att.Data,
 		})
 	}
-	_, err := ses.SendEmailWith(context.Background(), snd.ses, req)
+	_, err := ses.SendEmailWith(ctx, snd.ses, req)
 	return err
 }
 

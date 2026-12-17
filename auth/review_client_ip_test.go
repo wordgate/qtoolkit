@@ -22,8 +22,8 @@ func TestReview_ForwardedForDefeatsTheIPLimit(t *testing.T) {
 			limit int
 			body  string
 		}{
-			{"/auth/login", limitIP, `{"email":"%s","password":"a wrong one"}`},
-			{"/auth/code", issuePerIP, `{"email":"%s"}`},
+			{"/auth/login", limitIP, `{"login":"%s","password":"a wrong one"}`},
+			{"/auth/code", issuePerIP, `{"login":"%s"}`},
 		} {
 			through := func(forwarded func(i int) string) int {
 				n, run := 0, uniq("run")

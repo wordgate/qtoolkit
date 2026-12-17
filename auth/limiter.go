@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/wordgate/qtoolkit/api"
@@ -62,7 +65,7 @@ func count(ctx context.Context, rdb redis.UniversalClient, cs ...counter) error 
 	return nil
 }
 
-// Limiter counts login attempts in redis.
+// Limiter counts in redis: login attempts with Attempt, anything else with Allow.
 type Limiter struct {
 	rdb    redis.UniversalClient
 	prefix string
@@ -81,19 +84,24 @@ func (l *Limiter) WithPrefix(prefix string) *Limiter {
 }
 
 // accountKey is what an account counts as: the typed account is folded first,
-// then combined with the prefix so that no two pairs give the same key (the
-// prefix's length goes in, "x:" with "y:ann" is not "x:y:" with "ann"), and the
-// result is hashed, which keeps what the caller typed out of key names. Only ASCII
+// then combined with the prefix so that no two pairs give the same key ("x:" with
+// "y:ann" is not "x:y:" with "ann"), and the result is hashed, which keeps what the caller typed out of key names. Only ASCII
 // letters and ASCII spaces are folded: strings.ToLower would make U+212A (Kelvin
 // sign) a "k" and U+0130 an "i", so a look-alike address would share the record,
 // and the e-mail code, of the real one. The prefix is not folded at all.
 func accountKey(prefix, account string) string {
-	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(prefix)))
+	return hashOf(prefix, asciiLower(strings.Trim(account, " \t\r\n")))
+}
+
+// hashOf hashes the parts, each with its length, so that no other parts give the same.
+func hashOf(parts ...string) string {
 	h := sha256.New()
-	h.Write(n[:])
-	h.Write([]byte(prefix))
-	h.Write([]byte(asciiLower(strings.Trim(account, " \t\r\n"))))
+	for _, p := range parts {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(p)))
+		h.Write(n[:])
+		h.Write([]byte(p))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -141,6 +149,20 @@ func (l *Limiter) Attempt(ctx context.Context, account, ip string) error {
 		counter{ai, windowShort, limitAccountIP},
 		counter{byIP, windowShort, limitIP},
 		counter{byAcct, windowLong, limitAccount})
+}
+
+// Allow counts one use of key and fails with a 429 when there were more than limit in
+// the window, or a 503 when redis cannot be reached. The window starts with the first
+// use and ends as a whole, so around its end up to twice the limit can pass. The key
+// is the service's own, such as "invite:" and the user ID: it counts exactly as given,
+// within the limiter's prefix, and shares nothing with the login limits. The same key
+// with another window is another counter.
+func (l *Limiter) Allow(ctx context.Context, key string, limit int, window time.Duration) error {
+	seconds := int(window / time.Second)
+	if seconds < 1 {
+		return errors.New("auth: the window of Allow is at least one second")
+	}
+	return count(ctx, l.rdb, counter{limiterKeyPrefix + "use:" + strconv.Itoa(seconds) + ":" + hashOf(l.prefix, key), seconds, limit})
 }
 
 // Succeeded clears the account+IP counter after a good login. The IP and

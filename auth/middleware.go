@@ -35,17 +35,44 @@ func cookieNames(domain string) (access, refresh string) {
 // Required lets a request through only with a valid access token and answers
 // 401 otherwise. Optional lets a request without any token through as a guest;
 // a token that is present must still be valid.
-func (v *Verifier) Required() gin.HandlerFunc { return v.handler(true) }
+//
+// They know the token only: after Kit.Revoke or Kit.RevokeUser it passes until it
+// expires, at most access_ttl. A service that has the sessions uses the Kit's own
+// Required and Optional, which read them.
+func (v *Verifier) Required() gin.HandlerFunc { return v.handler(true, nil) }
 
 // Optional: see Required.
-func (v *Verifier) Optional() gin.HandlerFunc { return v.handler(false) }
+func (v *Verifier) Optional() gin.HandlerFunc { return v.handler(false, nil) }
+
+// Required is the Verifier's Required and also reads the session, on every request:
+// one that was revoked or has ended is a 401 at once. If the store fails the answer is
+// 503, not 401: the session may be fine. kit.Verifier.Required() leaves the read out.
+func (k *Kit) Required() gin.HandlerFunc { return k.handler(true, k.live) }
+
+// Optional lets a request without any token through as a guest. A token that is
+// present needs a live session, as in Required.
+func (k *Kit) Optional() gin.HandlerFunc { return k.handler(false, k.live) }
+
+// live refuses a principal whose session is revoked, over or gone.
+func (k *Kit) live(c *gin.Context, p Principal) error {
+	s, err := k.store.Session(c.Request.Context(), p.SessionID)
+	if err != nil {
+		_ = c.Error(err)
+		return errSessionStore
+	}
+	if s == nil || s.RevokedAt != nil || !k.now().Before(s.ExpiresAt) {
+		return errInvalidToken
+	}
+	return nil
+}
 
 // handler reads the token from Authorization: Bearer or, when that header is
 // absent, from the access cookie. A request that authenticates with the cookie
 // must pass http.CrossOriginProtection (auth.trusted_origins are exempt); a
 // bearer token cannot be sent by another site on its own, so it needs no check.
+// live, unless nil, has the last word on a token that verified.
 // It panics at setup when auth.trusted_origins holds a bad origin.
-func (v *Verifier) handler(required bool) gin.HandlerFunc {
+func (v *Verifier) handler(required bool, live func(*gin.Context, Principal) error) gin.HandlerFunc {
 	cop := newCrossOrigin()
 	cookie, _ := cookieNames(viper.GetString("auth.cookie_domain"))
 
@@ -70,6 +97,9 @@ func (v *Verifier) handler(required bool) gin.HandlerFunc {
 			return
 		}
 		p, err := v.Verify(c.Request.Context(), raw)
+		if err == nil && live != nil {
+			err = live(c, p)
+		}
 		if err != nil {
 			api.Fail(c, err)
 			return

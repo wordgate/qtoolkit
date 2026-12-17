@@ -16,7 +16,8 @@ import (
 )
 
 // httpKit is newKit plus routes: POST /login (SetCookies), the kit's own, GET /me
-// behind Required and GET /live behind Required and RequireLive.
+// behind the kit's Required, GET /guest behind its Optional, and GET /token behind
+// the verifier's Required, which reads no session.
 func httpKit(t *testing.T, extra map[string]any) (*Kit, *memStore, *testClock, *gin.Engine) {
 	t.Helper()
 	cfg := issuerConfig(t, "k1", keySpec{"k1", newECKey(t)})
@@ -47,7 +48,11 @@ func httpKit(t *testing.T, extra map[string]any) (*Kit, *memStore, *testClock, *
 	})
 	k.Mount(r)
 	r.GET("/me", k.Required(), func(c *gin.Context) { c.String(200, "ok") })
-	r.GET("/live", k.Required(), k.RequireLive(), func(c *gin.Context) { c.String(200, "ok") })
+	r.GET("/guest", k.Optional(), func(c *gin.Context) {
+		p, _ := From(c.Request.Context())
+		c.String(200, "ok "+p.UserID)
+	})
+	r.GET("/token", k.Verifier.Required(), func(c *gin.Context) { c.String(200, "ok") })
 	return k, store, clock, r
 }
 
@@ -250,8 +255,7 @@ func TestLogout_RevokesAndClears(t *testing.T) {
 	k, _, _, h := httpKit(t, nil)
 	first, p := login(t, k)
 	a, _ := cookieNames("")
-	// before: both Required and RequireLive pass
-	require.Equal(t, 200, req{method: "GET", path: "/live", cookies: map[string]string{a: first.AccessToken}}.do(h).Code)
+	require.Equal(t, 200, req{method: "GET", path: "/me", cookies: map[string]string{a: first.AccessToken}}.do(h).Code)
 
 	w := req{path: "/auth/logout", cookies: cookiesOf(first)}.do(h)
 	assert.Equal(t, 200, w.Code, w.Body.String())
@@ -259,8 +263,7 @@ func TestLogout_RevokesAndClears(t *testing.T) {
 	assertCleared(t, w, "")
 	assert.True(t, revoked(t, k, p.SessionID))
 
-	assert.Equal(t, 200, req{method: "GET", path: "/me", cookies: map[string]string{a: first.AccessToken}}.do(h).Code, "Required still accepts until expiry")
-	assert.Equal(t, 401, req{method: "GET", path: "/live", cookies: map[string]string{a: first.AccessToken}}.do(h).Code)
+	assert.Equal(t, 401, req{method: "GET", path: "/me", cookies: map[string]string{a: first.AccessToken}}.do(h).Code)
 	refuses(t, k, first.RefreshToken)
 }
 
@@ -332,44 +335,53 @@ type failingStore struct {
 
 func (s failingStore) Session(context.Context, string) (*Session, error) { return nil, s.err }
 
-func TestRequireLive(t *testing.T) {
-	k, store, clock, h := httpKit(t, nil)
-	tokens, p := login(t, k)
-	live := func() int {
-		return req{method: "GET", path: "/live", header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h).Code
+// A password reset or a sign-out from everywhere must also end the access tokens that
+// are out: the kit's Required and Optional read the session on every request.
+func TestKit_AccessTokenOfAnEndedSessionIs401(t *testing.T) {
+	ctx := context.Background()
+	for name, end := range map[string]func(t *testing.T, k *Kit, store *memStore, clock *testClock, p Principal){
+		"Revoke": func(t *testing.T, k *Kit, _ *memStore, _ *testClock, p Principal) {
+			require.NoError(t, k.Revoke(ctx, p.SessionID))
+		},
+		"RevokeUser": func(t *testing.T, k *Kit, _ *memStore, _ *testClock, p Principal) {
+			require.NoError(t, k.RevokeUser(ctx, p.UserID))
+		},
+		"expired": func(_ *testing.T, _ *Kit, _ *memStore, clock *testClock, _ Principal) { clock.add(2 * time.Hour) },
+		"row is gone": func(_ *testing.T, _ *Kit, store *memStore, _ *testClock, _ Principal) {
+			store.sessions = map[string]Session{}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, store, clock, h := httpKit(t, nil)
+			tokens, p := login(t, k)
+			get := func(path string) *httptest.ResponseRecorder {
+				return req{method: "GET", path: path, header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h)
+			}
+			for _, path := range []string{"/me", "/guest", "/token"} {
+				require.Equal(t, 200, get(path).Code, path)
+			}
+			end(t, k, store, clock, p)
+			assert.Equal(t, 401, get("/me").Code, "Required")
+			assert.Equal(t, 401, get("/guest").Code, "Optional: an ended session is a bad token, not a guest")
+			assert.Equal(t, 200, get("/token").Code, "the verifier knows no sessions: it accepts the token until it expires")
+		})
 	}
-	assert.Equal(t, 200, live())
+}
 
-	t.Run("revoked is 401 while Required passes", func(t *testing.T) {
-		require.NoError(t, k.Revoke(context.Background(), p.SessionID))
-		assert.Equal(t, 401, live())
-		assert.Equal(t, 200, req{method: "GET", path: "/me", header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h).Code)
-	})
-	t.Run("expired session", func(t *testing.T) {
-		tokens, _ = login(t, k)
-		assert.Equal(t, 200, live())
-		clock.add(2 * time.Hour)
-		assert.Equal(t, 401, live())
-	})
-	t.Run("session gone", func(t *testing.T) {
-		clock.add(-2 * time.Hour)
-		tokens, _ = login(t, k)
-		store.sessions = map[string]Session{}
-		assert.Equal(t, 401, live())
-	})
-	t.Run("store down is 503", func(t *testing.T) {
-		tokens, _ = login(t, k)
-		k.store = failingStore{store, errors.New("boom: secret detail")}
-		w := req{method: "GET", path: "/live", header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h)
-		assert.Equal(t, 503, w.Code, w.Body.String())
+// When the sessions cannot be read nobody gets in, and nobody is told to sign in again.
+func TestKit_SessionStoreDownIs503(t *testing.T) {
+	k, store, _, h := httpKit(t, nil)
+	tokens, _ := login(t, k)
+	k.store = failingStore{store, errors.New("boom: secret detail")}
+	for _, path := range []string{"/me", "/guest"} {
+		w := req{method: "GET", path: path, header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h)
+		assert.Equal(t, 503, w.Code, path)
+		assert.NotContains(t, w.Body.String(), "ok", "the handler must not run")
 		assert.NotContains(t, w.Body.String(), "secret detail")
-		k.store = store
-	})
-	t.Run("no principal", func(t *testing.T) {
-		r := gin.New()
-		r.GET("/x", k.RequireLive(), func(c *gin.Context) { c.String(200, "ok") })
-		assert.Equal(t, 401, req{method: "GET", path: "/x"}.do(r).Code)
-	})
+	}
+	w := req{method: "GET", path: "/guest"}.do(h)
+	assert.Equal(t, 200, w.Code, "a guest has no session to read")
+	assert.Equal(t, 401, req{method: "GET", path: "/me"}.do(h).Code)
 }
 
 func TestMount_JWKS(t *testing.T) {

@@ -18,49 +18,86 @@ tokens, err := kit.Login(ctx, userID)     // after the service has checked the p
 err = kit.SetCookies(c, tokens)           // a browser; 403 if another site sent the request. An app puts tokens in the body
 kit.Revoke(ctx, sessionID); kit.RevokeUser(ctx, userID)
 
-r.GET("/api/x", kit.Required(), handler)  // a valid access token
-r.GET("/api/y", kit.Required(), kit.RequireLive(), handler) // and a session the store still knows
+r.GET("/api/x", kit.Required(), handler)  // a valid access token of a live session
+r.GET("/api/y", kit.Optional(), handler)  // the same, or a guest without a token
 ```
 
-`Kit` embeds `*Verifier`, so it has `Required`, `Optional` and `Verify` too.
+`kit.Required()` and `kit.Optional()` read the session on every request, one lookup by primary key: after `Revoke`,
+`RevokeUser`, a logout or the end of the session its access token is a 401 at once, and if the store fails the answer
+is 503. `kit.Verifier.Required()` checks the token alone and saves that read. The price: after a password reset or a
+sign-out everywhere, whoever holds the old access token can go on reading **and writing** for up to `access_ttl`
+(10 minutes). `kit.Verify` also checks the token alone.
 
 ### Signing in
 
 `Login` starts a session for a user the service has already authenticated. The kit has handlers for the two usual
-ways, so that a service does not copy their security steps. The service supplies one function that finds an account,
-and, for codes, one that mails:
+ways, and one for setting a new password with a code, so that a service does not copy their security steps. The service
+supplies one function that finds an account, and, for codes, one that mails:
 
 ```go
-find := func(ctx context.Context, email string) (*auth.Account, error) {
-	u, err := users.ByEmail(ctx, email) // as your database matches it; nil, nil when there is none
+find := func(ctx context.Context, login string) (*auth.Account, error) {
+	u, err := users.ByLogin(ctx, login) // as your database matches it; nil, nil when there is none
 	if err != nil || u == nil {
 		return nil, err
 	}
-	return &auth.Account{ID: u.ID, Email: u.Email, PasswordHash: u.PasswordHash}, nil // ID and Email are required
+	return &auth.Account{ID: u.ID, Login: u.Login, Email: u.Email, PasswordHash: u.PasswordHash}, nil // ID and Login are required
 }
-mail := func(ctx context.Context, to, code string) error { return mailer.Send(ctx, to, "Your code", code) }
+mailCode := func(ctx context.Context, to auth.Account, code string) error {
+	return mail.Send(ctx, &mail.Message{To: to.Email, Subject: "Your code", Body: code})
+}
+store := func(ctx context.Context, was auth.Account, hash string) (bool, error) { // only if the account is still the same
+	res := db.WithContext(ctx).Model(&User{}).
+		Where("id = ? AND login = ? AND email = ? AND password_hash = ?", was.ID, was.Login, was.Email, was.PasswordHash).
+		Update("password_hash", hash)
+	return res.RowsAffected == 1, res.Error
+}
 
 limiter, codes := auth.NewLimiter(rdb), mustCodes(auth.NewCodes(rdb)) // codes needs auth.code_secret; mustCodes: your own error handling
-r.POST("/auth/login", kit.PasswordLogin(limiter, find))      // {"email", "password"}
-r.POST("/auth/code", auth.SendCode(codes, find, mail))       // {"email"}
-r.POST("/auth/code/login", kit.CodeLogin(codes, find))       // {"email", "code"}
-r.SetTrustedProxies(nil)                                     // see below
+r.POST("/auth/login", kit.PasswordLogin(limiter, find))                // {"login", "password"}
+r.POST("/auth/code", auth.SendCode(codes, find, mailCode))             // {"login"}
+r.POST("/auth/code/login", kit.CodeLogin(codes, find))                 // {"login", "code"}
+
+resets := codes.WithPrefix("password:")                                // a login code sets no password
+r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode))   // {"login"}
+r.POST("/auth/password", kit.SetPassword(resets, find, store))         // {"login", "code", "password"}
+r.SetTrustedProxies(nil)                                               // see below
 ```
+
+`Login` is the name that the user signs in with, as it is stored: an e-mail address (then set `Login` and `Email` to
+the same), a user name, a phone number. Limits count on it, so it must be unique. `Email` is where codes go; several
+accounts may share one, and an account without one gets no codes and cannot use any.
 
 Nothing is mounted for you and there is no user store: sign-up, changing a password and a second factor stay with
 the service. A browser asks for cookies with `?cookies=1`, an app gets `{accessToken, refreshToken, expiresIn}` in
 the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account
-with an empty `ID` or `Email` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
-and `limiter.WithPrefix("brand:")` and the same address gets separate codes and separate limits per account. The limit
-per IP stays shared by all brands. A prefix counts exactly as given (`"Brand:"` and `"brand:"` are two brands); the
-typed account is folded first, so no prefix and account together can make the key of another pair.
+with an empty `ID` or `Login` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
+and `limiter.WithPrefix("brand:")` and the same login gets separate codes and separate limits per account. The limits
+per IP stay shared by all brands. A prefix counts exactly as given (`"Brand:"` and `"brand:"` are two brands); the
+typed account is folded first, so no prefix and account together can make the key of another pair. A purpose, such as
+setting a password, is a prefix too.
 
-`SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
-`mail` must respect its context, or the limit does not work. An error or a panic in `mail` is logged with `slog`, so set up
-your handler; where the address or the code appears literally in the text, in any ASCII case, it becomes `[redacted]`.
+**A code is for the account as it was when the code was sent.** When the address, the password hash, the login or the
+ID changes, every code sent before is dead, for signing in and for a new password. `SetPassword` ends all sessions of the
+user and starts none. It answers a password that is too short or too long before it looks at the code, so the code is
+not spent on it. `store` must compare and write in one statement: two requests with the same code, or a change of the
+address in between, then store one password or none. After a 500 or 503 the password may be stored and
+old sessions may be alive: the user has to set it once more, with a new code.
 
-GORM's default logger prints failed and slow statements with their parameters, so a typed address can reach the SQL
-log: set `ParameterizedQueries` in your GORM logger if you do not want that.
+`SendCode` answers at once and mails with `SendInBackground`: a context that outlives the request and a 30 second
+limit, which the function that mails must respect. An error or a panic is logged with `slog`, so set up your handler;
+where the address, the login or the code appears literally in the text, in any ASCII case, it becomes `[redacted]`. Use
+it for the mails that the service sends itself, such as an invitation, with whatever must not reach the log:
+
+```go
+auth.SendInBackground(ctx, func(ctx context.Context) error { return mail.Send(ctx, invitation) }, address, link)
+```
+
+`limiter.Allow(ctx, key, limit, window)` limits anything else: a 429 after `limit` uses of the key in the window, a 503
+when redis is down. Build the key from what the service knows, such as `"invite:" + userID`. It counts exactly as given,
+and the window starts with the first use and ends as a whole: around its end up to twice the limit can pass.
+
+A handle of `qtoolkit/db` keeps values out of the SQL log. GORM's own default logger prints failed and slow statements
+with their parameters, so a typed address can reach the log: set `ParameterizedQueries` if you bring your own handle.
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
@@ -73,24 +110,27 @@ then all users share one counter: check what it returns first.
    up the visitor's limits through their own browser, and, with the right credentials, sign them in to the attacker's
    account. `SetCookies` makes the same check at the end, as a safety net.
 2. Read a size-limited JSON body (Gin's `ShouldBindJSON` has no limit and does not insist on a JSON content type).
-3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** address, not the typed one. The kit folds
-   only ASCII case and spaces; a database collation folds more (`é` = `e`), and with the typed address someone who owns
-   a look-alike domain would get a code by mail for the real user. A missing account takes the same path, counted by
-   what was typed: `SendCode` issues a code and throws it away, and `CodeLogin` checks and then answers 422 even when
-   the code is right (a sign-up code may exist for that address).
+3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** login and mail to the **stored**
+   address, not to what was typed. The kit folds only ASCII case and spaces; a database collation folds more (`é` =
+   `e`), and with the typed address someone who owns a look-alike domain would get a code by mail for the real user. A
+   missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
+   `CodeLogin` checks and then answers 422 even when the code is right (a sign-up code may exist for that address).
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
    password; the same 401 or 422 either way.
 5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
-6. `Login`, then **look the account up again**: if it is gone, or its ID, address or password hash differ, or the lookup
+6. `Login`, then **look the account up again**: if it is gone, or anything about it differs, or the lookup
    fails, end the new session and answer 401 or 422 (500 for the failed lookup), with no token or cookie sent. A change of
    the password or the address between the first lookup and `Login` would otherwise leave a session of the old one, as
    long as the change ends the sessions after it stored the new value (see "Changing a password";
    `spec/PasswordChange.tla`). So `find` must read the primary database, not a replica. Then `SetCookies` or the body,
    with `Cache-Control: no-store`.
-7. Mail in the background: sending inside the request takes longer than answering without an account.
+7. Mail in the background (`SendInBackground`): sending inside the request takes longer than answering without an account.
+8. For a new password: check its length before the code, store it only for the unchanged account, then `RevokeUser`, also
+   when storing returned an error (it may be stored all the same) and when the client has hung up
+   (`spec/PasswordReset.tla`).
 
-
-`Codes` also works on its own (`Issue` returns the code, `Check` accepts it), for sign-up and other flows:
+`Codes` also works on its own (`Issue` returns the code, `Check` accepts it, both with the client's IP), for sign-up and
+other flows. These codes belong to the name they were issued for, not to an account, and the handlers do not accept them:
 
 - To sign up with a code there is no stored address yet: issue and check for the typed one, store exactly that one, and
   refuse it if the lookup finds an account.
@@ -102,20 +142,24 @@ then all users share one counter: check what it returns first.
 - A wrong, expired, killed or never issued code is the same 422, so the answer says nothing about the cause. Redis holds
   a random nonce, not the code, so a redis dump gives no codes.
 - **What a 429 tells.** An address with an account and one without answer the same: both count, with the same
-  limits, in redis, and `SendCode` and `CodeLogin` give the same 200, 422, 429 or 503. The one
+  limits, in redis, and `SendCode`, `CodeLogin` and `SetPassword` give the same 200, 422, 429 or 503. The one
   difference is that spellings your database treats as one account share a counter, and spellings of a missing account
   do not.
-- Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
+- Limits: 5 issues per account and 20 per IP an hour; 10 checks per account and IP a day, 60 per IP an hour, 30 per
+  account a day.
 - Limits are counted in order and a request that one of them refuses is not counted by the ones after it: for codes
-  the IP first, then the account; for checks 15 minutes, then the day; for passwords account and IP, IP, account. So an
-  address over its own limit cannot use up an account's limits.
-- **Known cost:** anyone can still use up a stranger's limits. With codes: from several addresses, or from one that
-  asks for all 5 codes of an account (and the 10 checks), which blocks e-mail login for that address for up to a day.
-  With passwords: one address gets 40 guesses an hour, so three use up the 100 of the account, which blocks its
-  password login for the rest of that hour. Other ways of signing in are not affected.
+  the IP first, then the account; for checks and passwords account and IP, IP, account. So an address over its own limit
+  cannot use up an account's limits.
+- **Known cost:** anyone can still use up a stranger's limits. With codes: one address can ask for all 5 codes of an
+  account, again every hour, and then the user gets no new one in that hour. Checks need several addresses: one alone
+  never uses up the 30 of an account (`spec/CodeLimits.tla`), three can, which blocks its codes for up to a day. With
+  passwords: one address gets 40 guesses an hour, so three use up the 100 of the account, which blocks its password
+  login for the rest of that hour. Other ways of signing in are not affected.
+- Users behind one address (an office, a mobile network) share its limits: 20 codes and 60 checks an hour for all of them.
 
-**Changing a password.** Store the new password first, then end the other sessions. In the other order a login with the
-old password can still start a session in between, and it would survive:
+**Changing a password**, for a user who is signed in and has proved the old one. Store the new password first, then end
+the sessions. In the other order a login with the old password can still start a session in between, and it would
+survive:
 
 ```go
 func changePassword(ctx context.Context, userID, newPassword string) error {
@@ -126,12 +170,12 @@ func changePassword(ctx context.Context, userID, newPassword string) error {
 	if err := users.SetPasswordHash(ctx, userID, hash); err != nil { // first
 		return err
 	}
-	return kit.RevokeUser(ctx, userID) // then: every session of the user ends, access tokens within access_ttl
+	return kit.RevokeUser(ctx, userID) // then: every session of the user ends
 }
 ```
 
 An error from `RevokeUser` means that the old sessions are still alive, so never ignore it: report it or try again.
-Call `kit.Login` afterwards if the user should stay signed in on this device. `RequireLive` makes the end immediate.
+Call `kit.Login` afterwards if the user should stay signed in on this device.
 
 ## Verifying service
 
@@ -142,6 +186,8 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 })
 ```
 
+- A verifying service has no sessions: it accepts the access token of a revoked session until the token expires, at most
+  `access_ttl`.
 - `Required`: 401 without a valid token. `Optional`: no token is a guest, a bad token is still 401.
 - `RequireMFA(maxAge)` after one of them: 403 unless the session has MFA and it was proven within `maxAge`.
 - If the keys cannot be fetched the answer is 503, not 401: the token may be fine.
@@ -172,8 +218,6 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
   because the session store is down (503) does not, so that a database hiccup does not sign anyone out. Logout always
   succeeds when there is nothing to end, clears the cookies, and ends the session from the refresh token alone when the
   access token has expired. If the store fails, logout answers 503 and keeps the cookies, so the user can try again.
-- A revoked session's access token works until it expires, at most `access_ttl` (10 minutes), except behind
-  `RequireLive`, which reads the store on every request.
 
 ## Refresh tokens
 
@@ -206,8 +250,8 @@ valid.
 signed in, because their session and refresh token are not affected, and get a new access token with their next refresh.
 Then **restart every service that verifies through `jwks_url`.** The verifier tries its cached keys first and fetches the
 list again only for a token that they do not verify, so a running service goes on accepting tokens signed with the
-leaked key until it is restarted. Services with `auth.keys` pick the change up with their next deployment. Where a
-revoked session must not work either, put `RequireLive` on the route.
+leaked key until it is restarted. Services with `auth.keys` pick the change up with their next deployment. `kit.Required()` alone
+does not help against a leaked key: who holds it can name any live session.
 
 ## Models
 
@@ -219,6 +263,8 @@ leaves out. Change the model with the code, then run both commands.
 | Model | What it checks |
 |---|---|
 | `spec/RefreshSession` | No refresh succeeds after a revoke. A used token that arrives later than the window ends the session; one that arrives in time gets a working token, even if it waits for the lock. A token is used for the first time once. |
+| `spec/PasswordReset` | A code sets a password only while the account is the one it was mailed for: not after its address or password changed, so once. Afterwards no session of the old account is live, also one whose login was still running, unless ending the sessions failed, and then the answer is an error. |
+| `spec/CodeLimits` | Whatever one address does, the daily limit of an account never refuses a check of its user from another address. |
 | `spec/EmailCode` | A code gets at most 5 wrong answers, however often it is issued again. An expired, killed, replaced or used-up code is never accepted, and a live one is never refused. `Issue` never returns a dead code. |
 | `spec/PasswordChange` | Once a password change and a login that overlapped it are both over, no session of the old password is live. Tokens leave only if the account was the same before and after `Login`. |
 | `spec/KeyRotation` | During the three deployments of a key rotation, a token that has not expired verifies on every instance. |

@@ -1,0 +1,57 @@
+# Bugs that the properties of CodeLimits.tla must catch. For mutate.py.
+
+mutation the account is counted before the address is refused
+detects UserIsNotLockedOut
+only small
+-      /\ ac' = IF stopI THEN ac ELSE c
++      /\ ac' = c
+
+mutation there is no limit per account and IP, as before this change
+detects UserIsNotLockedOut
+only small
+-       stopA == a.n > PerAcctIP
+-       stopI == stopA \/ i.n > PerIP
++       stopA == FALSE
++       stopI == stopA \/ i.n > PerIP
+
+mutation the limit per account and IP is higher than a third of the account's
+detects UserIsNotLockedOut
+only small
+-   LET a == Hit(ai, Day, PerAcctIP)
+-       i == Hit(ip, Hour, PerIP)
+-       c == Hit(ac, Day, PerAcct)
+-       stopA == a.n > PerAcctIP
++   LET a == Hit(ai, Day, PerAcctIP + 1)
++       i == Hit(ip, Hour, PerIP)
++       c == Hit(ac, Day, PerAcct)
++       stopA == a.n > PerAcctIP + 1
+
+mutation the window per account and IP is shorter than the account's
+detects OneAddressTakesLess
+only small
+-   LET a == Hit(ai, Day, PerAcctIP)
++   LET a == Hit(ai, Hour, PerAcctIP)
+
+mutation a counter goes on past one over its limit
+detects TypeOK
+only small
+-   ELSE [c EXCEPT !.n = IF c.n > limit THEN c.n ELSE c.n + 1]
++   ELSE [c EXCEPT !.n = IF c.n > limit + 1 THEN c.n ELSE c.n + 1]
+
+mutation the attacker is never stopped
+detects reach:AttackerStopped
+only small
+-   IN /\ ai' = a
++   IN /\ ai' = ai
+
+mutation the account's window moves with every check
+detects reach:WorstCase
+only small
+-      /\ hits' = IF stopI THEN hits
++      /\ hits' = IF stopI \/ hits = PerAcctIP THEN hits
+
+mutation the counter per account and IP leaves out the IP
+detects UserIsNotLockedOut
+only small
+-   /\ LET a == Hit(uai, Day, PerAcctIP)
++   /\ LET a == Hit(ai, Day, PerAcctIP)

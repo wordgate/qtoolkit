@@ -83,13 +83,11 @@ func main() {
 		api.OK(c, gin.H{"accessToken": tokens.AccessToken, "refreshToken": tokens.RefreshToken, "expiresIn": tokens.ExpiresIn})
 	})
 
-	// Required: a valid access token. A revoked session still passes until the token expires.
+	// Required: a valid access token of a live session, so a logout takes effect at once.
 	r.GET("/me", kit.Required(), func(c *gin.Context) {
 		p, _ := auth.From(c.Request.Context())
 		api.OK(c, gin.H{"user": p.UserID, "session": p.SessionID})
 	})
-	// RequireLive also asks the store, so a logout takes effect at once.
-	r.GET("/secret", kit.Required(), kit.RequireLive(), func(c *gin.Context) { api.OK(c, "the secret") })
 
 	r.GET("/", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page)) })
 
@@ -100,7 +98,6 @@ const page = `<!doctype html><meta charset=utf-8><title>auth example</title>
 <h1>auth example</h1>
 <p><input id=user value=ann> <button onclick="call('POST','/login?cookies=1',{user:user.value})">log in</button>
 <button onclick="call('GET','/me')">/me</button>
-<button onclick="call('GET','/secret')">/secret</button>
 <button onclick="call('POST','/auth/refresh')">refresh</button>
 <button onclick="call('POST','/auth/logout')">log out</button></p>
 <p>cookies visible to scripts: <code id=js></code> (the tokens are HttpOnly, so none)</p>

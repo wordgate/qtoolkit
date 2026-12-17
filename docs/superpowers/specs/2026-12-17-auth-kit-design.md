@@ -41,8 +41,8 @@ with its own spec and plan.
 - A used token presented again within 10 seconds gets a new sibling token (lost response, two
   tabs). Presented later, it revokes the whole session.
 - Session: absolute lifetime 30 days. `Revoke(session)` and `RevokeUser(user)`.
-- A revoked session's access token works until it expires, at most 10 minutes. Routes that
-  cannot accept that use `RequireLive`, which reads the store.
+- The kit's `Required` and `Optional` read the session on every request, so a revoked session's access
+  token stops at once. A service that only verifies accepts it until it expires, at most 10 minutes.
 - Accepted risk: a thief who uses a stolen refresh token within the 10-second window gets a
   branch that reuse detection does not notice.
 
@@ -107,11 +107,14 @@ Added by the owner on 2026-12-17; k2app and Arbella each have their own version 
   passes `"kaitu:" + email`.
 - Valid for 10 minutes. Issuing again within that time returns the **same code** with a fresh 10
   minutes (from k2app: a delayed first mail stays usable) and does **not** reset the attempts.
-- 5 wrong attempts kill a code; issuing again then gives a new code with a fresh count. Per account: 5 issues per hour, 10 checks per 15 minutes, 30
-  checks per day (from Arbella). Per IP: 20 issues per hour. redis down: 503.
+- 5 wrong attempts kill a code; issuing again then gives a new code with a fresh count. Per account: 5 issues per hour
+  and 30 checks per day. Per IP: 20 issues and 60 checks per hour. Per account and IP: 10 checks per day, a third of the
+  account's, so that one address cannot use them up (`auth/spec/CodeLimits.tla`). redis down: 503.
+- The handlers bind a code to the account as it was (ID, login, address, password hash): when one of them changes, the
+  code is dead. `SetPassword` sets a new password with a code and ends every session (`auth/spec/PasswordReset.tla`).
 - A used code is accepted once more, two times in total, within 10 seconds (double click, lost
   response). Issuing after use gives a new code and ends that window at once.
 - redis holds a random nonce, not the code: the code is an HMAC of account and nonce under
   `auth.code_secret`. A redis dump gives no codes.
-- Known cost: someone can use up a stranger's limits and block e-mail login for that address for
+- Known cost: someone with several addresses can use up a stranger's limits and block e-mail login for that address for
   up to a day. Other login methods are unaffected.

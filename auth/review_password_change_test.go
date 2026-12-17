@@ -37,7 +37,7 @@ func TestReview_OldPasswordLoginSurvivesAPasswordChange(t *testing.T) {
 			}
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-		live := req{method: "GET", path: "/live", header: map[string]string{"Authorization": "Bearer " + out.Data.Access}}.do(l.r)
-		assert.Equal(t, 401, live.Code, "RequireLive, with a session of the old password, after the change")
+		live := req{method: "GET", path: "/me", header: map[string]string{"Authorization": "Bearer " + out.Data.Access}}.do(l.r)
+		assert.Equal(t, 401, live.Code, "Required, with a session of the old password, after the change")
 	})
 }

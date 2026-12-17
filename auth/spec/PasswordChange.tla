@@ -6,7 +6,9 @@
 
    Source: auth/login.go, PasswordLogin, CodeLogin, start and stillSame; the order that
    auth/README.md asks of a password change: store the new hash, then
-   Kit.RevokeUser (auth/session.go, RevokeUser). Source read at 22ab835 plus start in login.go.
+   Kit.RevokeUser (auth/session.go, RevokeUser). Source read at 6fda6a2, which
+   added SetPassword: stillSame now compares the whole account, which is "hash"
+   here. SetPassword itself is in PasswordReset.tla.
 
    The login reads the hash (find), spends time in argon2, starts the session
    (Kit.Login), then reads the account again (find) and, unless the hash is

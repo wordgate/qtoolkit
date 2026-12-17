@@ -96,7 +96,7 @@ func TestCodes_RoundTrip(t *testing.T) {
 		acct := uniq("r") + "@x.com"
 		code := issue(t, c, acct)
 		assert.Regexp(t, sixDigits, code)
-		require.NoError(t, c.Check(context.Background(), acct, code))
+		require.NoError(t, c.Check(context.Background(), acct, uniq("ip"), code))
 	})
 }
 
@@ -116,14 +116,14 @@ func TestCodes_NeverIssuedWrongAndExpiredLookAlike(t *testing.T) {
 		c := newCodes(t, e)
 		ctx := context.Background()
 		var never, wrong error
-		never = c.Check(ctx, uniq("n")+"@x.com", "123456")
+		never = c.Check(ctx, uniq("n")+"@x.com", uniq("ip"), "123456")
 		acct := uniq("w") + "@x.com"
-		wrong = c.Check(ctx, acct, wrongCode(issue(t, c, acct)))
+		wrong = c.Check(ctx, acct, uniq("ip"), wrongCode(issue(t, c, acct)))
 		requireInvalid(t, never)
 		requireInvalid(t, wrong)
 		assert.Equal(t, never.Error(), wrong.Error())
 		for _, bad := range []string{"", "12345", "1234567", "abcdef", " 123456"} {
-			requireInvalid(t, c.Check(ctx, acct, bad))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), bad))
 		}
 	})
 }
@@ -150,7 +150,7 @@ func TestCodes_IssueAgainGivesFreshTenMinutes(t *testing.T) {
 		e.clock(6 * time.Minute)
 		assert.Equal(t, code, issue(t, c, acct))
 		e.clock(6 * time.Minute) // 12 minutes after the first issue
-		require.NoError(t, c.Check(context.Background(), acct, code))
+		require.NoError(t, c.Check(context.Background(), acct, uniq("ip"), code))
 	})
 }
 
@@ -164,9 +164,9 @@ func TestCodes_Expired(t *testing.T) {
 		before, after := uniq("x1")+"@x.com", uniq("x2")+"@x.com"
 		codeBefore, codeAfter := issue(t, c, before), issue(t, c, after)
 		e.clock(9*time.Minute + 59*time.Second)
-		require.NoError(t, c.Check(ctx, before, codeBefore))
+		require.NoError(t, c.Check(ctx, before, uniq("ip"), codeBefore))
 		e.clock(2 * time.Second)
-		requireInvalid(t, c.Check(ctx, after, codeAfter))
+		requireInvalid(t, c.Check(ctx, after, uniq("ip"), codeAfter))
 	})
 }
 
@@ -177,14 +177,14 @@ func TestCodes_IssueKeepsAttempts(t *testing.T) {
 		acct := uniq("k") + "@x.com"
 		code := issue(t, c, acct)
 		for i := 0; i < 3; i++ {
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(code)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(code)))
 		}
 		assert.Equal(t, code, issue(t, c, acct))
 		for i := 0; i < 2; i++ {
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(code)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(code)))
 		}
 		// five wrong checks in all: the code is dead although it is the right one
-		requireInvalid(t, c.Check(ctx, acct, code))
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 	})
 }
 
@@ -195,9 +195,9 @@ func TestCodes_FiveWrongKillsCode(t *testing.T) {
 		acct := uniq("f") + "@x.com"
 		code := issue(t, c, acct)
 		for i := 0; i < 5; i++ {
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(code)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(code)))
 		}
-		requireInvalid(t, c.Check(ctx, acct, code))
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 	})
 }
 
@@ -208,13 +208,13 @@ func TestCodes_IssueAfterKillIsNewCodeWithFreshCount(t *testing.T) {
 		acct := uniq("g") + "@x.com"
 		dead := issue(t, c, acct)
 		for i := 0; i < 5; i++ {
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(dead)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(dead)))
 		}
 		fresh := issue(t, c, acct)
 		for i := 0; i < 4; i++ { // four wrong checks do not kill the new code
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(fresh)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(fresh)))
 		}
-		require.NoError(t, c.Check(ctx, acct, fresh))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), fresh))
 	})
 }
 
@@ -234,11 +234,11 @@ func TestCodes_ConcurrentWrongChecks(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					assert.Error(t, c.Check(ctx, acct, wrongCode(code)))
+					assert.Error(t, c.Check(ctx, acct, uniq("ip"), wrongCode(code)))
 				}()
 			}
 			wg.Wait()
-			requireInvalid(t, c.Check(ctx, acct, code))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 		}
 	})
 }
@@ -255,9 +255,9 @@ func TestCodes_UseDoesNotProlong(t *testing.T) {
 		acct := uniq("np") + "@x.com"
 		code := issue(t, c, acct)
 		e.clock(9*time.Minute + 55*time.Second)
-		require.NoError(t, c.Check(ctx, acct, code))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code))
 		e.clock(9 * time.Second)
-		requireInvalid(t, c.Check(ctx, acct, code))
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 	})
 }
 
@@ -300,7 +300,7 @@ func TestCodes_ReplacedBetweenReadAndRecordIsRefusedAndNotCounted(t *testing.T) 
 		nonce, err := c.read(ctx, a)
 		require.NoError(t, err)
 		for i := 0; i < 5; i++ { // kill it, then issue again: a new nonce
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(old)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(old)))
 		}
 		fresh := issue(t, c, acct)
 
@@ -312,9 +312,9 @@ func TestCodes_ReplacedBetweenReadAndRecordIsRefusedAndNotCounted(t *testing.T) 
 		assert.False(t, ok)
 
 		for i := 0; i < 4; i++ { // four wrong checks do not kill the new code, so none was counted from outside
-			requireInvalid(t, c.Check(ctx, acct, wrongCode(fresh)))
+			requireInvalid(t, c.Check(ctx, acct, uniq("ip"), wrongCode(fresh)))
 		}
-		require.NoError(t, c.Check(ctx, acct, fresh))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), fresh))
 	})
 }
 
@@ -324,9 +324,9 @@ func TestCodes_UsedOnceMoreWithinWindow(t *testing.T) {
 		ctx := context.Background()
 		acct := uniq("u") + "@x.com"
 		code := issue(t, c, acct)
-		require.NoError(t, c.Check(ctx, acct, code))
-		require.NoError(t, c.Check(ctx, acct, code)) // second use, two in total
-		requireInvalid(t, c.Check(ctx, acct, code))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code)) // second use, two in total
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 	})
 }
 
@@ -341,7 +341,7 @@ func TestCodes_UsedConcurrentlyPassesTwice(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if c.Check(context.Background(), acct, code) == nil {
+				if c.Check(context.Background(), acct, uniq("ip"), code) == nil {
 					ok.Add(1)
 				}
 			}()
@@ -360,17 +360,17 @@ func TestCodes_NotAfterWindow(t *testing.T) {
 		ctx := context.Background()
 		acct := uniq("nw") + "@x.com"
 		code := issue(t, c, acct)
-		require.NoError(t, c.Check(ctx, acct, code))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code))
 		e.clock(9 * time.Second)
-		require.NoError(t, c.Check(ctx, acct, code)) // still inside 10 seconds
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code)) // still inside 10 seconds
 		e.clock(2 * time.Second)
-		requireInvalid(t, c.Check(ctx, acct, code))
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), code))
 
 		acct2 := uniq("nw2") + "@x.com"
 		code2 := issue(t, c, acct2)
-		require.NoError(t, c.Check(ctx, acct2, code2))
+		require.NoError(t, c.Check(ctx, acct2, uniq("ip"), code2))
 		e.clock(11 * time.Second)
-		requireInvalid(t, c.Check(ctx, acct2, code2))
+		requireInvalid(t, c.Check(ctx, acct2, uniq("ip"), code2))
 	})
 }
 
@@ -380,11 +380,11 @@ func TestCodes_IssueAfterUseIsNewCode(t *testing.T) {
 		ctx := context.Background()
 		acct := uniq("ia") + "@x.com"
 		old := issue(t, c, acct)
-		require.NoError(t, c.Check(ctx, acct, old))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), old))
 		fresh := issue(t, c, acct)
 		// The old code ends at once, not after 10 seconds.
-		requireInvalid(t, c.Check(ctx, acct, old))
-		require.NoError(t, c.Check(ctx, acct, fresh))
+		requireInvalid(t, c.Check(ctx, acct, uniq("ip"), old))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), fresh))
 	})
 }
 
@@ -396,11 +396,11 @@ func TestCodes_AccountsAreSeparate(t *testing.T) {
 		a, b := "kaitu:"+email, "overleap:"+email
 		ca, cb := issue(t, c, a), issue(t, c, b)
 		if ca != cb { // one in a million they are equal
-			requireInvalid(t, c.Check(ctx, a, cb))
-			requireInvalid(t, c.Check(ctx, b, ca))
+			requireInvalid(t, c.Check(ctx, a, uniq("ip"), cb))
+			requireInvalid(t, c.Check(ctx, b, uniq("ip"), ca))
 		}
-		require.NoError(t, c.Check(ctx, a, ca))
-		require.NoError(t, c.Check(ctx, b, cb))
+		require.NoError(t, c.Check(ctx, a, uniq("ip"), ca))
+		require.NoError(t, c.Check(ctx, b, uniq("ip"), cb))
 	})
 }
 
@@ -409,7 +409,7 @@ func TestCodes_AccountIsNormalised(t *testing.T) {
 		c := newCodes(t, e)
 		email := uniq("nm") + "@x.com"
 		code := issue(t, c, email)
-		require.NoError(t, c.Check(context.Background(), " "+strings.ToUpper(email), code))
+		require.NoError(t, c.Check(context.Background(), " "+strings.ToUpper(email), uniq("ip"), code))
 	})
 }
 
@@ -444,33 +444,46 @@ func TestCodes_SendAndDayLimits(t *testing.T) {
 			assert.Equal(t, 429, status(t, err))
 		})
 
-		t.Run("10 checks per account per 15 minutes", func(t *testing.T) {
+		t.Run("10 checks per account and IP per day", func(t *testing.T) {
 			c := newCodes(t, e)
-			acct := uniq("l3") + "@x.com"
+			acct, ip := uniq("l3")+"@x.com", uniq("ip")
 			code := issue(t, c, acct)
-			for i := 0; i < 10; i++ {
-				// four wrong checks at most, so the code is alive; the rest hit a dead one
-				_ = c.Check(ctx, acct, wrongCode(code))
+			for range 10 {
+				// the code dies after five wrong checks; the rest hit a dead one
+				requireInvalid(t, c.Check(ctx, acct, ip, wrongCode(code)))
 			}
-			assert.Equal(t, 429, status(t, c.Check(ctx, acct, wrongCode(code))))
-			assert.Equal(t, 429, status(t, c.Check(ctx, acct, code)))
+			assert.Equal(t, 429, status(t, c.Check(ctx, acct, ip, code)))
+			assert.Equal(t, 422, status(t, c.Check(ctx, acct, uniq("ip"), code)), "another address")
+			if e.clock != nil {
+				e.clock(24*time.Hour + time.Second)
+				assert.Equal(t, 422, status(t, c.Check(ctx, acct, ip, code)))
+			}
 		})
 
-		t.Run("30 checks per account per day", func(t *testing.T) {
-			if needsClock(e) {
-				return
+		t.Run("60 checks per IP per hour", func(t *testing.T) {
+			c := newCodes(t, e)
+			ip := uniq("ip")
+			for i := range 60 {
+				require.Equal(t, 422, status(t, c.Check(ctx, uniq("l5"), ip, "123456")), "check %d", i+1)
 			}
+			assert.Equal(t, 429, status(t, c.Check(ctx, uniq("l5"), ip, "123456")))
+			if e.clock != nil {
+				e.clock(time.Hour + time.Second)
+				assert.Equal(t, 422, status(t, c.Check(ctx, uniq("l5"), ip, "123456")))
+			}
+		})
+
+		t.Run("30 checks per account per day, from any number of addresses", func(t *testing.T) {
 			c := newCodes(t, e)
 			acct := uniq("l4") + "@x.com"
-			for round := 0; round < 3; round++ {
-				for i := 0; i < 10; i++ {
-					require.NotEqual(t, 429, status(t, c.Check(ctx, acct, "123456")), "round %d check %d", round, i+1)
-				}
-				e.clock(16 * time.Minute)
+			for i := range 30 {
+				require.Equal(t, 422, status(t, c.Check(ctx, acct, uniq("ip"), "123456")), "check %d", i+1)
 			}
-			assert.Equal(t, 429, status(t, c.Check(ctx, acct, "123456")))
-			e.clock(24 * time.Hour)
-			assert.NotEqual(t, 429, status(t, c.Check(ctx, acct, "123456")))
+			assert.Equal(t, 429, status(t, c.Check(ctx, acct, uniq("ip"), "123456")))
+			if e.clock != nil {
+				e.clock(24*time.Hour + time.Second)
+				assert.Equal(t, 422, status(t, c.Check(ctx, acct, uniq("ip"), "123456")))
+			}
 		})
 	})
 }
@@ -492,7 +505,7 @@ func TestCodes_ConcurrentIssueAgreesOnOneCode(t *testing.T) {
 		for _, code := range codes {
 			assert.Equal(t, codes[0], code)
 		}
-		require.NoError(t, c.Check(context.Background(), acct, codes[0]))
+		require.NoError(t, c.Check(context.Background(), acct, uniq("ip"), codes[0]))
 	})
 }
 
@@ -502,8 +515,8 @@ func TestCodes_RedisHoldsNoCode(t *testing.T) {
 		ctx := context.Background()
 		acct := uniq("nc") + "@x.com"
 		code := issue(t, c, acct)
-		_ = c.Check(ctx, acct, wrongCode(code))
-		require.NoError(t, c.Check(ctx, acct, code))
+		_ = c.Check(ctx, acct, uniq("ip"), wrongCode(code))
+		require.NoError(t, c.Check(ctx, acct, uniq("ip"), code))
 
 		h := accountKey("", acct)
 		var seen []string
@@ -540,7 +553,7 @@ func TestCodes_RedisDown503(t *testing.T) {
 		e.kill()
 		_, err := c.Issue(context.Background(), "d@x.com", "10.0.0.1")
 		assert.Equal(t, http.StatusServiceUnavailable, status(t, err))
-		assert.Equal(t, http.StatusServiceUnavailable, status(t, c.Check(context.Background(), "d@x.com", "123456")))
+		assert.Equal(t, http.StatusServiceUnavailable, status(t, c.Check(context.Background(), "d@x.com", uniq("ip"), "123456")))
 	})
 }
 
@@ -565,7 +578,7 @@ func TestCodes_LookalikeAccountsAreSeparate(t *testing.T) {
 		base := uniq("lk")
 		code := issue(t, c, base+"@g\u0130thub.com")
 		// nothing was issued for the ASCII address: no code works for it
-		requireInvalid(t, c.Check(context.Background(), base+"@github.com", code))
+		requireInvalid(t, c.Check(context.Background(), base+"@github.com", uniq("ip"), code))
 		n, err := e.rdb.Exists(context.Background(), codeKey(accountKey("", base+"@github.com"))).Result()
 		require.NoError(t, err)
 		assert.Zero(t, n)
@@ -588,9 +601,9 @@ func TestCodes_PrefixAndAccountAreSeparate(t *testing.T) {
 		c, ctx := newCodes(t, e), context.Background()
 		base := uniq("pp")
 		code := issue(t, c.WithPrefix("x:"), "y:"+base+"@x.com")
-		requireInvalid(t, c.WithPrefix("x:y:").Check(ctx, base+"@x.com", code))
-		requireInvalid(t, c.WithPrefix("X:").Check(ctx, "y:"+base+"@x.com", code))
-		assert.NoError(t, c.WithPrefix("x:").Check(ctx, "y:"+base+"@x.com", code))
+		requireInvalid(t, c.WithPrefix("x:y:").Check(ctx, base+"@x.com", uniq("ip"), code))
+		requireInvalid(t, c.WithPrefix("X:").Check(ctx, "y:"+base+"@x.com", uniq("ip"), code))
+		assert.NoError(t, c.WithPrefix("x:").Check(ctx, "y:"+base+"@x.com", uniq("ip"), code))
 	})
 }
 

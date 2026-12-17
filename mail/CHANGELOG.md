@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Breaking:
+
+- `Send(ctx, msg)` and `(*Sender).Send(ctx, msg)` take a context, which bounds the whole session, SMTP and SES.
+- With a `username`, nothing is sent over a connection without TLS, except to the same machine.
+
+New:
+
+- `(*Sender).Check()` reports a missing key at startup, without connecting.
+- `username` and `password` may both be left out, for an SMTP server without login.
+
 ## v1.5.45 - 发件人显示名 (2026-10-15)
 
 ### ✨ 新增

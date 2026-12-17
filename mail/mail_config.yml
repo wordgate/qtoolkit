@@ -15,14 +15,15 @@ mail:
   # Any language is fine (encoded per RFC 2047). Message.FromName overrides it per email.
   # send_from_name: ANC Meetings
 
-  # SMTP settings (required when provider is smtp)
+  # SMTP settings (host and port are required when provider is smtp)
+  # username and password: leave out both for a server without login
   username: YOUR_EMAIL@example.com
   password: YOUR_EMAIL_PASSWORD
   smtp_host: YOUR_SMTP_HOST          # e.g. smtp.gmail.com
-  smtp_port: 465                      # 465 for SSL, 587 for TLS
+  smtp_port: 465                      # 465 for TLS from the start, else STARTTLS when the server offers it
 
 # Example: separate EDM / marketing sender on a different SMTP account.
-# Accessed via mail.Config("edm").Send(&mail.Message{...}).
+# Accessed via mail.Config("edm").Send(ctx, &mail.Message{...}).
 # edm:
 #   provider: smtp
 #   send_from: promo@example.com

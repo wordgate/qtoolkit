@@ -25,7 +25,7 @@ func TestReview_CustomLoginRouteAcceptsAnotherSite(t *testing.T) {
 		ctx, pw := c.Request.Context(), c.PostForm("password")
 		ok, err := CheckPassword(pw, hash)
 		if err != nil || !ok {
-			api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
+			api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong login or password"))
 			return
 		}
 		tokens, err := kit.Login(ctx, "attacker")
@@ -39,7 +39,7 @@ func TestReview_CustomLoginRouteAcceptsAnotherSite(t *testing.T) {
 		}
 	})
 
-	form := url.Values{"email": {"attacker@evil.example"}, "password": {"attacker's own"}}
+	form := url.Values{"login": {"attacker@evil.example"}, "password": {"attacker's own"}}
 	q := httptest.NewRequest("POST", "http://example.com/login/password", strings.NewReader(form.Encode()))
 	q.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	q.Header.Set("Origin", "https://evil.example")

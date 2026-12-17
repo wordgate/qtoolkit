@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -150,7 +151,7 @@ func TestSendValidation(t *testing.T) {
 	resetMailer()
 
 	// 测试缺少 To
-	err := Send(&Message{
+	err := Send(context.Background(), &Message{
 		Subject: "Test",
 		Body:    "Test",
 	})
@@ -159,7 +160,7 @@ func TestSendValidation(t *testing.T) {
 	}
 
 	// 测试缺少 Subject
-	err = Send(&Message{
+	err = Send(context.Background(), &Message{
 		To:   "recipient@example.com",
 		Body: "Test",
 	})
@@ -186,7 +187,7 @@ func TestAttachBytesValidation(t *testing.T) {
 		},
 	}
 
-	err := Send(msg)
+	err := Send(context.Background(), msg)
 	if err == nil {
 		t.Error("Send should return error for empty attachment filename")
 	}
@@ -201,7 +202,7 @@ func TestAttachBytesValidation(t *testing.T) {
 		},
 	}
 
-	err = Send(msg)
+	err = Send(context.Background(), msg)
 	if err == nil {
 		t.Error("Send should return error for empty attachment data")
 	}
@@ -380,13 +381,13 @@ func TestConfig_PrefixIsolation(t *testing.T) {
 		t.Errorf("edm host = %q, want smtp.edm.com", edmSnd.cfg.SMTPHost)
 	}
 	if txSnd.smtp == edmSnd.smtp {
-		t.Error("mail and edm must have distinct *gomail.Dialer instances")
+		t.Error("mail and edm must have distinct servers")
 	}
 }
 
 func TestConfig_EmptyPrefix(t *testing.T) {
 	resetMailer()
-	err := Config("").Send(&Message{
+	err := Config("").Send(context.Background(), &Message{
 		To:      "user@example.com",
 		Subject: "test",
 		Body:    "test",
@@ -399,7 +400,7 @@ func TestConfig_EmptyPrefix(t *testing.T) {
 func TestConfig_MissingSendFrom(t *testing.T) {
 	resetMailer()
 	// ghost prefix has no config at all
-	err := Config("ghost").Send(&Message{
+	err := Config("ghost").Send(context.Background(), &Message{
 		To:      "user@example.com",
 		Subject: "test",
 		Body:    "test",
@@ -419,7 +420,7 @@ func TestConfig_MissingSMTPHost(t *testing.T) {
 	resetMailer()
 	viper.Set("partial.send_from", "p@example.com")
 	// intentionally omit smtp_host/username/password/smtp_port
-	err := Config("partial").Send(&Message{
+	err := Config("partial").Send(context.Background(), &Message{
 		To:      "user@example.com",
 		Subject: "test",
 		Body:    "test",
@@ -437,7 +438,7 @@ func TestConfig_SESMissingRegion(t *testing.T) {
 	viper.Set("ses_bad.provider", "ses")
 	viper.Set("ses_bad.send_from", "x@example.com")
 	// intentionally omit region / access_key / secret_key
-	err := Config("ses_bad").Send(&Message{
+	err := Config("ses_bad").Send(context.Background(), &Message{
 		To:      "user@example.com",
 		Subject: "test",
 		Body:    "test",
@@ -454,7 +455,7 @@ func TestConfig_UnknownProvider(t *testing.T) {
 	resetMailer()
 	viper.Set("weird.provider", "pigeon")
 	viper.Set("weird.send_from", "p@example.com")
-	err := Config("weird").Send(&Message{
+	err := Config("weird").Send(context.Background(), &Message{
 		To:      "user@example.com",
 		Subject: "test",
 		Body:    "test",
@@ -490,7 +491,7 @@ func TestSend_EquivalentToConfigMail(t *testing.T) {
 	viper.Set("mail.smtp_port", 1)
 
 	// Send must trigger resolveSender("mail"). The dial error is expected.
-	_ = Send(&Message{
+	_ = Send(context.Background(), &Message{
 		To:      "u@example.com",
 		Subject: "s",
 		Body:    "b",
@@ -641,7 +642,7 @@ func TestSMTP_SubjectRFC2047Encoding(t *testing.T) {
 	viper.Set("mail.smtp_host", host)
 	viper.Set("mail.smtp_port", port)
 
-	if err := Send(&Message{
+	if err := Send(context.Background(), &Message{
 		To:      "rcpt@example.com",
 		Subject: "五月中文主题测试",
 		Body:    "hello",
@@ -699,7 +700,7 @@ func TestSMTP_FromName_MessageOverridesConfig(t *testing.T) {
 	for _, tc := range fromNameCases {
 		t.Run(tc.lang, func(t *testing.T) {
 			bodyCh := configureCaptureSMTP(t, "Config Name")
-			if err := Send(&Message{To: "rcpt@example.com", Subject: "s", Body: "b", FromName: tc.name}); err != nil {
+			if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b", FromName: tc.name}); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			addr, _ := parseFromHeader(t, <-bodyCh)
@@ -714,7 +715,7 @@ func TestSMTP_FromName_ConfigDefault(t *testing.T) {
 	for _, tc := range fromNameCases {
 		t.Run(tc.lang, func(t *testing.T) {
 			bodyCh := configureCaptureSMTP(t, tc.name)
-			if err := Send(&Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
+			if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			addr, _ := parseFromHeader(t, <-bodyCh)
@@ -727,7 +728,7 @@ func TestSMTP_FromName_ConfigDefault(t *testing.T) {
 
 func TestSMTP_FromName_EmptyKeepsBareAddress(t *testing.T) {
 	bodyCh := configureCaptureSMTP(t, "")
-	if err := Send(&Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
+	if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	_, hdr := parseFromHeader(t, <-bodyCh)
@@ -738,7 +739,7 @@ func TestSMTP_FromName_EmptyKeepsBareAddress(t *testing.T) {
 
 func TestSMTP_FromName_StripsCRLF(t *testing.T) {
 	bodyCh := configureCaptureSMTP(t, "")
-	if err := Send(&Message{To: "rcpt@example.com", Subject: "s", Body: "b",
+	if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b",
 		FromName: "Evil\r\nBcc: victim@example.com"}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
