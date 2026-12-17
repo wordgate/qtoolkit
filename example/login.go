@@ -15,6 +15,10 @@ import (
 // cookies with ?cookies=1.
 func login(kit *auth.Kit, limiter *auth.Limiter, g *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
+			api.Fail(c, err)
+			return
+		}
 		var in struct {
 			Email    string `json:"email" binding:"required"`
 			Password string `json:"password" binding:"required"`

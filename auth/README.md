@@ -40,11 +40,19 @@ With the typed address, someone who owns a look-alike domain gets a code by mail
 without a proxy in front, or with the addresses of your load balancer. Behind a unix socket `ClientIP()` may be empty and
 then all users share one counter: check what it returns first.
 
+**Refuse other sites first.** Every route below starts with `auth.RefuseCrossSite`, before the limiter counts: a page on
+another site could otherwise use up the visitor's limits with their own browser, and lock them out of sign-in or mail
+codes for their IP. `SetCookies` makes the same check at the end, as a safety net.
+
 **Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
 against an empty hash, so that it takes as long as a wrong password:
 
 ```go
 func loginPassword(c *gin.Context) {
+	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
+		api.Fail(c, err)
+		return
+	}
 	ctx, email, pw := c.Request.Context(), c.PostForm("email"), c.PostForm("password")
 	u, err := users.ByEmail(ctx, email) // nil when there is no such account
 	if err != nil {
@@ -81,6 +89,10 @@ The account is any string, so a service with several brands passes `"brand:" + e
 
 ```go
 func sendCode(c *gin.Context) {
+	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
+		api.Fail(c, err)
+		return
+	}
 	ctx := c.Request.Context()
 	u, err := users.ByEmail(ctx, c.PostForm("email"))
 	if err != nil {
@@ -99,6 +111,10 @@ func sendCode(c *gin.Context) {
 }
 
 func loginCode(c *gin.Context) {
+	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
+		api.Fail(c, err)
+		return
+	}
 	ctx := c.Request.Context()
 	u, err := users.ByEmail(ctx, c.PostForm("email"))
 	if err != nil {

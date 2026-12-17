@@ -55,6 +55,10 @@ func main() {
 	// Log in. A browser asks for cookies, an app takes the tokens from the body.
 	// SetCookies refuses a request from another site itself.
 	r.POST("/login", func(c *gin.Context) {
+		if err := auth.RefuseCrossSite(c); err != nil {
+			api.Fail(c, err)
+			return
+		}
 		var in struct {
 			User string `json:"user"`
 		}

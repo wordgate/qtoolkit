@@ -27,6 +27,10 @@ func TestReview_AnotherSiteUsesUpTheIPLimit(t *testing.T) {
 		// loginPassword of the README. The password of a missing account is not hashed
 		// here, which only saves time.
 		r.POST("/login", func(c *gin.Context) {
+			if err := RefuseCrossSite(c); err != nil {
+				api.Fail(c, err)
+				return
+			}
 			ctx, email, pw := c.Request.Context(), c.PostForm("email"), c.PostForm("password")
 			if err := limiter.Attempt(ctx, email, c.ClientIP()); err != nil {
 				api.Fail(c, err)
@@ -50,9 +54,22 @@ func TestReview_AnotherSiteUsesUpTheIPLimit(t *testing.T) {
 				api.Fail(c, err)
 			}
 		})
-		post := func(email, password, site, origin string) int {
+		codes := newCodes(t, e)
+		// sendCode of the README for an account that exists: it counts the IP too.
+		r.POST("/code", func(c *gin.Context) {
+			if err := RefuseCrossSite(c); err != nil {
+				api.Fail(c, err)
+				return
+			}
+			if _, err := codes.Issue(c.Request.Context(), "myapp:"+c.PostForm("email"), c.ClientIP()); err != nil {
+				api.Fail(c, err)
+				return
+			}
+			api.OK(c, nil)
+		})
+		postTo := func(path, email, password, site, origin string) int {
 			form := url.Values{"email": {email}, "password": {password}}
-			q := httptest.NewRequest("POST", "http://example.com/login", strings.NewReader(form.Encode()))
+			q := httptest.NewRequest("POST", "http://example.com"+path, strings.NewReader(form.Encode()))
 			q.RemoteAddr = "198.51.100.7:4711" // the visitor
 			q.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			q.Header.Set("Sec-Fetch-Site", site)
@@ -61,12 +78,23 @@ func TestReview_AnotherSiteUsesUpTheIPLimit(t *testing.T) {
 			r.ServeHTTP(w, q)
 			return w.Code
 		}
+		post := func(email, password, site, origin string) int {
+			return postTo("/login", email, password, site, origin)
+		}
 		require.Equal(t, 200, post("ann@example.com", "the right one", "same-origin", "http://example.com"), "before")
 		for i := range 100 {
 			post("x"+strings.Repeat("x", i)+"@evil.example", "x", "cross-site", "https://evil.example")
 		}
 		if code := post("ann@example.com", "the right one", "same-origin", "http://example.com"); code != 200 {
 			t.Errorf("after 100 requests that a page on evil.example sent through the visitor's browser, the visitor's own login gets %d, want 200", code)
+		}
+
+		// The same for mail codes: 20 an hour per IP.
+		for i := range issuePerIP + 10 {
+			postTo("/code", "x"+strings.Repeat("x", i)+"@evil.example", "", "cross-site", "https://evil.example")
+		}
+		if code := postTo("/code", "ann@example.com", "", "same-origin", "http://example.com"); code != 200 {
+			t.Errorf("after %d cross-site requests for codes, the visitor's own request gets %d, want 200", issuePerIP+10, code)
 		}
 	})
 }
