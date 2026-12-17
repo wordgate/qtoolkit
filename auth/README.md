@@ -54,7 +54,7 @@ with an empty `ID` or `Email` is a 500, never a login. Several brands: give each
 and the same address gets separate codes and limits.
 
 `SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
-An error or a panic in `mail` is logged with `slog` (without the address), so set up your slog handler.
+An error or a panic in `mail` is logged with `slog`; the kit adds neither address nor code, but the text of your error is logged as it is, so keep both out of it. Set up your slog handler.
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`

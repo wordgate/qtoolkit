@@ -116,7 +116,8 @@ func (k *Kit) CodeLogin(codes *Codes, find FindAccount) gin.HandlerFunc {
 // code for the stored address and mail it there. The answer is the same with and
 // without an account. The mail is sent in the background, so that sending takes no
 // part in the answer's timing; mail gets a context that outlives the request. A
-// panic or an error in mail is logged with slog, without the address.
+// panic or an error in mail is logged with slog; the kit adds neither address nor code,
+// but the text of the error is logged as it is.
 func SendCode(codes *Codes, find FindAccount, mail func(ctx context.Context, to, code string) error) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
