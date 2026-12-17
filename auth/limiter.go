@@ -73,6 +73,14 @@ func (l *Limiter) keys(account, ip string) (accountIP, byIP, byAccount string) {
 var errTooMany = api.NewError(http.StatusTooManyRequests, "too many attempts, try again later")
 var errLimiterDown = api.NewError(http.StatusServiceUnavailable, "service unavailable")
 
+// The account of Attempt, Succeeded, Issue and Check should be the value the
+// service stores for the user (the canonical address or the user ID), not what
+// was typed: counters are keyed on the account folded by ASCII case and ASCII
+// surrounding spaces only. If the service finds users with a looser rule (an
+// accent-insensitive collation, Unicode normalisation), spellings that rule
+// treats as one user would each get their own counters. Look the user up first,
+// or normalise the input as the lookup does, and pass the result.
+//
 // Attempt counts one login attempt and fails with a 429 when any of the three
 // limits is passed, or a 503 when redis cannot be reached: an outage must not
 // remove brute-force protection.

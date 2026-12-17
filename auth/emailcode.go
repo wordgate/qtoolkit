@@ -118,11 +118,15 @@ func (c *Codes) count(ctx context.Context, keys []string, windows ...any) ([]int
 	return counts, nil
 }
 
-// Issue returns the code to mail. Mail it to the address the service has on
+// Issue returns the code to mail. The account should be the canonical value the
+// service stores for the user (see Attempt): looser spellings get their own
+// record and their own limits. Mail the code to the address the service has on
 // record for the account, never to the raw input: accounts that differ only in
-// ASCII case or surrounding spaces are one account, any other difference is not. Within its ten minutes, issuing again returns
-// the same code and keeps its wrong checks; after a kill or a use it is a new
-// code. 429 past 5 issues per account or 20 per IP an hour, 503 if redis fails.
+// ASCII case or surrounding spaces are one account, any other difference is not.
+//
+// Within its ten minutes, issuing again returns the same code and keeps its
+// wrong checks; after a kill or a use it is a new code. 429 past 5 issues per
+// account or 20 per IP an hour, 503 if redis fails.
 func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
 	a := normaliseAccount(account)
 	counts, err := c.count(ctx, []string{codePrefix + "iss:acct:" + a, codePrefix + "iss:ip:" + ipKey(ip)}, 3600, 3600)
