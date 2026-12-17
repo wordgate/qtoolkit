@@ -90,6 +90,7 @@ func Run(t *testing.T, open func(t *testing.T) auth.SessionStore) {
 		"LockByTokenReadsLatest":      lockReadsLatest,
 		"RevokeUser":                  revokeUser,
 		"RevokeUserWaitsForTx":        revokeUserWaits,
+		"IdentifiersMatchExactly":     identifiersMatchExactly,
 		"RevokeUserKeepsOriginalTime": revokeUserKeepsTime,
 		"NoDeadlockOnTwoRefreshes":    noDeadlock,
 		"ManySiblingsAreAllFindable":  siblings,
@@ -515,5 +516,34 @@ func siblings(t *testing.T, s auth.SessionStore) {
 		got, rt := lock(t, s, tok)
 		assert.Equal(t, sess.ID, got.ID)
 		assert.Equal(t, hash(tok), rt.Hash)
+	}
+}
+
+// "user", "USER", "üser" and "user " are four users: no collation may fold them.
+func identifiersMatchExactly(t *testing.T, s auth.SessionStore) {
+	ctx := context.Background()
+	users := []string{"user", "USER", "üser", "user "}
+	sessions := map[string]auth.Session{}
+	for i, u := range users {
+		sess := session(u)
+		sess.ID = fmt.Sprintf("Sess-%d", i)
+		sessions[u] = sess
+		seed(t, s, sess, fmt.Sprintf("tok-%d", i))
+	}
+	require.NoError(t, s.RevokeUser(ctx, "user", at(11)))
+	for _, u := range users {
+		got, err := s.Session(ctx, sessions[u].ID)
+		require.NoError(t, err)
+		require.NotNil(t, got, u)
+		if u == "user" {
+			assert.NotNil(t, got.RevokedAt)
+		} else {
+			assert.Nil(t, got.RevokedAt, "RevokeUser(\"user\") revoked the session of %q", u)
+		}
+	}
+	for _, other := range []string{"sess-0", "SESS-0", "Sess-0 "} {
+		got, err := s.Session(ctx, other)
+		require.NoError(t, err)
+		assert.Nil(t, got, "Session(%q) found another session", other)
 	}
 }
