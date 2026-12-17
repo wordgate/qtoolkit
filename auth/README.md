@@ -51,7 +51,9 @@ Nothing is mounted for you and there is no user store: sign-up, changing a passw
 the service. A browser asks for cookies with `?cookies=1`, an app gets `{access_token, refresh_token, expires_in}` in
 the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account
 with an empty `ID` or `Email` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
-and the same address gets separate codes and limits.
+and `limiter.WithPrefix("brand:")` and the same address gets separate codes and separate limits per account. The limit
+per IP stays shared by all brands. A prefix counts exactly as given (`"Brand:"` and `"brand:"` are two brands); the
+typed account is folded first, so no prefix and account together can make the key of another pair.
 
 `SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
 An error or a panic in `mail` is logged with `slog` (without the address), so set up your slog handler.
@@ -93,8 +95,13 @@ then all users share one counter: check what it returns first.
   always answers 422. Someone who tries enough times can tell. Hide it fully only by counting for the typed address
   too, which brings back the look-alike problem above; most services accept this.
 - Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
-- **Known cost:** anyone can use up a stranger's limits by asking for codes or guessing for their address, which blocks
-  e-mail login for that address for up to a day. Other ways of signing in are not affected.
+- Limits are counted in order and a request that one of them refuses is not counted by the ones after it: for codes
+  the IP first, then the account; for checks 15 minutes, then the day; for passwords account and IP, IP, account. So an
+  address over its own limit cannot use up an account's limits.
+- **Known cost:** anyone can still use up a stranger's limits. With codes: from several addresses, or from one that
+  asks for all 5 codes of an account (and the 10 checks), which blocks e-mail login for that address for up to a day.
+  With passwords: guesses from 10 or more addresses use up the 100 an hour of the account, which blocks its password
+  login for up to an hour. Other ways of signing in are not affected.
 
 **Changing a password.** Store the new password first, then end the other sessions. In the other order a login with the
 old password can still start a session in between, and it would survive:
