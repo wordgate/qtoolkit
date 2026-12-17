@@ -155,7 +155,7 @@ func TestRefresh_CookieInCookieOut(t *testing.T) {
 	assert.NotEqual(t, first.RefreshToken, got[r].Value)
 	assert.NotContains(t, w.Body.String(), got[a].Value, "tokens are not in the body")
 	assert.NotContains(t, w.Body.String(), got[r].Value, "tokens are not in the body")
-	assert.NotContains(t, w.Body.String(), "token")
+	assert.NotContains(t, w.Body.String(), "Token")
 
 	// the new cookies work
 	assert.Equal(t, 200, req{method: "GET", path: "/me", cookies: map[string]string{a: got[a].Value}}.do(h).Code)

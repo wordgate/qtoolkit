@@ -1,0 +1,12 @@
+{
+  "name": "qtoolkit",
+  "version": "1.5.61",
+  "author": { "name": "wordgate" },
+  "description": "Generate tested CRUD API resources for Go services built on qtoolkit (make_api tool and the api skill).",
+  "mcpServers": {
+    "qt": {
+      "command": "go",
+      "args": ["run", "github.com/wordgate/qtoolkit/qt@v1.5.61", "mcp"]
+    }
+  }
+}

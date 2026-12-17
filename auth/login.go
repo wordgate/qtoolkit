@@ -77,29 +77,34 @@ func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc 
 			return
 		}
 		_ = limiter.Succeeded(ctx, account, ip)
-		tokens, err := k.Login(ctx, a.ID)
-		if err != nil {
-			api.Fail(c, err)
-			return
-		}
-		// The password may have changed while it was being checked. A change stores the
-		// new hash and then ends the sessions: a session of the old password that was
-		// started before RevokeUser is ended by it, and one started after it sees the new
-		// hash here. Nothing has left the server yet.
-		if err := k.stillSame(ctx, find, in.Email, a, tokens); err != nil {
-			api.Fail(c, err)
-			return
-		}
-		k.answer(c, tokens)
+		k.start(c, find, in.Email, a, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
 	}
 }
 
-// stillSame reads the account again after Login and ends the new session unless it is
-// the same account with the same password hash. The answer is 401 when it is not and
+// start starts the session and answers: cookies for ?cookies=1, else the tokens in
+// the body. The password or the address may have changed while it was being checked. A
+// change stores the new value and then ends the sessions: a session of the old one that
+// was started before RevokeUser is ended by it, and one started after it sees the new
+// value in stillSame, before anything leaves the server. The answer is then refused.
+func (k *Kit) start(c *gin.Context, find FindAccount, email string, a *Account, refused error) {
+	ctx := c.Request.Context()
+	tokens, err := k.Login(ctx, a.ID)
+	if err == nil {
+		err = k.stillSame(ctx, find, email, a, tokens, refused)
+	}
+	if err != nil {
+		api.Fail(c, err)
+		return
+	}
+	k.answer(c, tokens)
+}
+
+// stillSame reads the account again after Login and ends the new session unless ID,
+// address and password hash are the same. It returns refused when they are not and
 // the error of find, or of ending the session, when that fails.
-func (k *Kit) stillSame(ctx context.Context, find FindAccount, email string, was *Account, tokens Tokens) error {
+func (k *Kit) stillSame(ctx context.Context, find FindAccount, email string, was *Account, tokens Tokens, refused error) error {
 	now, err := find.find(ctx, email)
-	if err == nil && now != nil && now.ID == was.ID && now.PasswordHash == was.PasswordHash {
+	if err == nil && now != nil && *now == *was {
 		return nil
 	}
 	p, verr := k.Verify(ctx, tokens.AccessToken)
@@ -112,12 +117,12 @@ func (k *Kit) stillSame(ctx context.Context, find FindAccount, email string, was
 	case err != nil:
 		return err
 	}
-	return api.NewError(http.StatusUnauthorized, "wrong e-mail or password")
+	return refused
 }
 
 // CodeLogin is POST {"email", "code"}: refuse another site, look the account up,
 // check the code for the stored address (Codes counts the checks), start the
-// session. No account answers like a wrong code.
+// session, unless the account changed meanwhile. No account answers like a wrong code.
 func (k *Kit) CodeLogin(codes *Codes, find FindAccount) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -153,7 +158,7 @@ func (k *Kit) CodeLogin(codes *Codes, find FindAccount) gin.HandlerFunc {
 			api.Fail(c, errInvalidCode())
 			return
 		}
-		k.start(c, a.ID)
+		k.start(c, find, in.Email, a, errInvalidCode())
 	}
 }
 
@@ -234,18 +239,7 @@ func redact(s string, secrets ...string) string {
 	return s
 }
 
-// start starts the session and answers: cookies for ?cookies=1, else the tokens in
-// the body. SetCookies refuses another site once more.
-func (k *Kit) start(c *gin.Context, userID string) {
-	tokens, err := k.Login(c.Request.Context(), userID)
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	k.answer(c, tokens)
-}
-
-// answer sends the tokens.
+// answer sends the tokens. SetCookies refuses another site once more.
 func (k *Kit) answer(c *gin.Context, tokens Tokens) {
 	if c.Query("cookies") == "1" {
 		if err := k.SetCookies(c, tokens); err != nil {

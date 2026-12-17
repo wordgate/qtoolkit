@@ -7,6 +7,8 @@ use (
 	./appstore
 	./asynq
 	./auth
+	./auth/authz
+	./auth/gormstore
 	./auth/social
 	./auth/totp
 	./aws/cloudwatch
@@ -18,6 +20,7 @@ use (
 	./chatwoot
 	./chatwoot/calcom
 	./chatwoot/meet
+	./crud
 	./db
 	./deepl
 	./exchange
@@ -31,6 +34,7 @@ use (
 	./nextpay
 	./openai/filesearch
 	./pg
+	./qt
 	./redis
 	./riverqueue
 	./slack

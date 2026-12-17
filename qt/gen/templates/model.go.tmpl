@@ -1,0 +1,34 @@
+package {{.Pkg}}
+
+{{if or .ModelImports .NeedsGorm}}import (
+{{range .ModelImports}}	"{{.}}"
+{{end}}{{if .NeedsGorm}}
+	"gorm.io/gorm"
+{{end}})
+{{end}}
+{{if .Warnings}}// DO NOT run AutoMigrate on this table: GORM would change these columns,
+// because the model cannot say what they hold.
+{{range .Warnings}}//   - {{.}}
+{{end}}//
+{{end}}{{if .TenantWarnings}}// WARNING: these unique indexes do not start with tenant_id, so a tenant can
+// learn that another tenant holds a value (a 409 on create). They are left as
+// they are; make them (tenant_id, ...) indexes when you can.
+{{range .TenantWarnings}}//   - {{.}}
+{{end}}//
+{{end}}{{if .MissingIndexes}}// The list sorts by created_at, so the table needs this index; without it the
+// server sorts every row of the table (or tenant) for each page. The table is
+// left as it is; run, for example:
+{{range .MissingIndexes}}//   {{.}}
+{{end}}// Then add the index to the gorm tags below: the contract test builds its table
+// from them, fails until it is there, and names the tags to add.
+//
+{{end}}// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
+// fields tagged crud:"write" (create and update) or crud:"create" (create
+// only); validation rules go in the binding tag.
+type {{.Name}} struct {
+{{range .Fields}}{{if .Comment}}	// {{.Comment}}
+{{end}}	{{.Name}} {{.GoType}} `{{.Tag}}`
+{{end}}}
+{{if .TableName}}
+func ({{.Name}}) TableName() string { return {{.TableLit}} }
+{{end}}

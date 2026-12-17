@@ -1,0 +1,15 @@
+package {{.Pkg}}
+
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+{{range .Actions}}
+// {{.}} serves POST /:id/{{.}}. What it changes in row is saved in the same
+// transaction.
+func {{.}}(ctx context.Context, tx *gorm.DB, row *{{$.Name}}) error {
+	// TODO: change row or return an *api.Error.
+	return nil
+}
+{{end}}

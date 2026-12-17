@@ -1,9 +1,12 @@
 ---- MODULE PasswordChange ----
 (* A login with a password while the password is being changed.
 
-   Source: auth/login.go, PasswordLogin and stillSame; the order that
+   A login with a code while the address is being changed has the same steps:
+   read "hash" as the stored address and "password" as the code for it.
+
+   Source: auth/login.go, PasswordLogin, CodeLogin, start and stillSame; the order that
    auth/README.md asks of a password change: store the new hash, then
-   Kit.RevokeUser (auth/session.go, RevokeUser). Source read at e2060cb.
+   Kit.RevokeUser (auth/session.go, RevokeUser). Source read at 22ab835 plus start in login.go.
 
    The login reads the hash (find), spends time in argon2, starts the session
    (Kit.Login), then reads the account again (find) and, unless the hash is

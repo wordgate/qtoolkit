@@ -81,9 +81,10 @@ then all users share one counter: check what it returns first.
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
    password; the same 401 or 422 either way.
 5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
-6. `Login`, then **look the account up again**: if it is gone, or its ID or password hash differ, or the lookup fails,
-   end the new session and answer 401 (500 for the failed lookup), with no token or cookie sent. A password change
-   between the first lookup and `Login` would otherwise leave a session of the old password (see "Changing a password";
+6. `Login`, then **look the account up again**: if it is gone, or its ID, address or password hash differ, or the lookup
+   fails, end the new session and answer 401 or 422 (500 for the failed lookup), with no token or cookie sent. A change of
+   the password or the address between the first lookup and `Login` would otherwise leave a session of the old one, as
+   long as the change ends the sessions after it stored the new value (see "Changing a password";
    `spec/PasswordChange.tla`). So `find` must read the primary database, not a replica. Then `SetCookies` or the body,
    with `Cache-Control: no-store`.
 7. Mail in the background: sending inside the request takes longer than answering without an account.
