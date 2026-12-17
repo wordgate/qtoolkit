@@ -87,3 +87,12 @@ suites:
     cpus: 4
     mem: 1G
     timeout: 20m
+  # The official OpenID tests against auth/oidc/example. A group of its own: it uses fixed ports.
+  # Run it before a release of auth/oidc and after an upgrade of the library.
+  oidc-conformance:
+    run: export GOTOOLCHAIN=go1.26.10; bash auth/oidc/conformance/run.sh
+    needs: [mariadb]
+    group: oidc-conformance
+    mem: 2G
+    cpus: 4
+    timeout: 20m

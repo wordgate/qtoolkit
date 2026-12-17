@@ -214,8 +214,15 @@ func TestSetPassword_FinishesWithoutTheClient(t *testing.T) {
 	})
 }
 
-// ctxStore fails RevokeUser like a database when the context has ended.
+// ctxStore ends no session, like a database, when the context has ended.
 type ctxStore struct{ SessionStore }
+
+func (s ctxStore) Tx(ctx context.Context, fn func(SessionTx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.SessionStore.Tx(ctx, fn)
+}
 
 func (s ctxStore) RevokeUser(ctx context.Context, userID string, now time.Time) error {
 	if err := ctx.Err(); err != nil {

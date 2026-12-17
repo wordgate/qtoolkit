@@ -1,0 +1,139 @@
+{
+  "alias": "qtoolkit",
+  "description": "qtoolkit auth/oidc",
+  "server": {
+    "discoveryUrl": "https://localhost.emobix.co.uk:9443/.well-known/openid-configuration"
+  },
+  "client": {
+    "client_id": "basic",
+    "client_secret": "basic-example-secret"
+  },
+  "client2": {
+    "client_id": "basic2",
+    "client_secret": "basic2-example-secret"
+  },
+  "client_secret_post": {
+    "client_id": "post",
+    "client_secret": "post-example-secret"
+  },
+  "browser": [
+    {
+      "match": "https://localhost.emobix.co.uk:9443/authorize*",
+      "tasks": [
+        {
+          "task": "Sign in or continue",
+          "optional": true,
+          "match": "https://localhost.emobix.co.uk:9443/signin*",
+          "commands": [
+            [
+              "wait",
+              "xpath",
+              "//*",
+              10,
+              "Sign in|Continue to",
+              "update-image-placeholder-optional"
+            ],
+            [
+              "text",
+              "name",
+              "user",
+              "jane",
+              "optional"
+            ],
+            [
+              "text",
+              "name",
+              "password",
+              "secret",
+              "optional"
+            ],
+            [
+              "click",
+              "id",
+              "signin",
+              "optional"
+            ]
+          ]
+        },
+        {
+          "task": "Continue",
+          "optional": true,
+          "match": "https://localhost.emobix.co.uk:9443/signin*",
+          "commands": [
+            [
+              "wait",
+              "id",
+              "continue",
+              10
+            ],
+            [
+              "click",
+              "id",
+              "continue"
+            ]
+          ]
+        },
+        {
+          "task": "Back at the suite",
+          "match": "*/test/*/callback*",
+          "commands": [
+            [
+              "wait",
+              "id",
+              "submission_complete",
+              10
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "override": {
+    "oidcc-ensure-registered-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://localhost.emobix.co.uk:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Error page",
+              "match": "https://localhost.emobix.co.uk:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "redirect_uri",
+                  "update-image-placeholder-optional"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-ensure-request-object-with-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://localhost.emobix.co.uk:9443/authorize*",
+          "tasks": [
+            {
+              "task": "Error page",
+              "match": "https://localhost.emobix.co.uk:9443/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "redirect_uri",
+                  "update-image-placeholder-optional"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

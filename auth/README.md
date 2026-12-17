@@ -2,7 +2,7 @@
 
 One auth kit for all services: passwords, e-mail codes, rotating sessions, access tokens, login limits and Gin
 middleware. Social login, TOTP and Casbin are separate modules (`auth/social`, `auth/totp`, `auth/authz`), and the
-MariaDB session store is `auth/gormstore`.
+MariaDB session store is `auth/gormstore`. `auth/oidc` makes the service an OpenID provider for other programs.
 
 An issuing service signs short access tokens (JWT, ES256) and keeps sessions behind a `SessionStore`. Other services
 only verify, with the issuer's JWKS. Configuration is read from viper under `auth.*`: see `auth_config.yml`.
@@ -170,7 +170,7 @@ func changePassword(ctx context.Context, userID, newPassword string) error {
 	if err := users.SetPasswordHash(ctx, userID, hash); err != nil { // first
 		return err
 	}
-	return kit.RevokeUser(context.WithoutCancel(ctx), userID) // then: every session ends, also if the client has hung up
+	return kit.RevokeUser(ctx, userID) // then: every session ends, also if the client has hung up
 }
 ```
 
@@ -195,7 +195,7 @@ auth.SendInBackground(ctx, mailTo(in.Email, code), in.Email, code) // to the new
 err := emailCodes.Check(ctx, key(u, in.Email), c.ClientIP(), in.Code)
 res := db.WithContext(ctx).Model(&User{}).
 	Where("id = ? AND email = ? AND password_hash = ?", u.ID, u.Email, u.PasswordHash).Update("email", in.Email)
-err = kit.RevokeUser(context.WithoutCancel(ctx), u.ID)
+err = kit.RevokeUser(ctx, u.ID)
 ```
 
 1. **Ask for the password again**, and count it like a login: `limiter.Attempt` on the stored login, `CheckPassword`,
@@ -213,8 +213,7 @@ err = kit.RevokeUser(context.WithoutCancel(ctx), u.ID)
    code is accepted twice within 10 seconds. No row changed means a 422, as for a wrong code. An account whose login is its address
    changes both columns in this statement.
 6. **End the sessions after the new address is stored**, also when the `UPDATE` returned an error (it may be stored all the
-   same), and do not ignore an error of `RevokeUser`. Call it with `context.WithoutCancel(ctx)`: when the client hangs up
-   right after the `UPDATE`, the request's context ends, and the old sessions must end all the same. In the other order a
+   same), and do not ignore an error of `RevokeUser`. It finishes also when the client has hung up. In the other order a
    login with a code from the old mailbox could start a session in between and keep it. In this order the handlers notice
    the change (`AddressMoves` in `spec/PasswordReset.tla`), and every login and password code that went to the old address
    is dead, as long as `find` returns `Email` and `store` compares it.

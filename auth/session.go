@@ -120,16 +120,17 @@ func (k *Kit) Refresh(ctx context.Context, token string) (Tokens, error) {
 }
 
 // Revoke ends a session. The kit's Required and Optional refuse its access token at
-// once; a service that only verifies accepts it until it expires.
+// once; a service that only verifies accepts it until it expires. It does not stop
+// when ctx ends: a client that hangs up must not keep its session alive.
 func (k *Kit) Revoke(ctx context.Context, sessionID string) error {
-	return k.store.Tx(ctx, func(tx SessionTx) error { return tx.Revoke(sessionID, k.now()) })
+	return k.store.Tx(context.WithoutCancel(ctx), func(tx SessionTx) error { return tx.Revoke(sessionID, k.now()) })
 }
 
 // RevokeUser ends all sessions of a user. After a password change, call it once
 // the new password is stored: a login with the old one can start a session
-// until then.
+// until then. Like Revoke it does not stop when ctx ends.
 func (k *Kit) RevokeUser(ctx context.Context, userID string) error {
-	return k.store.RevokeUser(ctx, userID, k.now())
+	return k.store.RevokeUser(context.WithoutCancel(ctx), userID, k.now())
 }
 
 func (k *Kit) tokens(s Session, refresh string, now time.Time) (Tokens, error) {

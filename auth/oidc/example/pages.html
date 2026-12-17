@@ -1,0 +1,26 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Example accounts</title>
+<style>body{font:16px system-ui;max-width:24rem;margin:4rem auto;padding:0 1rem}label,input,button{display:block;margin:.5rem 0}form{margin:1rem 0}</style>{{end}}
+
+{{define "signin"}}{{template "head"}}<h1>Sign in</h1>
+{{if .Wrong}}<p role="alert">Wrong name or password.</p>{{end}}
+<form method="post" action="/signin?request={{.Request}}&amp;user_code={{.Code}}">
+<label>Name <input name="user" value="{{.User}}" autocomplete="username"></label>
+<label>Password <input name="password" type="password" autocomplete="current-password"></label>
+<button id="signin">Sign in</button></form>{{end}}
+
+{{define "continue"}}{{template "head"}}<h1>Continue to {{.Client}}?</h1>
+<p>It gets: {{range .Scopes}}{{.}} {{end}}</p>
+<form method="post" action="/signin/approve?request={{.Request}}"><button id="continue">Continue</button></form>
+<form method="post" action="/signin/deny?request={{.Request}}"><button id="cancel">Cancel</button></form>
+<form method="post" action="/signout"><button id="signout">Sign out everywhere</button></form>{{end}}
+
+{{define "code"}}{{template "head"}}<h1>Connect a program</h1>
+<form action="/device"><label>Code <input name="user_code" autocomplete="off"></label><button id="next">Next</button></form>{{end}}
+
+{{define "device"}}{{template "head"}}<h1>Connect {{.Client}}?</h1>
+<p>Only if you started it yourself and it shows the code {{.Code}}. It gets: {{range .Scopes}}{{.}} {{end}}</p>
+<form method="post" action="/device/approve?user_code={{.Code}}"><button id="connect">Connect</button></form>
+<form method="post" action="/device/deny?user_code={{.Code}}"><button id="cancel">Cancel</button></form>{{end}}
+
+{{define "message"}}{{template "head"}}<p id="message">{{.}}</p>{{end}}

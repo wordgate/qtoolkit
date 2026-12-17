@@ -41,6 +41,7 @@ Keys are `<module>.*`, except:
 | `asynq` | `asynq.*`; the connection from `redis.*` |
 | `riverqueue` | `river.*`; the service passes the pool, usually from `pg` |
 | `slogger` | `slog.*` |
+| `auth/oidc` | `auth.oidc.*`; the issuer and the session lifetime from `auth.*` |
 | `exchange` | `exchange_rate.*` |
 | `openai/filesearch` | `openai.filesearch.*` → `ai.providers.openai.*` |
 

@@ -1,0 +1,55 @@
+# OpenID Provider Configuration Template
+# Add this to your main config.yml file. auth.issuer and auth.session_ttl are shared with the auth kit.
+
+auth:
+  # The public https origin of this service, without a path (required). http only on a loopback host.
+  issuer: "https://accounts.example.com"
+  # How long a program with offline_access stays signed in, counted from the sign-in (default: 720h)
+  session_ttl: "720h"
+
+  oidc:
+    # The sign-in page, opened as <login_url>?request=<id> (required)
+    login_url: "https://accounts.example.com/signin"
+    # The page for device codes, opened as <device_url>?user_code=<code>. Required if a client has device: true
+    device_url: "https://accounts.example.com/device"
+
+    # The key that signs, and every key that still verifies (required). Not the keys of auth.keys: these are RSA.
+    # Rotation takes three deployments, each finished on every instance before the next:
+    #   1. add the new key to keys
+    #   2. switch signing_key to it
+    #   3. after 10 minutes, remove the old key
+    # Generate a key: openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048
+    signing_key: "2026-12"
+    keys:
+      - kid: "2026-12"
+        private_key: "YOUR_RS256_PRIVATE_KEY_PEM"
+
+    # The programs that may sign people in (required)
+    clients:
+      - id: "laptop"
+        # Shown to the person on the sign-in page
+        name: "Shared laptop"
+        # Exact. A program on the person's computer registers a loopback address, which then matches on any port.
+        redirect_uris: ["http://127.0.0.1/callback"]
+        # What the program may ask for; anything else is dropped. A trailing * matches any non-empty rest.
+        scopes: ["openid", "email", "org:*"]
+        # A new sign-in for every request, for shared computers
+        reauthenticate: true
+      - id: "cli"
+        name: "Command line"
+        redirect_uris: ["http://127.0.0.1/callback"]
+        # offline_access: the program gets refresh tokens
+        scopes: ["openid", "email", "offline_access"]
+        # May use device codes
+        device: true
+        # A further audience of its access tokens: what Provider.Required checks
+        audience: "api"
+      - id: "web"
+        name: "Web application"
+        redirect_uris: ["https://app.example.com/callback"]
+        scopes: ["openid", "email"]
+        # Only for a server that can keep a secret: printf %s "$SECRET" | sha256sum
+        secret_sha256: "YOUR_SECRET_SHA256_HEX"
+
+# Security Notes:
+# - Never commit real private keys or secrets to version control

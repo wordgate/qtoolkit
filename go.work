@@ -9,6 +9,7 @@ use (
 	./auth
 	./auth/authz
 	./auth/gormstore
+	./auth/oidc
 	./auth/social
 	./auth/totp
 	./aws/cloudwatch

@@ -290,6 +290,41 @@ func TestLogout_AppWithBodyOrBearer(t *testing.T) {
 	assert.True(t, revoked(t, k, p2.SessionID), "an access token alone ends its session")
 }
 
+// Somebody who signs out and closes the page at once, or loses the connection, is
+// signed out all the same.
+func TestEndings_ClientHangsUp(t *testing.T) {
+	access, refresh := cookieNames("")
+	gone, hangUp := context.WithCancel(context.Background())
+	hangUp()
+	logout := func(name string, value func(Tokens) string) func(*testing.T, *Kit, http.Handler, Tokens, Principal) {
+		return func(t *testing.T, _ *Kit, h http.Handler, tokens Tokens, _ Principal) {
+			r := httptest.NewRequestWithContext(gone, "POST", "http://example.com/auth/logout", nil)
+			r.AddCookie(&http.Cookie{Name: name, Value: value(tokens)})
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			assert.Equal(t, 200, w.Code, w.Body.String())
+		}
+	}
+	for name, end := range map[string]func(*testing.T, *Kit, http.Handler, Tokens, Principal){
+		"logout with the refresh token": logout(refresh, func(t Tokens) string { return t.RefreshToken }),
+		"logout with the access token":  logout(access, func(t Tokens) string { return t.AccessToken }),
+		"Revoke": func(t *testing.T, k *Kit, _ http.Handler, _ Tokens, p Principal) {
+			assert.NoError(t, k.Revoke(gone, p.SessionID))
+		},
+		"RevokeUser": func(t *testing.T, k *Kit, _ http.Handler, _ Tokens, p Principal) {
+			assert.NoError(t, k.RevokeUser(gone, p.UserID))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, store, _, h := httpKit(t, nil)
+			tokens, p := login(t, k)
+			k.store = ctxStore{store}
+			end(t, k, h, tokens, p)
+			assert.True(t, revoked(t, k, p.SessionID))
+		})
+	}
+}
+
 func TestLogout_NoSessionStillSucceeds(t *testing.T) {
 	_, _, _, h := httpKit(t, nil)
 	_, r := cookieNames("")

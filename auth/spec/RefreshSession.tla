@@ -3,9 +3,9 @@
    while somebody revokes it.
 
    Source: auth/session.go, Refresh (lines 83-121), Revoke and RevokeUser (lines
-   124-133); auth/store.go, the contract; auth/gormstore/store.go, Tx,
+   122-134); auth/store.go, the contract; auth/gormstore/store.go, Tx,
    LockByToken, MarkUsed, AddToken, Revoke and RevokeUser.
-   Source read at d9d0b81.
+   Source read at 8ec9029.
 
    A refresh takes these steps:
    - Arrive: read the clock, before anything can make the request wait. The

@@ -192,9 +192,10 @@ func (k *Kit) logout(cop *http.CrossOriginProtection) gin.HandlerFunc {
 	}
 }
 
+// revokeByRefreshToken does not stop when ctx ends, like Revoke.
 func (k *Kit) revokeByRefreshToken(ctx context.Context, token string) error {
 	hash := sha256.Sum256([]byte(token))
-	return k.store.Tx(ctx, func(tx SessionTx) error {
+	return k.store.Tx(context.WithoutCancel(ctx), func(tx SessionTx) error {
 		s, _, err := tx.LockByToken(hash)
 		if err != nil || s == nil {
 			return err

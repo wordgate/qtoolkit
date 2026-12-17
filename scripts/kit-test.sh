@@ -5,7 +5,7 @@
 # QTOOLKIT_TEST_DSN and QTOOLKIT_TEST_REDIS yourself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ALL="api db mail crud tenant auth auth/gormstore auth/social auth/totp auth/authz qt example"
+ALL="api db mail crud tenant auth auth/gormstore auth/social auth/totp auth/authz auth/oidc qt example"
 mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%/}"); shift; done
 [ ${#mods[@]} -gt 0 ] || for m in $ALL; do [ -f "$m/go.mod" ] && mods+=("$m"); done
 

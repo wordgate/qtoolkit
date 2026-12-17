@@ -1,0 +1,14 @@
+# TLC matrix for DeviceCode.tla.
+spec DeviceCode.tla
+symmetry Perms
+check INVARIANTS TypeOK IssuedOnce NeverAfterDenyOrExpiry SlowDownChangesNothing EarlyIsSlow OneDecision
+reach Slowed | one poller
+reach ApprovedButExpired | one poller
+reach ApprovedAfterPeek | one poller
+reach BothSayTake | two pollers
+reach IssuedAfterFailure | failures
+run one poller | Pollers={p1} Interval=2 Expiry=5 MaxTime=7 Failures=0
+run two pollers | Pollers={p1,p2} Interval=2 Expiry=4 MaxTime=5 Failures=0
+run no interval | Pollers={p1,p2} Interval=0 Expiry=2 MaxTime=3 Failures=0
+run failures | Pollers={p1,p2} Interval=1 Expiry=3 MaxTime=4 Failures=2
+run three pollers | Pollers={p1,p2,p3} Interval=1 Expiry=2 MaxTime=3 Failures=0

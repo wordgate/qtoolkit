@@ -1,0 +1,78 @@
+# Bugs that the properties of DeviceCode.tla must catch. For mutate.py.
+
+mutation an approved code is looked at before the expiry, as the library does
+detects NeverAfterDenyOrExpiry
+only one poller
+-                 ELSE IF time >= Expiry THEN "expired"
++                 ELSE IF state = "approved" THEN "take"
++                 ELSE IF time >= Expiry THEN "expired"
+
+mutation the code is taken by what the unlocked read said
+detects IssuedOnce
+only no interval
+-   /\ LET a == Answer(at[p]) IN
++   /\ LET a == peek[p] IN
+
+mutation the code is not taken out of use
+detects IssuedOnce
+only one poller
+-      /\ state' = IF a = "take" /\ ~Wait(p, a) THEN "used" ELSE state
++      /\ state' = state
+
+mutation a denied code can still be approved
+detects OneDecision
+only one poller
+- Approve ==
+-   /\ Open
++ Approve ==
++   /\ now < Expiry /\ state # "used"
+
+mutation an approved code can still be denied
+detects OneDecision
+only one poller
+- Deny ==
+-   /\ Open
++ Deny ==
++   /\ now < Expiry /\ state # "used"
+
+mutation a poll that is too early counts as a poll
+detects SlowDownChangesNothing
+only one poller
+-      /\ last' = IF a = "slow" \/ Wait(p, a) THEN last ELSE at[p]
++      /\ last' = IF Wait(p, a) THEN last ELSE at[p]
+
+mutation the interval is one step too long
+detects SlowDownChangesNothing
+only one poller
+- Answer(time) == IF TooSoon(time, last) THEN "slow"
++ Answer(time) == IF TooSoon(time, last) \/ (last # Never /\ time = last + Interval) THEN "slow"
+
+mutation a denied code is treated as approved
+detects NeverAfterDenyOrExpiry
+only one poller
+-                 ELSE IF state \in {"denied", "used"} THEN "refused"
++                 ELSE IF state = "used" THEN "refused"
+
+mutation the code can be used at the moment it expires
+detects NeverAfterDenyOrExpiry
+only one poller
+-                 ELSE IF time >= Expiry THEN "expired"
++                 ELSE IF time > Expiry THEN "expired"
+
+mutation a step outside the protocol
+detects TypeOK
+only one poller
+-   /\ state' = "denied"
++   /\ state' = "closed"
+
+mutation a poll that is too early is answered like any other
+detects EarlyIsSlow
+only one poller
+- TooSoon(time, before) == before # Never /\ time < before + Interval
++ TooSoon(time, before) == FALSE
+
+mutation the interval is one step too short
+detects EarlyIsSlow
+only one poller
+- TooSoon(time, before) == before # Never /\ time < before + Interval
++ TooSoon(time, before) == before # Never /\ time + 1 < before + Interval

@@ -1,0 +1,81 @@
+# Bugs that the properties of GrantApproval.tla must catch. For mutate.py.
+
+mutation the browser's session is not read again
+detects NoGrantAfterRevoke
+only one approval
+-   /\ Go(a, IF s1 THEN "checked" ELSE "undo")
++   /\ Go(a, "checked")
+
+mutation the second read comes before the session is created
+detects NoGrantAfterRevoke
+only one approval
+-   /\ apc[a] = "read"
+-   /\ s2' = [s2 EXCEPT ![a] = "live"]
+-   /\ Go(a, "created")
+-   /\ UNCHANGED <<s1, request, rpc, peek, bounds, history>>
+- 
+- ApCheck(a) ==
+-   /\ apc[a] = "created"
+-   /\ Go(a, IF s1 THEN "checked" ELSE "undo")
++   /\ apc[a] = "created"
++   /\ s2' = [s2 EXCEPT ![a] = "live"]
++   /\ Go(a, "checked")
++   /\ UNCHANGED <<s1, request, rpc, peek, bounds, history>>
++ 
++ ApCheck(a) ==
++   /\ apc[a] = "read"
++   /\ Go(a, IF s1 THEN "created" ELSE "undo")
+
+mutation the grant is attached without looking at the request
+detects OneGrant
+only two approvals
+-   /\ IF Open THEN granted' = a /\ Go(a, "done")
++   /\ IF TRUE THEN granted' = a /\ Go(a, "done")
+
+mutation the grant is attached although the person denied
+detects DenyHolds
+only one approval
+-   /\ IF Open THEN granted' = a /\ Go(a, "done")
++   /\ IF granted = None THEN granted' = a /\ Go(a, "done")
+
+mutation the session of a refused approval lives on
+detects OneGrant
+only one approval
+-   /\ s2' = [s2 EXCEPT ![a] = "dead"]
++   /\ s2' = s2
+
+mutation the code is consumed by what the unlocked read showed
+detects CodeOnce
+only two redeemers
+-   /\ To(r, IF used THEN "reuse" ELSE "tokens")
++   /\ To(r, IF peek[r] THEN "reuse" ELSE "tokens")
+
+mutation the code is not marked as used
+detects CodeOnce
+only two redeemers
+-   /\ used' = TRUE
++   /\ used' = used
+
+mutation a used code is refused and the grant lives on
+detects ReuseEndsGrant
+only two redeemers
+-   /\ To(r, IF used THEN "reuse" ELSE "tokens")
++   /\ To(r, IF used THEN "refused" ELSE "tokens")
+
+mutation a grant that could not be ended is answered as a refusal
+detects ReuseEndsGrant
+only two redeemers
+-   /\ To(r, "unavailable")
++   /\ To(r, "refused")
+
+mutation a step outside the protocol
+detects TypeOK
+only one approval
+-   /\ To(r, IF s2[granted] = "live" THEN "read" ELSE "refused")
++   /\ To(r, IF s2[granted] = "live" THEN "approved" ELSE "refused")
+
+mutation the code exchange does not read the grant's session
+detects NoTokensAfterEnd
+only one approval
+-   /\ To(r, IF s2[granted] = "live" THEN "read" ELSE "refused")
++   /\ To(r, "read")

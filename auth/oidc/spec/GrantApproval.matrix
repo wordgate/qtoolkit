@@ -1,0 +1,13 @@
+# TLC matrix for GrantApproval.tla.
+spec GrantApproval.tla
+check INVARIANTS TypeOK NoGrantAfterRevoke CodeOnce NoTokensAfterEnd ReuseEndsGrant OneGrant DenyHolds
+reach RevokedBeforeCheck | one approval
+reach RevokedAfterCreate | one approval
+reach SecondApproval | two approvals
+reach DeniedMeanwhile | one approval
+reach BothReadUnused | two redeemers
+run one approval | Approvers={a1} Redeemers={r1} Crashes=0 Failures=0
+run two approvals | Approvers={a1,a2} Redeemers={r1} Crashes=0 Failures=0
+run two redeemers | Approvers={a1} Redeemers={r1,r2} Crashes=0 Failures=1
+run three redeemers | Approvers={a1} Redeemers={r1,r2,r3} Crashes=0 Failures=2
+run crashes | Approvers={a1,a2} Redeemers={r1,r2} Crashes=2 Failures=1

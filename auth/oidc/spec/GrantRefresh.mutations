@@ -1,0 +1,88 @@
+# Bugs that the properties of GrantRefresh.tla must catch. For mutate.py.
+
+mutation the decision is taken on the unlocked read
+detects OneFirstUse
+only requests=2
+- Row(r) == used[tok[r]]
++ Row(r) == peek[r]
+
+mutation the session is never read
+detects NoRefreshAfterRevoke
+only requests=1
+-   /\ ~dead
+-   /\ pc' = [pc EXCEPT ![r] = "read"]
++   /\ pc' = [pc EXCEPT ![r] = "read"]
+
+mutation the window is judged by the time under the lock, not by the arrival
+detects HonestRetrySucceeds
+only requests=1
+- InWindow(r) == at[r] <= Row(r) + Window
++ InWindow(r) == now <= Row(r) + Window
+
+mutation the window ends one step early
+detects HonestRetrySucceeds
+only requests=1
+- InWindow(r) == at[r] <= Row(r) + Window
++ InWindow(r) == at[r] < Row(r) + Window
+
+mutation the window ends one step late
+detects LateReuseEndsGrant
+only requests=1
+- InWindow(r) == at[r] <= Row(r) + Window
++ InWindow(r) == at[r] <= Row(r) + Window + 1
+
+mutation the first use is stamped with the arrival, before the wait for the lock
+detects HonestRetrySucceeds
+only requests=2
+-   /\ used' = [used EXCEPT ![tok[r]] = now]
++   /\ used' = [used EXCEPT ![tok[r]] = at[r]]
+
+mutation a grant that could not be ended is answered as a refusal
+detects LateReuseEndsGrant
+only requests=1
+-   /\ failures' = failures + 1
+-   /\ Forget(r)
+-   /\ UNCHANGED <<now, store, known, firsts, first, bad>>
+- 
+- Answer(r) ==
++   /\ failures' = failures + 1
++   /\ bad' = bad \cup Refusal(r, ~dead)
++   /\ Forget(r)
++   /\ UNCHANGED <<now, store, known, firsts, first>>
++ 
++ Answer(r) ==
+
+mutation a late reuse is refused and the grant lives on
+detects LateReuseEndsGrant
+only requests=1
+-   /\ dead' = TRUE
+-   /\ bad' = bad \cup Refusal(r, ~dead') \cup (IF late[r] THEN {} ELSE {"honest request refused"})
++   /\ dead' = dead
++   /\ bad' = bad \cup Refusal(r, ~dead') \cup (IF late[r] THEN {} ELSE {"honest request refused"})
+
+mutation a first use does not mark the token
+detects OneFirstUse
+only requests=1
+-   /\ used' = [used EXCEPT ![tok[r]] = now]
++   /\ used' = used
+
+mutation every reuse marks the token again, so the window slides
+detects LateReuseEndsGrant
+only three answers
+-   /\ Issue(r)
+-   /\ UNCHANGED <<now, dead, used, at, peek, known, failures, late, tooLate, firsts, first>>
++   /\ used' = [used EXCEPT ![tok[r]] = now]
++   /\ Issue(r)
++   /\ UNCHANGED <<now, dead, at, peek, known, failures, late, tooLate, firsts, first>>
+
+mutation the answer carries a token that was not stored
+detects AnswerWorks
+only requests=1
+-             /\ next' = next + 1
++             /\ next' = next
+
+mutation a token beyond the bound
+detects TypeOK
+only requests=1
+- Issue(r) == /\ next <= MaxToken
++ Issue(r) == /\ TRUE

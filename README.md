@@ -7,6 +7,7 @@ This directory contains reusable modules for the WordGate platform. Before using
 - [`api`](api), [`crud`](crud) and [`qt`](qt): CRUD endpoints from a model and a short declaration, with generated files and tests.
 - [`tenant`](tenant): one tenant per row, enforced under GORM for every request.
 - [`auth`](auth): passwords, e-mail codes, sessions, social login and Gin middleware.
+- [`auth/oidc`](auth/oidc): makes such a service an OpenID provider, "sign in with our account" for other programs.
 
 [`example`](example) is a small service on all of them: copy from it.
 

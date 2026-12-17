@@ -162,7 +162,7 @@ A code is good for 10 minutes; asking again in that time mails the same one. Fiv
 - A code for another purpose is another prefix: `codes.WithPrefix("password:")`.
 - `SetTrustedProxies` is `nil` without a proxy, or else the addresses of the proxies. Never leave the call out.
 - Guard routes with `kit.Required()`. `kit.Verifier.Required()` accepts the tokens of ended sessions for up to 10 minutes.
-- Changing a password while signed in: check the old one (`limiter.Attempt`, `auth.CheckPassword`, `limiter.Succeeded`), store the new hash, **then** `kit.RevokeUser(context.WithoutCancel(ctx), userID)`, so that a client that hangs up leaves no old session, and return its error.
+- Changing a password while signed in: check the old one (`limiter.Attempt`, `auth.CheckPassword`, `limiter.Succeeded`), store the new hash, **then** `kit.RevokeUser(ctx, userID)`, and return its error.
 - Changing the e-mail address: follow "Changing the e-mail address" in the auth README, all six points.
 - Any other mail that a request causes goes through `auth.SendInBackground`, with the address and the link or code as secrets.
 - Other things a user can do too often: `limiter.Allow(ctx, "invite:"+userID, 20, 24*time.Hour)`.

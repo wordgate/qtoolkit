@@ -1,0 +1,17 @@
+# TLC matrix for GrantRefresh.tla. Time is in abstract steps: only the order of
+# arrivals, first uses and the end of the window matters.
+spec GrantRefresh.tla
+symmetry Perms
+check INVARIANTS TypeOK NoRefreshAfterRevoke LateReuseEndsGrant HonestRetrySucceeds OneFirstUse AnswerWorks
+reach RetriedAfterLoss | requests=1
+reach LateReuse | requests=1
+reach WaitedPastWindow | requests=1
+reach IssuedWhileDead | requests=1
+reach BothReadUnused | requests=2
+run requests=1 | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=2
+# Three answers for one token: a window that slides shows only at the third.
+run three answers | Requests={r1} Window=1 MaxTime=3 MaxToken=3 Failures=0
+run requests=2 | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=0
+run requests=2 failures | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=1
+run requests=2 no window | Requests={r1,r2} Window=0 MaxTime=2 MaxToken=2 Failures=0
+run requests=3 | Requests={r1,r2,r3} Window=1 MaxTime=2 MaxToken=2 Failures=0
