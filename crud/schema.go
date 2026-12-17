@@ -126,11 +126,11 @@ func (m *mounted[T]) equals(ctx context.Context, f *schema.Field, s string) (cla
 	}
 	row := new(T)
 	value(ctx, f, row).Set(v.Elem())
-	return m.same(ctx, f, row), nil
+	return m.matches(ctx, f, row), nil
 }
 
-// same matches the rows that have row's value in column f.
-func (m *mounted[T]) same(ctx context.Context, f *schema.Field, row *T) clause.Expression {
+// matches selects the rows that have row's value in column f.
+func (m *mounted[T]) matches(ctx context.Context, f *schema.Field, row *T) clause.Expression {
 	v, _ := f.ValueOf(ctx, reflect.ValueOf(row).Elem())
 	return clause.Eq{Column: column(f.DBName), Value: v}
 }

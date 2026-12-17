@@ -31,6 +31,7 @@ type widget struct {
 	Mode   string   `json:"mode" gorm:"size:20;not null;default:auto" crud:"write" binding:"oneof=auto manual"`
 	Qty    int      `json:"qty" gorm:"not null;default:0" crud:"write"`
 	Limit  *int     `json:"limit" gorm:"not null;default:5" crud:"write"`
+	Hint   *string  `json:"hint" gorm:"size:20;default:none" crud:"write"`
 	Labels []string `json:"labels" gorm:"serializer:json" crud:"write"`
 	Active bool     `json:"active" gorm:"not null;default:false"`
 	Owner  string   `json:"owner" gorm:"size:20;not null;default:''" crud:"create"`
