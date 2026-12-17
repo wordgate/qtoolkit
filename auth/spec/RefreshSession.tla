@@ -30,7 +30,9 @@
      one session, and a revoke by session or by user, then exclude each other.
    - What it returns was read after the lock was granted, not from an older
      snapshot.
-   - Revoke and RevokeUser write that same row, so they wait for the lock.
+   - Revoke and RevokeUser write that same row, so they wait for the lock. A
+     RevokeUser that a deadlock rolls back wrote nothing; its repetition is the
+     one step of this model.
    - Tx commits when fn returns nil and reports a failed commit as an error.
 
    Assumptions: the instances' clocks agree; if they differ, the window is

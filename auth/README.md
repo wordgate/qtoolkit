@@ -144,6 +144,7 @@ func changePassword(ctx context.Context, userID, newPassword string) error {
 }
 ```
 
+An error from `RevokeUser` means that the old sessions are still alive, so never ignore it: report it or try again.
 Call `kit.Login` afterwards if the user should stay signed in on this device. `RequireLive` makes the end immediate.
 
 ## Verifying service
@@ -191,6 +192,10 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 
 A refresh token works once. A retry within 10 seconds after its first use (the response was lost, two tabs) gets a new
 token; used later, it revokes the whole session.
+
+Sessions are never deleted by themselves: run `gormstore`'s `Purge(ctx, before)` from a job now and then. It deletes the
+sessions that expired before `before`. The server's `binlog_format` must not be `STATEMENT` (MariaDB's default, `MIXED`,
+is fine): Purge runs at READ COMMITTED, and MariaDB refuses such writes with statement-based logging.
 
 ## Key rotation
 
