@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wordgate/qtoolkit/api"
 )
 
 func pemKey(t *testing.T, k any) string {
@@ -318,4 +320,94 @@ func TestSign_ClaimsAndHeader(t *testing.T) {
 	assert.EqualValues(t, now.Add(10*time.Minute).Unix(), c["exp"])
 	assert.Equal(t, "https://accounts.example.com", c["iss"])
 	assert.Equal(t, "example", c["aud"])
+}
+
+func jwksServer(t *testing.T, h http.HandlerFunc) string {
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func remoteVerifier(t *testing.T, url string) *Verifier {
+	t.Helper()
+	setConfig(t, map[string]any{"issuer": "https://accounts.example.com", "audience": "example", "jwks_url": url})
+	v, err := NewVerifier()
+	require.NoError(t, err)
+	return v
+}
+
+func TestRemote_UnreachableIs503(t *testing.T) {
+	old := jwksTimeout
+	jwksTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { jwksTimeout = old })
+
+	a := keySpec{"a", newECKey(t)}
+	tok := mustKeys(t, issuerConfig(t, "a", a)).mustSign(t, principal(), time.Now())
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+
+	cases := map[string]string{
+		"connection refused": deadURL,
+		"http 500": jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}),
+		"timeout": jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}),
+	}
+	for name, url := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := remoteVerifier(t, url)
+			start := time.Now()
+			_, err := v.Verify(context.Background(), tok)
+			var e *api.Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, http.StatusServiceUnavailable, e.Code)
+			assert.Less(t, time.Since(start), 3*time.Second)
+		})
+	}
+}
+
+func TestRemote_BadTokensStay401(t *testing.T) {
+	a := keySpec{"a", newECKey(t)}
+	url := jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &a.key.PublicKey, KeyID: "a", Algorithm: "ES256", Use: "sig"}}})
+	})
+	v := remoteVerifier(t, url)
+	wrongKey := mustKeys(t, issuerConfig(t, "a", keySpec{"a", newECKey(t)})).mustSign(t, principal(), time.Now())
+	unknownKID := mustKeys(t, issuerConfig(t, "z", keySpec{"z", newECKey(t)})).mustSign(t, principal(), time.Now())
+	for name, raw := range map[string]string{"signature from another key": wrongKey, "unknown kid": unknownKID} {
+		t.Run(name, func(t *testing.T) {
+			_, err := v.Verify(context.Background(), raw)
+			var e *api.Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, http.StatusUnauthorized, e.Code)
+		})
+	}
+}
+
+func TestRemote_CachedKeysSurviveOutage(t *testing.T) {
+	a := keySpec{"a", newECKey(t)}
+	var down atomic.Bool
+	url := jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &a.key.PublicKey, KeyID: "a", Algorithm: "ES256", Use: "sig"}}})
+	})
+	v := remoteVerifier(t, url)
+	tok := mustKeys(t, issuerConfig(t, "a", a)).mustSign(t, principal(), time.Now())
+	_, err := v.Verify(context.Background(), tok)
+	require.NoError(t, err)
+	down.Store(true)
+	_, err = v.Verify(context.Background(), tok)
+	require.NoError(t, err)
 }
