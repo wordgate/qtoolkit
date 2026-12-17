@@ -2,35 +2,25 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"net"
 	"net/http/httptest"
-	"net/textproto"
-	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/go-sql-driver/mysql"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wordgate/qtoolkit/auth"
+	"github.com/wordgate/qtoolkit/auth/authtest"
 	"github.com/wordgate/qtoolkit/crud/crudtest"
 	"github.com/wordgate/qtoolkit/db"
 	"github.com/wordgate/qtoolkit/example/internal/access"
 	"github.com/wordgate/qtoolkit/example/internal/course"
+	"github.com/wordgate/qtoolkit/mail/mailtest"
 	"github.com/wordgate/qtoolkit/tenant"
 	"gorm.io/gorm"
 )
@@ -44,46 +34,6 @@ var redisAddr = sync.OnceValue(func() string {
 	return m.Addr()
 })
 
-// mails gets every mail that the service sends to the server of mailPort.
-var mails = make(chan string, 10)
-
-// mailPort starts an SMTP server for this run.
-var mailPort = sync.OnceValue(func() int {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
-	}
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go receive(textproto.NewConn(conn))
-		}
-	}()
-	return ln.Addr().(*net.TCPAddr).Port
-})
-
-func receive(c *textproto.Conn) {
-	defer c.Close()
-	_ = c.PrintfLine("220 ready")
-	for {
-		line, err := c.ReadLine()
-		if err != nil {
-			return
-		}
-		if line != "DATA" {
-			_ = c.PrintfLine("250 ok")
-			continue
-		}
-		_ = c.PrintfLine("354 go on")
-		mail, _ := c.ReadDotBytes()
-		mails <- string(mail)
-		_ = c.PrintfLine("250 ok")
-	}
-}
-
 type app struct {
 	t *testing.T
 	r *gin.Engine
@@ -94,28 +44,11 @@ type app struct {
 // Rows stay between tests: each uses its own tenants and users.
 func start(t *testing.T) *app {
 	gin.SetMode(gin.TestMode)
-	var name string
-	require.NoError(t, crudtest.DB(t).Raw("SELECT DATABASE()").Scan(&name).Error)
-	cfg, err := mysql.ParseDSN(os.Getenv("QTOOLKIT_TEST_DSN"))
-	require.NoError(t, err)
-	cfg.DBName = name
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(t, err)
-
-	viper.Set("database.dsn", cfg.FormatDSN())
-	viper.Set("redis.addr", redisAddr())
-	viper.Set("auth.code_secret", base64.StdEncoding.EncodeToString(make([]byte, 32)))
-	viper.Set("mail.send_from", "login@example.com")
-	viper.Set("mail.smtp_host", "127.0.0.1")
-	viper.Set("mail.smtp_port", mailPort())
+	authtest.Configure(t)
+	mailtest.Configure(t)
 	viper.Set("auth.trusted_origins", []string{"https://app.example.com"})
-	viper.Set("auth.issuer", "https://example.com")
-	viper.Set("auth.audience", "example")
-	viper.Set("auth.signing_key", "k1")
-	viper.Set("auth.keys", []map[string]any{{"kid": "k1",
-		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}})
+	viper.Set("database.dsn", crudtest.DSN(t))
+	viper.Set("redis.addr", redisAddr())
 	r, s, err := service()
 	require.NoError(t, err)
 	return &app{t, r, s}
@@ -260,14 +193,7 @@ func TestLogin(t *testing.T) {
 func (a *app) code(path, login string) string {
 	status, _ := a.do("", "POST", path, fmt.Sprintf(`{"login":%q}`, login))
 	require.Equal(a.t, 200, status)
-	select {
-	case m := <-mails:
-		require.Contains(a.t, m, "To: "+login)
-		return regexp.MustCompile(`code is (\d{6})`).FindStringSubmatch(m)[1]
-	case <-time.After(5 * time.Second):
-		a.t.Fatal("no mail")
-		return ""
-	}
+	return mailtest.Next(a.t, login).Code()
 }
 
 func TestLoginWithACode(t *testing.T) {

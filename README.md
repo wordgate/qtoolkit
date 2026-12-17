@@ -10,7 +10,7 @@ This directory contains reusable modules for the WordGate platform. Before using
 
 [`example`](example) is a small service on all of them: copy from it.
 
-The Claude Code plugin gives Claude the generator as a tool (`make_api`) and a skill that says where a change goes:
+The Claude Code plugin gives Claude the generator as a tool (`make_api`) and two skills: where a change to a resource goes, and how to wire up sign-in:
 
 ```bash
 claude plugin install qtoolkit --marketplace wordgate/qtoolkit

@@ -5,7 +5,7 @@
     {
       "name": "qtoolkit",
       "source": "./plugin",
-      "description": "Generate tested CRUD API resources for Go services built on qtoolkit."
+      "description": "Generate tested CRUD API resources and wire up sign-in for Go services built on qtoolkit."
     }
   ]
 }

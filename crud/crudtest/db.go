@@ -34,14 +34,7 @@ var base struct {
 // databases. Without it the test is skipped, or fails when CI=true.
 func DB(t testing.TB, models ...any) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("QTOOLKIT_TEST_DSN")
-	if dsn == "" {
-		if os.Getenv("CI") == "true" {
-			t.Fatal("QTOOLKIT_TEST_DSN is not set")
-		}
-		t.Skip("QTOOLKIT_TEST_DSN is not set")
-	}
-	db, err := migrate(dsn, models)
+	db, err := migrate(serverDSN(t), models)
 	if err != nil {
 		t.Fatalf("crudtest: %v", err)
 	}
@@ -53,12 +46,28 @@ func DB(t testing.TB, models ...any) *gorm.DB {
 	return tx
 }
 
+func serverDSN(t testing.TB) string {
+	t.Helper()
+	dsn := os.Getenv("QTOOLKIT_TEST_DSN")
+	if dsn == "" {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("QTOOLKIT_TEST_DSN is not set")
+		}
+		t.Skip("QTOOLKIT_TEST_DSN is not set")
+	}
+	return dsn
+}
+
 // migrate works outside the transactions: DDL would commit them.
 func migrate(dsn string, models []any) (*gorm.DB, error) {
 	base.Lock()
 	defer base.Unlock()
 	if base.db == nil {
-		db, err := create(dsn)
+		cfg, err := create(dsn, packageDir)
+		if err != nil {
+			return nil, err
+		}
+		db, err := open(cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -75,12 +84,13 @@ func migrate(dsn string, models []any) (*gorm.DB, error) {
 	return base.db, nil
 }
 
-func create(dsn string) (*gorm.DB, error) {
+// create makes an empty database that is named after owner.
+func create(dsn, owner string) (*driver.Config, error) {
 	cfg, err := driver.ParseDSN(dsn)
 	if err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("%s_%x", cfg.DBName, sha256.Sum256([]byte(packageDir)))[:len(cfg.DBName)+13]
+	name := fmt.Sprintf("%s_%x", cfg.DBName, sha256.Sum256([]byte(owner)))[:len(cfg.DBName)+13]
 	cfg.DBName = ""
 	server, err := open(cfg)
 	if err != nil {
@@ -98,7 +108,7 @@ func create(dsn string) (*gorm.DB, error) {
 		}
 	}
 	cfg.DBName = name
-	return open(cfg)
+	return cfg, nil
 }
 
 func open(cfg *driver.Config) (*gorm.DB, error) {

@@ -16,7 +16,7 @@ curl localhost:8080/tenants/1/courses -H "Authorization: Bearer $ACCESS_TOKEN"
 | File | Holds |
 |---|---|
 | `main.go` | the order that matters: migrate on the shared handle, then `tenant.Guard`, then the routes |
-| `login.go` | signing in and setting a new password: find the account, store the hash, mail the code |
+| `login.go` | all of signing in and setting a new password, to copy: the routes, find the account, store the hash, mail the code |
 | `internal/access` | users, members and their roles; `Tenant` is the resolver for `tenant.Bind` |
 | `internal/course` | the resource: `qt make api Course title:string:required,max=200 credits:int:min=0 --tenant`, then the `Use` line in `resource.go` and the admin in `api_test.go` |
 

@@ -48,10 +48,12 @@ func TestDB_MissingDSN(t *testing.T) {
 	t.Setenv("QTOOLKIT_TEST_DSN", "")
 	for ci, want := range map[string]string{"true": "fatal: ", "": "skip: "} {
 		t.Setenv("CI", ci)
-		r := &recorder{}
-		done := make(chan struct{})
-		go func() { defer close(done); crudtest.DB(r) }()
-		<-done
-		assert.True(t, strings.HasPrefix(r.said, want+"QTOOLKIT_TEST_DSN"), r.said)
+		for _, call := range []func(testing.TB){func(t testing.TB) { crudtest.DB(t) }, func(t testing.TB) { crudtest.DSN(t) }} {
+			r := &recorder{}
+			done := make(chan struct{})
+			go func() { defer close(done); call(r) }()
+			<-done
+			assert.True(t, strings.HasPrefix(r.said, want+"QTOOLKIT_TEST_DSN"), r.said)
+		}
 	}
 }

@@ -2,7 +2,7 @@
   "name": "qtoolkit",
   "version": "1.5.61",
   "author": { "name": "wordgate" },
-  "description": "Generate tested CRUD API resources for Go services built on qtoolkit (make_api tool and the api skill).",
+  "description": "For Go services built on qtoolkit: generate tested CRUD API resources (make_api tool and the api skill) and wire up sign-in (the login skill).",
   "mcpServers": {
     "qt": {
       "command": "go",

@@ -170,12 +170,57 @@ func changePassword(ctx context.Context, userID, newPassword string) error {
 	if err := users.SetPasswordHash(ctx, userID, hash); err != nil { // first
 		return err
 	}
-	return kit.RevokeUser(ctx, userID) // then: every session of the user ends
+	return kit.RevokeUser(context.WithoutCancel(ctx), userID) // then: every session ends, also if the client has hung up
 }
 ```
 
 An error from `RevokeUser` means that the old sessions are still alive, so never ignore it: report it or try again.
 Call `kit.Login` afterwards if the user should stay signed in on this device.
+
+**Changing the e-mail address.** There is no handler for it, because services differ in what else has to change with it.
+These rules hold for all of them. `u` is the user of the session, read from the primary database in both steps:
+
+```go
+emailCodes := codes.WithPrefix("email:") // a login or password code changes no address, nor the other way round
+key := func(u User, address string) string { // what a code is good for
+	return strings.Join([]string{u.ID, u.PasswordHash, u.Email, address}, " ")
+}
+
+// POST {"password", "email"}, behind kit.Required(), after the password was checked
+err := limiter.Allow(ctx, "email:"+u.ID, 5, time.Hour)
+code, err := emailCodes.Issue(ctx, key(u, in.Email), c.ClientIP())
+auth.SendInBackground(ctx, mailTo(in.Email, code), in.Email, code) // to the new address
+
+// POST {"email", "code"}, behind kit.Required()
+err := emailCodes.Check(ctx, key(u, in.Email), c.ClientIP(), in.Code)
+res := db.WithContext(ctx).Model(&User{}).
+	Where("id = ? AND email = ? AND password_hash = ?", u.ID, u.Email, u.PasswordHash).Update("email", in.Email)
+err = kit.RevokeUser(context.WithoutCancel(ctx), u.ID)
+```
+
+1. **Ask for the password again**, and count it like a login: `limiter.Attempt` on the stored login, `CheckPassword`,
+   `limiter.Succeeded`. Whoever has only the session, from a stolen token or an open laptop, could otherwise move the
+   account to an address of their own and then set a password with a code.
+2. **The code belongs to the user, the password hash, the old address and the new one.** It proves that the user reads the
+   new mailbox, so it is good for that address only, and the one to store is the one it was checked with. After a new
+   password or another change of the address the key is another one and the code was never issued: somebody who knew the
+   old password cannot finish what they started. Clean the address up (spaces, case) in the same way in both steps.
+3. **Mail it to the new address**, with `SendInBackground`. Do not say in the first step that another account has the
+   address; the unique index says so in the second, to somebody who reads that mailbox.
+4. **Limit the mails with `Allow`.** `Issue` counts per key, and here that is per new address: without `Allow` only the 20 per IP
+   an hour stop a user from mailing codes to strangers.
+5. **Compare and write in one statement.** Between `Check` and the `UPDATE` the password or the address can change, and a
+   code is accepted twice within 10 seconds. No row changed means a 422, as for a wrong code. An account whose login is its address
+   changes both columns in this statement.
+6. **End the sessions after the new address is stored**, also when the `UPDATE` returned an error (it may be stored all the
+   same), and do not ignore an error of `RevokeUser`. Call it with `context.WithoutCancel(ctx)`: when the client hangs up
+   right after the `UPDATE`, the request's context ends, and the old sessions must end all the same. In the other order a
+   login with a code from the old mailbox could start a session in between and keep it. In this order the handlers notice
+   the change (`AddressMoves` in `spec/PasswordReset.tla`), and every login and password code that went to the old address
+   is dead, as long as `find` returns `Email` and `store` compares it.
+
+Whoever knows the password can still sign in afterwards. If the change is meant to shut somebody out, set a new password in
+the same `UPDATE`.
 
 ## Verifying service
 
@@ -252,6 +297,12 @@ Then **restart every service that verifies through `jwks_url`.** The verifier tr
 list again only for a token that they do not verify, so a running service goes on accepting tokens signed with the
 leaked key until it is restarted. Services with `auth.keys` pick the change up with their next deployment. `kit.Required()` alone
 does not help against a leaked key: who holds it can name any live session.
+
+## Tests
+
+`authtest.Configure(t)` sets every `auth.*` key that an issuing service needs, with keys made for the run. With
+`mailtest.Configure(t)` of [`mail`](../mail) the codes arrive in the test, and with `crudtest.DSN(t)` of
+[`crud`](../crud) requests can race on a real database. [`example/main_test.go`](../example/main_test.go) uses all three.
 
 ## Models
 

@@ -38,6 +38,17 @@ if err := mail.Config("mail").Check(); err != nil {
 
 `Check` reads the configuration and does not connect. Without it, a missing key shows with the first mail.
 
+## In tests
+
+```go
+mailtest.Configure(t) // sets mail.* to a server of this test run
+// ... the service mails a code to ann@example.com ...
+code := mailtest.Next(t, "ann@example.com").Code() // waits for the mail; Subject and Body are decoded
+```
+
+The server takes every mail that goes through `Send`, also one sent in the background. Each address has its own queue,
+so tests that use different addresses do not see each other's mails.
+
 ## Several senders
 
 Each top-level block of the configuration is a sender of its own, with nothing inherited from another block.

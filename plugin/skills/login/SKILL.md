@@ -1,0 +1,213 @@
+---
+name: login
+description: Use when a Go service built on qtoolkit needs its users to sign in - password login, a code by e-mail, forgotten or new password, sessions, refresh, logout, routes for signed-in users only, the current user, changing a password or an e-mail address - or needs tests for any of these.
+---
+
+# Sign-in with the qtoolkit auth kit
+
+The kit has the handlers, the sessions and the limits. The service supplies three functions: find an account, store a password hash, mail a code. What is on this page is enough to wire it; do not write login handlers of your own.
+
+## 1. Modules
+
+`go get github.com/wordgate/qtoolkit/auth@latest`, and the same for `auth/gormstore`, `db`, `mail`, `redis`. Each is a module of its own.
+
+## 2. Configuration
+
+Read it once in `main` (`viper.SetConfigFile`, `viper.ReadInConfig`); the modules read their own keys. Keep `parseTime=True&loc=UTC` in the DSN.
+
+```yaml
+database:
+  # An existing database. Keep loc=UTC: the session store needs it.
+  dsn: "YOUR_DB_USER:YOUR_DB_PASSWORD@tcp(localhost:3306)/example?charset=utf8mb4&parseTime=True&loc=UTC"
+
+redis:
+  addr: "localhost:6379"
+  password: ""
+  db: 0
+
+mail:
+  send_from: "login@example.com"
+  smtp_host: "YOUR_SMTP_HOST"
+  smtp_port: 465
+  username: "YOUR_SMTP_USER"
+  password: "YOUR_SMTP_PASSWORD"
+
+auth:
+  # openssl rand -base64 32
+  code_secret: "YOUR_RANDOM_32_BYTES_BASE64"
+  issuer: "http://localhost:8080"
+  audience: "example"
+  signing_key: "k1"
+  keys:
+    - kid: "k1"
+      # openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+      private_key: "YOUR_ES256_PRIVATE_KEY_PEM"
+```
+
+A web app on another origin also needs `auth.trusted_origins: ["https://app.example.com"]`, or its requests with cookies get a 403. CORS headers are the service's own job.
+
+## 3. The user table
+
+It is the service's own. It needs an ID, the login name (unique), the address, and `PasswordHash string` with `gorm:"size:255;not null"`. Every hash comes from `auth.HashPassword` (8 to 256 characters, otherwise an error for `api.Fail`). On the handle of `db`, a name that is taken fails with `gorm.ErrDuplicatedKey`.
+
+## 4. login.go
+
+Copy it and change `access.User` to your model.
+
+```go
+package main
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"github.com/wordgate/qtoolkit/auth"
+	"github.com/wordgate/qtoolkit/auth/gormstore"
+	"github.com/wordgate/qtoolkit/example/internal/access"
+	"github.com/wordgate/qtoolkit/mail"
+	"github.com/wordgate/qtoolkit/redis"
+	"gorm.io/gorm"
+)
+
+// signIn mounts everything about signing in on r and returns the kit, whose Required
+// guards the other routes. g is the handle of package db.
+func signIn(r *gin.Engine, g *gorm.DB) (*auth.Kit, error) {
+	store := gormstore.New(g)
+	if err := store.Migrate(); err != nil {
+		return nil, err
+	}
+	kit, err := auth.New(store)
+	if err != nil {
+		return nil, err
+	}
+	codes, err := auth.NewCodes(redis.Client())
+	if err != nil {
+		return nil, err
+	}
+	if err := mail.Config("mail").Check(); err != nil { // missing settings show now, not with the first code
+		return nil, err
+	}
+	// Behind a load balancer, list its addresses here. Gin's default believes every
+	// X-Forwarded-For, and a made-up address gets around the login limits.
+	if err := r.SetTrustedProxies(nil); err != nil {
+		return nil, err
+	}
+
+	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
+	find, limiter := findAccount(g), auth.NewLimiter(redis.Client())
+	r.POST("/auth/login", kit.PasswordLogin(limiter, find))
+	r.POST("/auth/code", auth.SendCode(codes, find, mailCode("Your login code")))
+	r.POST("/auth/code/login", kit.CodeLogin(codes, find))
+	resets := codes.WithPrefix("password:") // a login code sets no password
+	r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode("Your code for a new password")))
+	r.POST("/auth/password", kit.SetPassword(resets, find, storePassword(g)))
+	return kit, nil
+}
+
+// findAccount, storePassword and mailCode are the service's part: the kit's handlers
+// do the rest.
+func findAccount(g *gorm.DB) auth.FindAccount {
+	return func(ctx context.Context, login string) (*auth.Account, error) {
+		var u access.User
+		if err := g.WithContext(ctx).Where("email = ?", login).Limit(1).Find(&u).Error; err != nil || u.ID == 0 {
+			return nil, err
+		}
+		// here the login name is the address; with user names it is a column of its own
+		return &auth.Account{ID: strconv.FormatUint(u.ID, 10), Login: u.Email, Email: u.Email, PasswordHash: u.PasswordHash}, nil
+	}
+}
+
+// storePassword compares and stores in one statement, so that nothing can change in between.
+func storePassword(g *gorm.DB) auth.StorePassword {
+	return func(ctx context.Context, was auth.Account, hash string) (bool, error) {
+		res := g.WithContext(ctx).Model(&access.User{}).
+			Where("id = ? AND email = ? AND password_hash = ?", was.ID, was.Email, was.PasswordHash).
+			Update("password_hash", hash)
+		return res.RowsAffected == 1, res.Error
+	}
+}
+
+func mailCode(subject string) func(ctx context.Context, to auth.Account, code string) error {
+	return func(ctx context.Context, to auth.Account, code string) error {
+		return mail.Send(ctx, &mail.Message{To: to.Email, Subject: subject, Body: "Your code is " + code + ". It is good for 10 minutes."})
+	}
+}
+```
+
+If users sign in with a name instead of their address, the name is `Login` and the address `Email`: find by the name, and compare **both** columns in `storePassword`.
+
+## 5. In main
+
+Order: `db.MustGet()`, `AutoMigrate` of your tables, `tenant.Guard` if rows belong to tenants, `gin.Default()`, `signIn(r, g)`, then the other routes behind `kit.Required()`. In a handler the user is `p, _ := auth.From(c.Request.Context())`, with `p.UserID` the `ID` that `findAccount` returned.
+
+## What clients call
+
+| Route | Body | Answer (`data`) |
+|---|---|---|
+| `POST /auth/login` | `{"login","password"}` | tokens; 401 |
+| `POST /auth/code`, `POST /auth/password/code` | `{"login"}` | always the same, with or without an account |
+| `POST /auth/code/login` | `{"login","code"}` | tokens; 422 |
+| `POST /auth/password` | `{"login","code","password"}` | nothing, and all sessions end; 422 |
+| `POST /auth/refresh`, `POST /auth/logout` | `{"refreshToken"}`, or the cookie | new tokens; nothing |
+
+Tokens are `{accessToken, refreshToken, expiresIn}`; an app sends `Authorization: Bearer`. A browser adds `?cookies=1` to the two login routes and gets `HttpOnly` cookies instead.
+
+A code is good for 10 minutes; asking again in that time mails the same one. Five wrong tries kill it. A code that was used is accepted once more within 10 seconds (a double click), so a second login with it right away is a 200, not a 422. A second new password with it is a 422, because the password has changed.
+
+## Rules
+
+- `findAccount` returns `nil, nil` when there is nobody, fills all four fields as they are stored, and reads the primary database.
+- `storePassword` compares every field and writes in **one** `UPDATE`. No read before it, no transaction around a read.
+- A code for another purpose is another prefix: `codes.WithPrefix("password:")`.
+- `SetTrustedProxies` is `nil` without a proxy, or else the addresses of the proxies. Never leave the call out.
+- Guard routes with `kit.Required()`. `kit.Verifier.Required()` accepts the tokens of ended sessions for up to 10 minutes.
+- Changing a password while signed in: check the old one (`limiter.Attempt`, `auth.CheckPassword`, `limiter.Succeeded`), store the new hash, **then** `kit.RevokeUser(context.WithoutCancel(ctx), userID)`, so that a client that hangs up leaves no old session, and return its error.
+- Changing the e-mail address: follow "Changing the e-mail address" in the auth README, all six points.
+- Any other mail that a request causes goes through `auth.SendInBackground`, with the address and the link or code as secrets.
+- Other things a user can do too often: `limiter.Allow(ctx, "invite:"+userID, 20, 24*time.Hour)`.
+- Run `gormstore.New(g).Purge(ctx, time.Now())` once a day, or expired sessions stay in the table.
+
+Elsewhere: Google, Microsoft and GitHub in `auth/social`, a second factor in `auth/totp`, roles and policies in `auth/authz`, a service that only checks tokens under "Verifying service" in the auth README. The reasons for all of this are in that README too (`go list -m -f '{{.Dir}}' github.com/wordgate/qtoolkit/auth` prints its directory).
+
+## Tests
+
+Against a real MariaDB (`QTOOLKIT_TEST_DSN`, a user that may create databases); redis and the mail server run inside the test. The packages are `auth/authtest`, `mail/mailtest`, `crud/crudtest` and `github.com/alicebob/miniredis/v2`.
+
+```go
+// redisAddr starts a redis for this run: login limits outlive a run on a real one.
+var redisAddr = sync.OnceValue(func() string {
+	m, err := miniredis.Run()
+	if err != nil {
+		panic(err)
+	}
+	return m.Addr()
+})
+```
+
+`service` is what `main` uses too: it connects, migrates and returns the routes.
+
+```go
+func start(t *testing.T) *app {
+	gin.SetMode(gin.TestMode)
+	authtest.Configure(t)
+	mailtest.Configure(t)
+	viper.Set("auth.trusted_origins", []string{"https://app.example.com"})
+	viper.Set("database.dsn", crudtest.DSN(t))
+	viper.Set("redis.addr", redisAddr())
+	r, s, err := service()
+	require.NoError(t, err)
+	return &app{t, r, s}
+}
+```
+
+```go
+// code asks for a code at path and reads it from the mail.
+func (a *app) code(path, login string) string {
+	status, _ := a.do("", "POST", path, fmt.Sprintf(`{"login":%q}`, login))
+	require.Equal(a.t, 200, status)
+	return mailtest.Next(a.t, login).Code()
+}
+```
+
+Connections, redis, mail server and rows last for the whole run of a package: give each test its own users and addresses, and do not close any of them in a test. The limits hold in tests as well: 5 codes an hour for an account and 20 for an IP, and every request of `httptest.NewRequest` comes from 192.0.2.1. With many tests set `req.RemoteAddr` to another address in each.

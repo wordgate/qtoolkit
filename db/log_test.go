@@ -46,6 +46,14 @@ func TestLogHoldsNoValues(t *testing.T) {
 					t.Errorf("%q is not in the log:\n%s", want, out)
 				}
 			}
+			// A lookup that finds nothing is an answer, not a failure. Debug shows its
+			// statement, like any other.
+			if strings.Contains(out, "record not found") {
+				t.Errorf("a lookup that found nothing is logged as an error:\n%s", out)
+			}
+			if got := strings.Contains(out, "age = ? AND email = ?"); got != (mode == "debug") {
+				t.Errorf("the statement of that lookup is in the log: %v\n%s", got, out)
+			}
 			if strings.Contains(out, logAddress) {
 				t.Errorf("the address is in the log:\n%s", out)
 			}
@@ -66,6 +74,10 @@ func storeTwice(t *testing.T, dsn string, debug bool) {
 	}
 	if err := g.Create(&logPerson{Email: logAddress}).Error; !errors.Is(err, gorm.ErrDuplicatedKey) {
 		t.Error("the second Create did not return gorm.ErrDuplicatedKey")
+	}
+
+	if err := g.Where("age = ? AND email = ?", 99, logAddress).Take(&logPerson{}).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Error("Take without a row did not return gorm.ErrRecordNotFound")
 	}
 
 	// Scan logs through a recorder of its own

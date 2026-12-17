@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+New:
+
+- Package `mailtest` receives the mails of a service in its tests.
+
+## v1.5.63
+
 Breaking:
 
 - `Send(ctx, msg)` and `(*Sender).Send(ctx, msg)` take a context, which bounds the whole session, SMTP and SES.

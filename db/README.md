@@ -24,6 +24,9 @@ defer db.Close()
   the caller gets is complete, so a service that logs it itself logs the value.
 - SQL that the service builds with values in it is logged as it is: pass values as parameters.
 
+`gorm.ErrRecordNotFound` is not logged: a lookup that finds nothing is an answer. With `database.debug: true` its
+statement is printed like any other.
+
 ## Connection pool
 
 The defaults are for low-traffic services, where the risk is not too many connections but one that sat idle until the

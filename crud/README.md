@@ -124,6 +124,8 @@ Each column that a list sorts or filters by needs an index that starts with it, 
 
 `crudtest.DB(t, &Model{})` returns a transaction that is rolled back when the test ends. It needs `QTOOLKIT_TEST_DSN`, a server on which it may create and drop databases named `<database>_<hash>`. Without it, tests are skipped, or fail when `CI=true`.
 
+`crudtest.DSN(t)` is the address of a second database, for a service that opens its own connections and for requests that race for a row. Nothing is rolled back there, so each test makes its own rows. `DB` and `Run` do not see them, so a package may use both for the same tables.
+
 ## Example
 
 [`example/announcement`](example/announcement) is the announcement admin API of an existing service, written again on this module. Run it with `go run ./example -dsn '...'`.
