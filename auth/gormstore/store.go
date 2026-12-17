@@ -21,9 +21,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// Identifier columns are varbinary: no collation may treat "user", "USER", "üser"
+// and "user " as one.
 type sessionRow struct {
-	ID        string     `gorm:"column:id;primaryKey;type:varchar(128)"`
-	UserID    string     `gorm:"column:user_id;type:varchar(128);not null;index"`
+	ID        string     `gorm:"column:id;primaryKey;type:varbinary(128)"`
+	UserID    string     `gorm:"column:user_id;type:varbinary(128);not null;index"`
 	MFA       bool       `gorm:"column:mfa;not null"`
 	AuthTime  time.Time  `gorm:"column:auth_time;type:datetime(6);not null"`
 	ExpiresAt time.Time  `gorm:"column:expires_at;type:datetime(6);not null;index"`
@@ -34,7 +36,7 @@ func (sessionRow) TableName() string { return "auth_sessions" }
 
 type tokenRow struct {
 	TokenHash []byte     `gorm:"column:token_hash;primaryKey;type:binary(32)"`
-	SessionID string     `gorm:"column:session_id;type:varchar(128);not null;index"`
+	SessionID string     `gorm:"column:session_id;type:varbinary(128);not null;index"`
 	UsedAt    *time.Time `gorm:"column:used_at;type:datetime(6)"`
 }
 
