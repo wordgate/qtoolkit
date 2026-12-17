@@ -24,7 +24,8 @@ if [ "${KIT_MARIADB:-}" = 10.6 ]; then
     mkdir "$data/my"; tar -xzf "$data/$f" -C "$data/my" --strip-components=1 --exclude='*/mysql-test' --exclude='*-test*'
     rm -rf "$my"; mv "$data/my" "$my"; rm "$data/$f"
   fi
-  port=$((20000 + $$ % 20000))
+  port=$((20000 + $$ % 12000)) # below the range the kernel hands out itself
+  while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do port=$((port + 1)); done
   "$my/scripts/mariadb-install-db" --no-defaults --basedir="$my" --datadir="$data/db" \
     --auth-root-authentication-method=normal --skip-test-db >"$data/init.log" 2>&1 || { tail -20 "$data/init.log"; exit 1; }
   echo "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci'); CREATE DATABASE IF NOT EXISTS kits;" >"$data/init.sql"
