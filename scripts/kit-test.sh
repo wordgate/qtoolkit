@@ -9,17 +9,43 @@ ALL="api crud tenant auth auth/gormstore auth/social auth/totp auth/authz qt exa
 mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%/}"); shift; done
 [ ${#mods[@]} -gt 0 ] || for m in $ALL; do [ -f "$m/go.mod" ] && mods+=("$m"); done
 
+sql() { mariadb -uroot -pci -h127.0.0.1 -P"$port" -N -e "$1"; }
+port=3306; stop=:
+# KIT_MARIADB=10.6 runs a private server of the version we deploy on; the box has
+# 11.8, whose innodb_snapshot_isolation changes what concurrent transactions see.
+if [ "${KIT_MARIADB:-}" = 10.6 ]; then
+  v=10.6.28; my="$HOME/.cache/qtoolkit-mariadb-$v"; data=$(mktemp -d)
+  if [ ! -x "$my/bin/mariadbd" ]; then
+    f=mariadb-$v-linux-systemd-x86_64.tar.gz
+    curl -fsSL -o "$data/$f" "https://archive.mariadb.org/mariadb-$v/bintar-linux-systemd-x86_64/$f"
+    echo "80ca39575e5dd9670d9015b674835cd1d37548576547425763694d1bcc686ce2  $data/$f" | sha256sum -c -
+    mkdir "$data/my"; tar -xzf "$data/$f" -C "$data/my" --strip-components=1 --exclude='*/mysql-test' --exclude='*-test*'
+    rm -rf "$my"; mv "$data/my" "$my"; rm "$data/$f"
+  fi
+  port=$((20000 + $$ % 20000))
+  "$my/scripts/mariadb-install-db" --no-defaults --basedir="$my" --datadir="$data/db" \
+    --auth-root-authentication-method=normal --skip-test-db >"$data/init.log" 2>&1 || { tail -20 "$data/init.log"; exit 1; }
+  echo "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci'); CREATE DATABASE IF NOT EXISTS kits;" >"$data/init.sql"
+  "$my/bin/mariadbd" --no-defaults --basedir="$my" --datadir="$data/db" --port=$port --bind-address=127.0.0.1 \
+    --socket="$data/my.sock" --skip-name-resolve --init-file="$data/init.sql" >"$data/err.log" 2>&1 &
+  pid=$!; stop='kill $pid; wait $pid || true; rm -rf "$data"'
+  trap "$stop" EXIT
+  for _ in $(seq 60); do sql "SELECT 1" >/dev/null 2>&1 && break; sleep 0.5; done
+  sql "SELECT 1" >/dev/null || { tail -20 "$data/err.log"; exit 1; }
+  LABTEST_MYSQL_DB=kits
+fi
+
 if [ -n "${LABTEST_MYSQL_DB:-}" ]; then
-  export QTOOLKIT_TEST_DSN="root:ci@tcp(127.0.0.1:3306)/$LABTEST_MYSQL_DB?parseTime=true&charset=utf8mb4&loc=UTC"
+  export QTOOLKIT_TEST_DSN="root:ci@tcp(127.0.0.1:$port)/$LABTEST_MYSQL_DB?parseTime=true&charset=utf8mb4&loc=UTC"
   export QTOOLKIT_TEST_REDIS="${LABTEST_REDIS_ADDR:-}"
-  mariadb -uroot -pci -h127.0.0.1 -e "SELECT VERSION(); SHOW VARIABLES LIKE 'innodb_snapshot_isolation'" -N
+  sql "SELECT VERSION(); SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"
   # crudtest makes one database per package; labtest drops only its own.
   drop() {
-    mariadb -uroot -pci -h127.0.0.1 -N -e "SELECT schema_name FROM information_schema.schemata
+    sql "SELECT schema_name FROM information_schema.schemata
       WHERE LEFT(schema_name, CHAR_LENGTH('${LABTEST_MYSQL_DB}_')) = '${LABTEST_MYSQL_DB}_'" |
-      while read -r d; do mariadb -uroot -pci -h127.0.0.1 -e "DROP DATABASE \`$d\`"; done
+      while read -r d; do sql "DROP DATABASE \`$d\`"; done
   }
-  trap drop EXIT
+  trap "drop; $stop" EXIT
 fi
 
 log=$(mktemp); fail=""
