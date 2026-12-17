@@ -115,15 +115,6 @@ func BenchmarkIndexes(b *testing.B) {
 }
 
 // explain is key, rows and Extra of the plan, in one line.
-// explain is key, rows and Extra of the plan, in one line.
-var lines []string
-
-func report(b *testing.B, format string, args ...any) {
-	b.Logf(format, args...)
-	lines = append(lines, fmt.Sprintf(format, args...))
-}
-
-// explain is key, rows and Extra of the plan, in one line.
 func explain(b *testing.B, db *sql.DB, stmt string) string {
 	rows, err := db.Query("EXPLAIN " + stmt)
 	require.NoError(b, err)
