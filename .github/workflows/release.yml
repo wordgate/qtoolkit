@@ -11,6 +11,25 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
 
+    services:
+      mariadb:
+        image: mariadb:10.6
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MARIADB_DATABASE: kits
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -24,6 +43,9 @@ jobs:
         run: go work sync
 
       - name: Run tests
+        env:
+          QTOOLKIT_TEST_DSN: "root@tcp(127.0.0.1:3307)/kits?parseTime=true&charset=utf8mb4&loc=UTC"
+          QTOOLKIT_TEST_REDIS: "127.0.0.1:6379"
         run: |
           # Test each module in the workspace
           for dir in $(find . -name "go.mod" -type f -exec dirname {} \; | grep -v "^\.$" | sort); do
