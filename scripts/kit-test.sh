@@ -12,6 +12,7 @@ mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%
 if [ -n "${LABTEST_MYSQL_DB:-}" ]; then
   export QTOOLKIT_TEST_DSN="root:ci@tcp(127.0.0.1:3306)/$LABTEST_MYSQL_DB?parseTime=true&charset=utf8mb4&loc=UTC"
   export QTOOLKIT_TEST_REDIS="${LABTEST_REDIS_ADDR:-}"
+  mariadb -uroot -pci -h127.0.0.1 -e "SELECT VERSION(); SHOW VARIABLES LIKE 'innodb_snapshot_isolation'" -N
   # crudtest makes one database per package; labtest drops only its own.
   drop() {
     mariadb -uroot -pci -h127.0.0.1 -N -e "SELECT schema_name FROM information_schema.schemata
@@ -25,6 +26,7 @@ log=$(mktemp); fail=""
 for m in "${mods[@]}"; do
   echo "=== $m"
   if ! (cd "$m" && go vet ./... && go test -race -count=1 -v "$@" ./...) >"$log" 2>&1; then
+    grep -E '^ *--- FAIL' "$log" || true # the tail below may cut them off
     grep -vE '^(=== (RUN|PAUSE|CONT)| *--- PASS|PASS$)' "$log" | tail -80; fail="$fail $m"; continue
   fi
   grep -E '^(ok|\?)' "$log" || true
