@@ -388,6 +388,29 @@ func TestGuard_ModelWithoutTenantField(t *testing.T) {
 	})
 }
 
+// Another model of the table is recognized by the column tenant_id. Behind a
+// column of any other name, Plain would read and change the rows of all tenants.
+type renamedColumn struct {
+	ID       int64
+	TenantID int64 `gorm:"column:course_id"`
+	Name     string
+}
+
+func (renamedColumn) TableName() string { return "plains" }
+
+func TestGuard_RefusesRenamedColumn(t *testing.T) {
+	newWorld(t, "pool").refused(t, []attempt{
+		{"find", func(db *gorm.DB) (any, error) {
+			var out []renamedColumn
+			err := db.Find(&out).Error
+			return out, err
+		}},
+		{"update", write(func(db *gorm.DB) *gorm.DB { return db.Model(&renamedColumn{ID: 1}).Update("name", "x") })},
+		{"delete", write(func(db *gorm.DB) *gorm.DB { return db.Delete(&renamedColumn{ID: 1}) })},
+		{"create", write(func(db *gorm.DB) *gorm.DB { return db.Create(&renamedColumn{Name: "x"}) })},
+	})
+}
+
 // The default collation finds 'a' for 'A', 'á' and 'a '.
 func TestGuard_TextTenantMatchesExactly(t *testing.T) {
 	eachMode(t, func(t *testing.T, w *world) {

@@ -179,6 +179,9 @@ func (gd *guard) check(stmt *gorm.Statement, write bool) error {
 		return fmt.Errorf("%w: no model", ErrUnsafe)
 	}
 	if f := column(stmt.Schema); f != nil {
+		if f.DBName != "tenant_id" { // hasTenant could not recognize the table
+			return fmt.Errorf("%w: the tenant column of %s must be tenant_id, not %s", ErrUnsafe, stmt.Schema.Table, f.DBName)
+		}
 		_, err := tenantOf(stmt, f)
 		return err
 	}

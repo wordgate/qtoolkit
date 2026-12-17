@@ -41,6 +41,43 @@ func TestGuard_OwnRowsOnly(t *testing.T) {
 	})
 }
 
+// Entry points that share a callback with those above.
+func TestGuard_OtherEntryPoints(t *testing.T) {
+	w := newWorld(t, "pool")
+	before := w.dump(t, others)
+	var c Course
+	for name, err := range map[string]error{
+		"take": w.A.Take(&c, 3).Error,
+		"last": w.A.Last(&c, 3).Error,
+		"connection": w.A.Connection(func(tx *gorm.DB) error {
+			return tx.First(&c, 3).Error
+		}),
+	} {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Errorf("%s: %+v, %v", name, c, err)
+		}
+	}
+	if err := w.A.Where("id = ?", 3).FirstOrInit(&c).Error; err != nil || c.Title != "" {
+		t.Errorf("first or init: %+v, %v", c, err)
+	}
+	d := w.A.Model(&Course{ID: 3}).UpdateColumns(map[string]any{"title": "stolen"})
+	if after := w.dump(t, others); d.Error != nil || d.RowsAffected != 0 || after != before {
+		t.Errorf("update columns: %d rows, %v", d.RowsAffected, d.Error)
+	}
+	rows, err := w.A.Model(&Course{}).Order("id").Rows()
+	must(t, err)
+	defer rows.Close()
+	var cs []Course
+	for rows.Next() {
+		var c Course
+		must(t, w.A.ScanRows(rows, &c))
+		cs = append(cs, c)
+	}
+	if titles(cs) != "own one,own two" {
+		t.Errorf("rows: %s", titles(cs))
+	}
+}
+
 func TestGuard_ForeignID(t *testing.T) {
 	eachMode(t, func(t *testing.T, w *world) {
 		before := w.dump(t, others)

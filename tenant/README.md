@@ -8,7 +8,7 @@ s, err := tenant.Guard(g)               // guarded: everything with a tenant
 
 type Course struct {
 	ID       int64
-	TenantID int64 `gorm:"not null;index"` // this field puts the model under the guard
+	TenantID int64 `gorm:"not null;index"` // puts the model under the guard; the column must be tenant_id
 	Title    string
 }
 
@@ -50,7 +50,8 @@ ctx = tenant.Bypass(ctx, "monthly report") // logs the reason
 
 ## Not stopped
 
-- Raw SQL, `Table()` into maps and text fragments on the **shared** handle, and the `*sql.DB` under either handle. `tenant.Lint(t, "..")` in a test reports each `Raw` and `Exec` outside of a function that calls `Bypass`; `crudtest.Tenants` runs it.
+- Raw SQL, `Table()` into maps, text fragments, and a second model of a tenant's table without a `TenantID`, all on the **shared** handle; and the `*sql.DB` under either handle. `tenant.Lint(t, "..")` in a test reports each `Raw` and `Exec` outside of a function that calls `Bypass`; `crudtest.Tenants` runs it.
+- A `tenant_id` column added while the process runs: the guarded handle looks once per table.
 - Views and stored functions that read a tenant's table.
 - A unique index without `tenant_id` tells a tenant that a value is taken by another one.
 
