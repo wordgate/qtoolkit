@@ -1,0 +1,17 @@
+# TLC matrix for RefreshSession.tla. Time is in abstract steps: only the order
+# of arrivals, first uses and the end of the window matters.
+spec RefreshSession.tla
+symmetry Perms
+check INVARIANTS TypeOK NoTokenAfterRevoke LateReuseRevokes RetryInWindowSucceeds AnswerWorks OneFirstUse
+reach RetriedAfterLoss | requests=1
+reach LateReuse | requests=1
+reach WaitedPastWindow | requests=1
+reach RevokedWhileWaiting | requests=1
+run requests=1 | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Aborts=1
+# Three answers for one token: a window that slides shows only at the third.
+run three answers | Requests={r1} Window=1 MaxTime=3 MaxToken=3 Aborts=0
+run requests=2 | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Aborts=0
+run requests=2 aborts | Requests={r1,r2} Window=1 MaxTime=2 MaxToken=2 Aborts=1
+run requests=2 no window | Requests={r1,r2} Window=0 MaxTime=2 MaxToken=2 Aborts=0
+run requests=2 wide window | Requests={r1,r2} Window=2 MaxTime=4 MaxToken=2 Aborts=0
+run requests=3 | Requests={r1,r2,r3} Window=1 MaxTime=2 MaxToken=2 Aborts=0
