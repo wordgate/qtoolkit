@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/redis/go-redis/v9"
@@ -44,8 +45,25 @@ func normaliseAccount(account string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ipKey is what an address counts as: IPv4 (also in ::ffff: form) by its full
+// address, IPv6 by its /64, since one user usually holds a whole /64. A string
+// that is not an address is used as it is.
+func ipKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.WithZone("").Unmap()
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.Addr().String()
+	}
+	return a.String()
+}
+
 func (l *Limiter) keys(account, ip string) (accountIP, byIP, byAccount string) {
 	a := normaliseAccount(account)
+	ip = ipKey(ip)
 	return limiterKeyPrefix + "ai:" + a + ":" + ip, limiterKeyPrefix + "ip:" + ip, limiterKeyPrefix + "acct:" + a
 }
 

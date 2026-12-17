@@ -14,6 +14,11 @@ const (
 )
 
 // comparePasswordAndHash is a variable so a test can count how often argon2 runs.
+// passwordParams are the OWASP argon2id settings for 19 MiB. Fixed rather than
+// passwordParams (64 MiB, parallelism by core count), so a small server
+// survives many logins at once.
+var passwordParams = &argon2id.Params{Memory: 19456, Iterations: 2, Parallelism: 1, SaltLength: 16, KeyLength: 32}
+
 var comparePasswordAndHash = argon2id.ComparePasswordAndHash
 
 var (
@@ -26,7 +31,7 @@ func HashPassword(pw string) (string, error) {
 	if n := utf8.RuneCountInString(pw); n < minPasswordLen || n > maxPasswordLen {
 		return "", api.Invalid("password", "must be 8 to 256 characters")
 	}
-	return argon2id.CreateHash(pw, argon2id.DefaultParams)
+	return argon2id.CreateHash(pw, passwordParams)
 }
 
 // CheckPassword reports whether pw matches hash. An empty hash (no such
@@ -35,7 +40,7 @@ func HashPassword(pw string) (string, error) {
 func CheckPassword(pw, hash string) (bool, error) {
 	if hash == "" {
 		dummyOnce.Do(func() {
-			dummyHash, _ = argon2id.CreateHash("dummy password", argon2id.DefaultParams)
+			dummyHash, _ = argon2id.CreateHash("dummy password", passwordParams)
 		})
 		_, _ = comparePasswordAndHash(pw, dummyHash)
 		return false, nil

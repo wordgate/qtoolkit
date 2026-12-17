@@ -94,3 +94,27 @@ func TestHashPassword_Length(t *testing.T) {
 		})
 	}
 }
+
+func TestHashPassword_FixedParameters(t *testing.T) {
+	h, err := HashPassword("correct horse")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(h, "$argon2id$v=19$m=19456,t=2,p=1$"), h)
+	// 16 byte salt and 32 byte key, base64 without padding: 22 and 43 characters.
+	parts := strings.Split(h, "$")
+	require.Len(t, parts, 6)
+	assert.Len(t, parts[4], 22)
+	assert.Len(t, parts[5], 43)
+}
+
+func TestCheckPassword_DummyHashUsesTheSameParameters(t *testing.T) {
+	var seen string
+	orig := comparePasswordAndHash
+	comparePasswordAndHash = func(pw, hash string) (bool, error) {
+		seen = hash
+		return orig(pw, hash)
+	}
+	t.Cleanup(func() { comparePasswordAndHash = orig })
+	_, err := CheckPassword("whatever1", "")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(seen, "$argon2id$v=19$m=19456,t=2,p=1$"), seen)
+}

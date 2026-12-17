@@ -223,3 +223,45 @@ func TestLimiter_RedisDown503(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, status(t, l.Succeeded(context.Background(), "d@x.com", "10.0.0.1")))
 	})
 }
+
+func TestIPKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.2.3.4":                       "1.2.3.4",
+		"::ffff:1.2.3.4":                "1.2.3.4",
+		"2001:db8:1:2:aaaa:bbbb:cccc:1": "2001:db8:1:2::",
+		"2001:db8:1:2::ffff":            "2001:db8:1:2::",
+		"2001:DB8:1:3::1":               "2001:db8:1:3::",
+		"fe80::1%eth0":                  "fe80::",
+		"not an address":                "not an address",
+		"":                              "",
+	} {
+		assert.Equal(t, want, ipKey(in), in)
+	}
+}
+
+func TestLimiter_IPv6CountsPerSlash64(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		l := NewLimiter(e.rdb)
+		ctx := context.Background()
+		net := fmt.Sprintf("2001:db8:%x:%x", time.Now().UnixNano()&0xffff, uniqN.Add(1)&0xffff)
+		for i := 0; i < 100; i++ {
+			require.NoError(t, l.Attempt(ctx, uniq("x")+"@x.com", fmt.Sprintf("%s::%x", net, i+1)), "attempt %d", i+1)
+		}
+		assert.Equal(t, 429, status(t, l.Attempt(ctx, uniq("x")+"@x.com", net+":0:0:0:ffff")))
+		other := fmt.Sprintf("2001:db8:%x:%x::1", time.Now().UnixNano()&0xffff, uniqN.Add(1)&0xffff)
+		assert.NoError(t, l.Attempt(ctx, uniq("x")+"@x.com", other))
+	})
+}
+
+func TestLimiter_MappedIPv4IsTheSameAddress(t *testing.T) {
+	forEachRedis(t, func(t *testing.T, e redisEnv) {
+		l := NewLimiter(e.rdb)
+		acct := uniq("m") + "@x.com"
+		v4 := fmt.Sprintf("10.%d.%d.7", uniqN.Add(1)%250, time.Now().UnixNano()%250)
+		for i := 0; i < 5; i++ {
+			require.NoError(t, l.Attempt(context.Background(), acct, v4))
+			require.NoError(t, l.Attempt(context.Background(), acct, "::ffff:"+v4))
+		}
+		assert.Equal(t, 429, status(t, l.Attempt(context.Background(), acct, v4)))
+	})
+}
