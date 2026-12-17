@@ -102,9 +102,10 @@ Added by the owner on 2026-12-17; k2app and Arbella each have their own version 
   passes `"kaitu:" + email`.
 - Valid for 10 minutes. Issuing again within that time returns the **same code** with a fresh 10
   minutes (from k2app: a delayed first mail stays usable) and does **not** reset the attempts.
-- 5 wrong attempts kill a code. Per account: 5 issues per hour, 10 checks per 15 minutes, 30
+- 5 wrong attempts kill a code; issuing again then gives a new code with a fresh count. Per account: 5 issues per hour, 10 checks per 15 minutes, 30
   checks per day (from Arbella). Per IP: 20 issues per hour. redis down: 503.
-- A used code is accepted once more within 10 seconds (double click, lost response).
+- A used code is accepted once more, two times in total, within 10 seconds (double click, lost
+  response). Issuing after use gives a new code and ends that window at once.
 - redis holds a random nonce, not the code: the code is an HMAC of account and nonce under
   `auth.code_secret`. A redis dump gives no codes.
 - Known cost: someone can use up a stranger's limits and block e-mail login for that address for
