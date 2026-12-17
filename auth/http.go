@@ -59,11 +59,13 @@ func (k *Kit) Mount(r gin.IRouter) {
 type credentials struct {
 	refresh, access string
 	refreshInCookie bool // where the answer goes: cookies if the refresh token came in one
-	// An app sends a refresh token in a JSON body or an Authorization header. A
-	// form on another site can send neither, so such a request needs no cross-site
-	// check. Anything else does, even with no cookie at all: SameSite=Lax keeps
-	// our cookies off a cross-site form post, but the response to a top-level
-	// navigation may still set or clear cookies.
+	// An app sends a refresh token in a JSON body or an access token as a bearer
+	// token. A form on another site can send neither, so such a request needs no
+	// cross-site check. Anything else does, even with no cookie at all: SameSite=Lax
+	// keeps our cookies off a cross-site form post, but the response to a
+	// top-level navigation may still set or clear cookies. Any other Authorization
+	// header does not count: a browser adds "Basic" by itself to a form that posts
+	// to https://user:pass@host/.
 	fromApp bool
 }
 
@@ -79,13 +81,14 @@ func readCredentials(c *gin.Context) credentials {
 		_ = json.NewDecoder(io.LimitReader(c.Request.Body, 4096)).Decode(&body)
 	}
 	cr.refresh = body.RefreshToken
-	cr.fromApp = body.RefreshToken != "" || c.Request.Header.Get("Authorization") != ""
 	if cr.refresh == "" {
 		if ck, err := c.Request.Cookie(refreshName); err == nil && ck.Value != "" {
 			cr.refresh, cr.refreshInCookie = ck.Value, true
 		}
 	}
-	cr.access, _, _ = token(c.Request, accessName)
+	access, viaCookie, ok := token(c.Request, accessName)
+	cr.access = access
+	cr.fromApp = body.RefreshToken != "" || (ok && !viaCookie && access != "")
 	return cr
 }
 

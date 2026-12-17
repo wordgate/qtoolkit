@@ -24,6 +24,109 @@ r.GET("/api/y", kit.Required(), kit.RequireLive(), handler) // and a session the
 
 `Kit` embeds `*Verifier`, so it has `Required`, `Optional` and `Verify` too.
 
+### Signing in
+
+`Login` starts a session for a user the service has already authenticated. How the user proves who they are is the
+service's business; the kit has the pieces for the usual ways. `users` below stands for your own user store, and
+`limiter` and `codes` for `auth.NewLimiter(rdb)` and `auth.NewCodes(rdb)` (a go-redis client; `codes` also needs
+`auth.code_secret`).
+
+**Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
+against an empty hash, so that it takes as long as a wrong password:
+
+```go
+func loginPassword(c *gin.Context) {
+	ctx, email, pw := c.Request.Context(), c.PostForm("email"), c.PostForm("password")
+	if err := limiter.Attempt(ctx, email, c.ClientIP()); err != nil { // 429, or 503 when redis is down
+		api.Fail(c, err)
+		return
+	}
+	u, err := users.ByEmail(ctx, email) // nil when there is no such account
+	if err != nil {
+		api.Fail(c, err)
+		return
+	}
+	hash := ""
+	if u != nil {
+		hash = u.PasswordHash
+	}
+	ok, err := auth.CheckPassword(pw, hash)
+	if err != nil || u == nil || !ok {
+		api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
+		return
+	}
+	_ = limiter.Succeeded(ctx, email, c.ClientIP()) // clears only the account+IP counter
+	tokens, err := kit.Login(ctx, u.ID)
+	if err != nil {
+		api.Fail(c, err)
+		return
+	}
+	kit.SetCookies(c, tokens)
+}
+```
+
+**E-mail code.** `Issue` returns the code and the service mails it (template, language and sender differ per service).
+The account is any string, so a service with several brands passes `"brand:" + email`:
+
+```go
+func sendCode(c *gin.Context) {
+	code, err := codes.Issue(c.Request.Context(), "myapp:"+c.PostForm("email"), c.ClientIP())
+	if err != nil { // 429, or 503 when redis is down
+		api.Fail(c, err)
+		return
+	}
+	mail(c.PostForm("email"), code)
+}
+
+func loginCode(c *gin.Context) {
+	ctx, email := c.Request.Context(), c.PostForm("email")
+	if err := codes.Check(ctx, "myapp:"+email, c.PostForm("code")); err != nil { // 422, 429 or 503
+		api.Fail(c, err)
+		return
+	}
+	u, err := users.ByEmail(ctx, email)
+	if err != nil || u == nil {
+		api.Fail(c, api.NewError(http.StatusUnauthorized, "no such account"))
+		return
+	}
+	tokens, err := kit.Login(ctx, u.ID)
+	if err != nil {
+		api.Fail(c, err)
+		return
+	}
+	kit.SetCookies(c, tokens)
+}
+```
+
+- A code is six digits and valid for 10 minutes. Issuing again within that time returns **the same code** (a delayed
+  first mail stays usable) with a fresh 10 minutes, and does not reset the wrong attempts. A code that was used or killed
+  is gone; the next `Issue` makes a new one.
+- **Five wrong checks kill a code**, even the right one afterwards. A code that was just used is accepted once more
+  within 10 seconds (double click, lost response).
+- A wrong, expired, killed or never issued code is the same 422, so the answer says nothing about the cause. Redis holds
+  a random nonce, not the code, so a redis dump gives no codes.
+- Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
+- **Known cost:** anyone can use up a stranger's limits by asking for codes or guessing for their address, which blocks
+  e-mail login for that address for up to a day. Other ways of signing in are not affected.
+
+**Changing a password.** Store the new password first, then end the other sessions. In the other order a login with the
+old password can still start a session in between, and it would survive:
+
+```go
+func changePassword(ctx context.Context, userID, newPassword string) error {
+	hash, err := auth.HashPassword(newPassword) // 8 to 256 characters, else a 422
+	if err != nil {
+		return err
+	}
+	if err := users.SetPasswordHash(ctx, userID, hash); err != nil { // first
+		return err
+	}
+	return kit.RevokeUser(ctx, userID) // then: every session of the user ends, access tokens within access_ttl
+}
+```
+
+Call `kit.Login` afterwards if the user should stay signed in on this device. `RequireLive` makes the end immediate.
+
 ## Verifying service
 
 ```go

@@ -454,3 +454,23 @@ func TestRefresh_BodyTokenWinsOverCookies(t *testing.T) {
 	assert.Empty(t, w.Result().Cookies())
 	assert.NotEmpty(t, body(t, w)["data"].(map[string]any)["refresh_token"])
 }
+
+// A browser sends "Authorization: Basic" by itself when a form on another site
+// posts to https://user:pass@host/..., so any Authorization header cannot mean
+// "an app": only a well-formed bearer token does.
+func TestCrossSite_BasicAuthorizationIsNotAnApp(t *testing.T) {
+	k, _, _, h := httpKit(t, nil)
+	first, p := login(t, k)
+	for name, authz := range map[string]string{"basic": "Basic dTpw", "empty bearer": "Bearer ", "two words": "Bearer a b", "bare scheme": "Bearer"} {
+		for cname, cookies := range map[string]map[string]string{"no cookies": nil, "refresh cookie": cookiesOf(first)} {
+			t.Run(name+"/"+cname, func(t *testing.T) {
+				for _, path := range []string{"/auth/logout", "/auth/refresh"} {
+					w := req{path: path, cookies: cookies, header: map[string]string{"Authorization": authz, "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}}.do(h)
+					assert.Equal(t, 403, w.Code, path)
+					assert.Empty(t, w.Result().Cookies(), path)
+				}
+			})
+		}
+	}
+	assert.False(t, revoked(t, k, p.SessionID))
+}
