@@ -47,7 +47,13 @@ func nextSteps(in makeInput, files []gen.File) []string {
 	}
 	dir := path.Dir(files[0].Path)
 	urlPath := gen.URLPath(gen.Options{Name: in.Name, Table: in.Table})
-	next := []string{fmt.Sprintf("Mount it: Resource.Mount(router, \"/%s\", db), from package <your module>/%s", urlPath, dir)}
+	mount := fmt.Sprintf("Resource.Mount(router, \"/%s\", db)", urlPath)
+	next := []string{fmt.Sprintf("Mount it: %s, from package <your module>/%s", mount, dir)}
+	if in.Tenant {
+		next = []string{
+			fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", signIn, tenant.Bind(func(c *gin.Context) (any, error) { return tenantOfUser(c) })); Resource.Mount(api, \"/%s\", s). tenantOfUser checks the membership; an error answers 403. Package <your module>/%s", urlPath, dir),
+		}
+	}
 	if in.Table != "" {
 		next = append(next, fmt.Sprintf("Read the top of %s/model.go: it says whether AutoMigrate is safe on this table, and every column is writable unless you remove its crud tag", dir))
 	}

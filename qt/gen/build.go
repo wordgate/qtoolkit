@@ -50,12 +50,6 @@ func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*mo
 	if slices.Contains(taken, m.Name) {
 		return nil, fmt.Errorf("name %q: %q is reserved for the generated code", o.Name, m.Name)
 	}
-	if o.Tenant {
-		// Without the guard a tenant model would be served unscoped, and a
-		// column-level unique would span tenants. Both are decided with the
-		// tenant module.
-		return nil, errors.New("tenant: not supported yet")
-	}
 	if o.Table != "" && len(o.Fields) > 0 {
 		return nil, errors.New("table and fields exclude each other: give one")
 	}
@@ -88,7 +82,26 @@ func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*mo
 		}
 	}
 	m.Path = tableName(m.Name)
+	if o.Tenant {
+		perTenant(m)
+	}
 	return withActions(m, o.Actions)
+}
+
+// perTenant turns each unique rule into a unique index that starts with
+// tenant_id: a global one would tell a tenant that another holds the value.
+func perTenant(m *model) {
+	tenantID := slices.IndexFunc(m.Fields, func(f Field) bool { return f.Name == "TenantID" })
+	for i := range m.Fields {
+		f := &m.Fields[i]
+		at := slices.Index(f.Gorm, "unique")
+		if at < 0 {
+			continue
+		}
+		name := "uni_" + m.Path + "_" + f.Column
+		f.Gorm[at] = "uniqueIndex:" + name + ",priority:2"
+		m.Fields[tenantID].Gorm = append(m.Fields[tenantID].Gorm, "uniqueIndex:"+name+",priority:1")
+	}
 }
 
 func withActions(m *model, actions []string) (*model, error) {
