@@ -36,6 +36,9 @@ func TestReview_ForwardedForDefeatsTheIPLimit(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		limiter, codes := NewLimiter(e.rdb), newCodes(t, e)
 		r := gin.New() // as a service would; gin.Default() is the same here
+		// What the README asks for. Take this line out and the test fails: ClientIP is
+		// then whatever X-Forwarded-For says.
+		require.NoError(t, r.SetTrustedProxies(nil))
 		// loginPassword of the README up to the password check, which is not needed:
 		// what counts is how many guesses get that far.
 		r.POST("/login", func(c *gin.Context) {

@@ -30,7 +30,8 @@ import (
 )
 
 // Identity is what a provider says about the user who signed in. Subject is
-// the stable key; Email may be empty and is only trusted when EmailVerified.
+// the stable key; Email may be empty. EmailVerified does not prove that the person
+// still owns the address, so do not link an existing account by it alone.
 type Identity struct {
 	Provider      string
 	Subject       string

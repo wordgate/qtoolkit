@@ -15,7 +15,7 @@ kit, err := auth.New(store)               // auth.keys and auth.signing_key are 
 kit.Mount(r)                              // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
 
 tokens, err := kit.Login(ctx, userID)     // after the service has checked the password; auth.MFA() after a second factor
-kit.SetCookies(c, tokens)                 // a browser; an app puts tokens in the response body
+err = kit.SetCookies(c, tokens)           // a browser; 403 if another site sent the request. An app puts tokens in the body
 kit.Revoke(ctx, sessionID); kit.RevokeUser(ctx, userID)
 
 r.GET("/api/x", kit.Required(), handler)  // a valid access token
@@ -37,7 +37,8 @@ With the typed address, someone who owns a look-alike domain gets a code by mail
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
-without a proxy in front, or with the addresses of your load balancer.
+without a proxy in front, or with the addresses of your load balancer. Behind a unix socket `ClientIP()` may be empty and
+then all users share one counter: check what it returns first.
 
 **Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
 against an empty hash, so that it takes as long as a wrong password:
@@ -69,7 +70,9 @@ func loginPassword(c *gin.Context) {
 		api.Fail(c, err)
 		return
 	}
-	kit.SetCookies(c, tokens)
+	if err := kit.SetCookies(c, tokens); err != nil { // 403 for a request from another site
+		api.Fail(c, err)
+	}
 }
 ```
 
@@ -90,9 +93,9 @@ func sendCode(c *gin.Context) {
 			api.Fail(c, err)
 			return
 		}
-		mail(u.Email, code)
+		go mail(u.Email, code) // or put it on a queue: sending inside the request takes longer than answering without an account
 	}
-	api.OK(c, nil) // the same answer without an account; only a 429 can tell
+	api.OK(c, nil) // the same answer without an account; a 429 for an address that has one still tells
 }
 
 func loginCode(c *gin.Context) {
@@ -115,7 +118,9 @@ func loginCode(c *gin.Context) {
 		api.Fail(c, err)
 		return
 	}
-	kit.SetCookies(c, tokens)
+	if err := kit.SetCookies(c, tokens); err != nil { // 403 for a request from another site
+		api.Fail(c, err)
+	}
 }
 ```
 
@@ -128,6 +133,10 @@ func loginCode(c *gin.Context) {
   within 10 seconds (double click, lost response).
 - A wrong, expired, killed or never issued code is the same 422, so the answer says nothing about the cause. Redis holds
   a random nonce, not the code, so a redis dump gives no codes.
+- **Account existence is not fully hidden.** `sendCode` answers the same with and without an account, but an address that has
+  one answers 429 after 5 issues an hour, and `loginCode` answers 429 after 10 wrong checks where a missing account
+  always answers 422. Someone who tries enough times can tell. Hide it fully only by counting for the typed address
+  too, which brings back the look-alike problem above; most services accept this.
 - Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
 - **Known cost:** anyone can use up a stranger's limits by asking for codes or guessing for their address, which blocks
   e-mail login for that address for up to a day. Other ways of signing in are not affected.
@@ -177,10 +186,11 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 - With an `Authorization` header the cookie is ignored. A request that authenticates with a cookie passes
   `http.CrossOriginProtection`: a state-changing request from another site gets 403, unless its origin is in
   `auth.trusted_origins`. Bearer requests need no such check.
-- **Your login route** calls `SetCookies`, so it must refuse requests from other sites too, or a form on another site
-  can sign the visitor in to the attacker's account (Gin's `ShouldBindJSON` does not insist on a JSON content type). The
-  standard library does it: `cop := http.NewCrossOriginProtection()` once, `if err := cop.Check(c.Request); err != nil`
-  → 403 at the top of the handler. See `example/main.go`.
+- `SetCookies` refuses a request from another site itself, with the same check (`auth.trusted_origins` exempt): it sets
+  no cookie and returns an error that `api.Fail` answers with 403. A form on another site can then not sign the visitor
+  in to the attacker's account, even in a login route that forgets the check. A GET (the callback of a social login) and
+  a request without `Origin` and `Sec-Fetch-Site` (an app, curl) pass. Check the error: ignoring it sends a 200 with no
+  cookie.
 - `/auth/refresh` and `/auth/logout` do this themselves, also for a request without cookies: a refresh token in a JSON
   body or a bearer token marks an app, which another site cannot imitate.
 - The refresh cookie travels on every request to the site (`Path=/` is required by `__Host-`). It is `HttpOnly` and

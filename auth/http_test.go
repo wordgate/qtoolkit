@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wordgate/qtoolkit/api"
 )
 
 // httpKit is newKit plus routes: POST /login (SetCookies), the kit's own, GET /me
@@ -38,7 +39,10 @@ func httpKit(t *testing.T, extra map[string]any) (*Kit, *memStore, *testClock, *
 			c.Status(500)
 			return
 		}
-		k.SetCookies(c, tokens)
+		if err := k.SetCookies(c, tokens); err != nil {
+			api.Fail(c, err)
+			return
+		}
 		c.Status(204)
 	})
 	k.Mount(r)

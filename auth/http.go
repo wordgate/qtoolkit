@@ -14,12 +14,29 @@ import (
 	"github.com/wordgate/qtoolkit/api"
 )
 
+var errCrossOrigin = api.NewError(http.StatusForbidden, "cross-origin request rejected")
+
 var errSessionStore = api.NewError(http.StatusServiceUnavailable, "session store unavailable")
 
 // SetCookies puts the tokens in cookies for a browser: HttpOnly, Secure,
 // SameSite=Lax, Path=/. Without auth.cookie_domain the names carry the __Host-
 // prefix and the cookies have no Domain, as the browser demands for that prefix.
-func (k *Kit) SetCookies(c *gin.Context, t Tokens) {
+//
+// It refuses a request from another site (http.CrossOriginProtection, with
+// auth.trusted_origins exempt): it sets no cookie and returns an error that
+// api.Fail answers with 403. A form on another site could otherwise sign the
+// visitor in to the attacker's account. A GET, such as the callback of a social
+// login, and a request without Origin and Sec-Fetch-Site (an app, curl) pass.
+func (k *Kit) SetCookies(c *gin.Context, t Tokens) error {
+	if err := newCrossOrigin().Check(c.Request); err != nil {
+		return errCrossOrigin
+	}
+	k.setCookies(c, t)
+	return nil
+}
+
+// setCookies is SetCookies for a caller that has done the check.
+func (k *Kit) setCookies(c *gin.Context, t Tokens) {
 	domain := viper.GetString("auth.cookie_domain")
 	access, refresh := cookieNames(domain)
 	setCookie(c, access, t.AccessToken, t.ExpiresIn, domain)
@@ -102,7 +119,7 @@ func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store")
 		cr := readCredentials(c)
 		if cr.crossSite(cop, c.Request) {
-			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
+			api.Fail(c, errCrossOrigin)
 			return
 		}
 		tokens, err := Tokens{}, error(errInvalidToken)
@@ -125,7 +142,7 @@ func (k *Kit) refresh(cop *http.CrossOriginProtection) gin.HandlerFunc {
 			return
 		}
 		if cr.refreshInCookie {
-			k.SetCookies(c, tokens)
+			k.setCookies(c, tokens)
 			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
 			return
 		}
@@ -141,7 +158,7 @@ func (k *Kit) logout(cop *http.CrossOriginProtection) gin.HandlerFunc {
 		c.Header("Cache-Control", "no-store")
 		cr := readCredentials(c)
 		if cr.crossSite(cop, c.Request) {
-			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
+			api.Fail(c, errCrossOrigin)
 			return
 		}
 		ctx := c.Request.Context()

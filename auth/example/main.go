@@ -47,18 +47,14 @@ func main() {
 	}
 
 	r := gin.Default()
+	if err := r.SetTrustedProxies(nil); err != nil { // no proxy here: ClientIP is the peer, not X-Forwarded-For
+		log.Fatal(err)
+	}
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
 
 	// Log in. A browser asks for cookies, an app takes the tokens from the body.
-	// A route that sets cookies must refuse requests from other sites: a form there
-	// could otherwise sign the visitor in to somebody else's account (ShouldBindJSON
-	// does not insist on a JSON content type).
-	cop := http.NewCrossOriginProtection()
+	// SetCookies refuses a request from another site itself.
 	r.POST("/login", func(c *gin.Context) {
-		if err := cop.Check(c.Request); err != nil {
-			api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
-			return
-		}
 		var in struct {
 			User string `json:"user"`
 		}
@@ -73,7 +69,10 @@ func main() {
 		}
 		c.Header("Cache-Control", "no-store")
 		if c.Query("cookies") == "1" {
-			kit.SetCookies(c, tokens)
+			if err := kit.SetCookies(c, tokens); err != nil {
+				api.Fail(c, err)
+				return
+			}
 			api.OK(c, gin.H{"expires_in": tokens.ExpiresIn})
 			return
 		}

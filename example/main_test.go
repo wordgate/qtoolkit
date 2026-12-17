@@ -177,11 +177,14 @@ func TestExample_PermissionOnOneOperation(t *testing.T) {
 
 func TestLogin(t *testing.T) {
 	a := start(t)
-	a.member("ann@login.test", 41, "member")
+	password, err := access.Add(context.Background(), a.s, "ann@login.test", 41, "member")
+	require.NoError(t, err)
 	wrong := `{"email":"ANN@login.test","password":"wrong password"}`
 
 	t.Run("cross-site", func(t *testing.T) {
-		status, _ := a.do("", "POST", "/auth/login?cookies=1", wrong, "Sec-Fetch-Site", "cross-site", "Origin", "https://evil.example")
+		// The right password: another site must still not get cookies for it.
+		status, _ := a.do("", "POST", "/auth/login?cookies=1", fmt.Sprintf(`{"email":"ann@login.test","password":%q}`, password),
+			"Sec-Fetch-Site", "cross-site", "Origin", "https://evil.example")
 		assert.Equal(t, 403, status)
 	})
 	t.Run("trusted origin", func(t *testing.T) {
