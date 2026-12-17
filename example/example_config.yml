@@ -1,0 +1,21 @@
+# Example Service Configuration Template
+# Copy to config.yml (not committed) and fill in. All options of each part:
+# db/db_config.yml, redis/redis_config.yml, auth/auth_config.yml
+
+database:
+  # An existing database. Keep loc=UTC: the session store needs it.
+  dsn: "YOUR_DB_USER:YOUR_DB_PASSWORD@tcp(localhost:3306)/example?charset=utf8mb4&parseTime=True&loc=UTC"
+
+redis:
+  addr: "localhost:6379"
+  password: ""
+  db: 0
+
+auth:
+  issuer: "http://localhost:8080"
+  audience: "example"
+  signing_key: "k1"
+  keys:
+    - kid: "k1"
+      # openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256
+      private_key: "YOUR_ES256_PRIVATE_KEY_PEM"
