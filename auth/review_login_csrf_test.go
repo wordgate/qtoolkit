@@ -11,17 +11,16 @@ import (
 	"github.com/wordgate/qtoolkit/api"
 )
 
-// Security review: loginPassword and loginCode of the README read a form and have no
-// cross-site check of their own. SetCookies has it, or a form on another site could
-// sign the visitor in to the attacker's account.
-func TestReview_ReadmeLoginAcceptsAnotherSite(t *testing.T) {
+// Security review: a service's own login route that forgets RefuseCrossSite. SetCookies
+// still refuses, or a form on another site could sign the visitor in to the
+// attacker's account.
+func TestReview_CustomLoginRouteAcceptsAnotherSite(t *testing.T) {
 	kit, _, _, r := httpKit(t, nil)
 	hash, err := HashPassword("attacker's own")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// loginPassword of the README; only the limiter is left out, it would let this
-	// first attempt through.
+	// A custom route with no RefuseCrossSite and no limiter.
 	r.POST("/login/password", func(c *gin.Context) {
 		ctx, pw := c.Request.Context(), c.PostForm("password")
 		ok, err := CheckPassword(pw, hash)

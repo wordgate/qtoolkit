@@ -26,119 +26,58 @@ r.GET("/api/y", kit.Required(), kit.RequireLive(), handler) // and a session the
 
 ### Signing in
 
-`Login` starts a session for a user the service has already authenticated. How the user proves who they are is the
-service's business; the kit has the pieces for the usual ways. `users` below stands for your own user store, and
-`limiter` and `codes` for `auth.NewLimiter(rdb)` and `auth.NewCodes(rdb)` (a go-redis client; `codes` also needs
-`auth.code_secret`).
+`Login` starts a session for a user the service has already authenticated. The kit has handlers for the two usual
+ways, so that a service does not copy their security steps. The service supplies one function that finds an account,
+and, for codes, one that mails:
 
-**The account is the stored address, not what the user typed.** Look the user up first and pass `u.Email` to `Limiter` and
-`Codes`, and mail codes there. The kit folds only ASCII case and spaces; a database collation folds much more (`é` = `e`).
-With the typed address, someone who owns a look-alike domain gets a code by mail, and the lookup then finds the real user.
+```go
+find := func(ctx context.Context, email string) (*auth.Account, error) {
+	u, err := users.ByEmail(ctx, email) // as your database matches it; nil, nil when there is none
+	if err != nil || u == nil {
+		return nil, err
+	}
+	return &auth.Account{ID: u.ID, Email: u.Email, PasswordHash: u.PasswordHash}, nil // ID and Email are required
+}
+mail := func(ctx context.Context, to, code string) error { return mailer.Send(ctx, to, "Your code", code) }
+
+limiter, codes := auth.NewLimiter(rdb), mustCodes(auth.NewCodes(rdb)) // codes needs auth.code_secret; mustCodes: your own error handling
+r.POST("/auth/login", kit.PasswordLogin(limiter, find))      // {"email", "password"}
+r.POST("/auth/code", auth.SendCode(codes, find, mail))       // {"email"}
+r.POST("/auth/code/login", kit.CodeLogin(codes, find))       // {"email", "code"}
+r.SetTrustedProxies(nil)                                     // see below
+```
+
+Nothing is mounted for you and there is no user store: sign-up, changing a password and a second factor stay with
+the service. A browser asks for cookies with `?cookies=1`, an app gets `{access_token, refresh_token, expires_in}` in
+the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account
+with an empty `ID` or `Email` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
+and the same address gets separate codes and limits.
+
+`SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
+An error or a panic in `mail` is logged with `slog` (without the address), so set up your slog handler.
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
 without a proxy in front, or with the addresses of your load balancer. Behind a unix socket `ClientIP()` may be empty and
 then all users share one counter: check what it returns first.
 
-**Refuse other sites first.** Every route below starts with `auth.RefuseCrossSite`, before the limiter counts: a page on
-another site could otherwise use up the visitor's limits with their own browser, and lock them out of sign-in or mail
-codes for their IP. `SetCookies` makes the same check at the end, as a safety net.
+**What the handlers do, in this order, if you write your own route.** Each step has a test that fails without it.
 
-**Password.** Count the attempt first, check the password, clear the counter on success. A missing account is checked
-against an empty hash, so that it takes as long as a wrong password:
+1. `auth.RefuseCrossSite(c)` first, before anything is counted or looked up. A form on another site could otherwise use
+   up the visitor's limits through their own browser, and, with the right credentials, sign them in to the attacker's
+   account. `SetCookies` makes the same check at the end, as a safety net.
+2. Read a size-limited JSON body (Gin's `ShouldBindJSON` has no limit and does not insist on a JSON content type).
+3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** address, not the typed one. The kit folds
+   only ASCII case and spaces; a database collation folds more (`é` = `e`), and with the typed address someone who owns
+   a look-alike domain would get a code by mail for the real user. A missing account is counted by what was typed.
+4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
+   password; the same 401 or 422 either way.
+5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
+6. `Login`, then `SetCookies` or the body, with `Cache-Control: no-store`.
+7. Mail in the background: sending inside the request takes longer than answering without an account.
 
-```go
-func loginPassword(c *gin.Context) {
-	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
-		api.Fail(c, err)
-		return
-	}
-	ctx, email, pw := c.Request.Context(), c.PostForm("email"), c.PostForm("password")
-	u, err := users.ByEmail(ctx, email) // nil when there is no such account
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	hash := ""
-	if u != nil {
-		email, hash = u.Email, u.PasswordHash
-	}
-	if err := limiter.Attempt(ctx, email, c.ClientIP()); err != nil { // 429, or 503 when redis is down
-		api.Fail(c, err)
-		return
-	}
-	ok, err := auth.CheckPassword(pw, hash)
-	if err != nil || u == nil || !ok {
-		api.Fail(c, api.NewError(http.StatusUnauthorized, "wrong e-mail or password"))
-		return
-	}
-	_ = limiter.Succeeded(ctx, email, c.ClientIP()) // clears only the account+IP counter
-	tokens, err := kit.Login(ctx, u.ID)
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	if err := kit.SetCookies(c, tokens); err != nil { // 403 for a request from another site
-		api.Fail(c, err)
-	}
-}
-```
 
-**E-mail code.** `Issue` returns the code and the service mails it (template, language and sender differ per service).
-The account is any string, so a service with several brands passes `"brand:" + email`:
-
-```go
-func sendCode(c *gin.Context) {
-	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
-		api.Fail(c, err)
-		return
-	}
-	ctx := c.Request.Context()
-	u, err := users.ByEmail(ctx, c.PostForm("email"))
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	if u != nil {
-		code, err := codes.Issue(ctx, "myapp:"+u.Email, c.ClientIP())
-		if err != nil { // 429, or 503 when redis is down
-			api.Fail(c, err)
-			return
-		}
-		go mail(u.Email, code) // or put it on a queue: sending inside the request takes longer than answering without an account
-	}
-	api.OK(c, nil) // the same answer without an account; a 429 for an address that has one still tells
-}
-
-func loginCode(c *gin.Context) {
-	if err := auth.RefuseCrossSite(c); err != nil { // before anything is counted
-		api.Fail(c, err)
-		return
-	}
-	ctx := c.Request.Context()
-	u, err := users.ByEmail(ctx, c.PostForm("email"))
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	if u == nil {
-		api.Fail(c, api.Invalid("code", "invalid")) // what Check answers for a wrong code
-		return
-	}
-	if err := codes.Check(ctx, "myapp:"+u.Email, c.PostForm("code")); err != nil { // 422, 429 or 503
-		api.Fail(c, err)
-		return
-	}
-	tokens, err := kit.Login(ctx, u.ID)
-	if err != nil {
-		api.Fail(c, err)
-		return
-	}
-	if err := kit.SetCookies(c, tokens); err != nil { // 403 for a request from another site
-		api.Fail(c, err)
-	}
-}
-```
+`Codes` also works on its own (`Issue` returns the code, `Check` accepts it), for sign-up and other flows:
 
 - To sign up with a code there is no stored address yet: issue and check for the typed one, store exactly that one, and
   refuse it if the lookup finds an account.

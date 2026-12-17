@@ -70,7 +70,7 @@ func service() (*gin.Engine, *gorm.DB, error) {
 		return nil, nil, err
 	}
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
-	r.POST("/auth/login", login(kit, auth.NewLimiter(redis.Client()), g))
+	r.POST("/auth/login", kit.PasswordLogin(auth.NewLimiter(redis.Client()), findAccount(g)))
 
 	t := r.Group("/tenants/:tenant", kit.Required(), tenant.Bind(access.Tenant(s)))
 	course.Resource.Mount(t, "/courses", s)
