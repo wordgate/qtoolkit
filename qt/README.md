@@ -53,9 +53,9 @@ out; AutoMigrate does not touch them.
 Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
 the tag from what a client must not set. A column whose name looks like a secret (`password`,
 `token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column is
-refused until `--tenant` exists.
+refused until the tenant column is handled (see below).
 
-`--tenant` is not available yet.
+`--tenant` adds a `TenantID` field that no client can write; a `unique` field becomes a unique index that starts with `tenant_id`; the generated test runs the contract with two tenants (`crudtest.Tenants`). Mount the resource on the handle of `tenant.Guard`, behind `tenant.Bind`.
 
 ## MCP
 

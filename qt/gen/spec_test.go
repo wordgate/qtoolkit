@@ -132,7 +132,6 @@ func TestBuild_Errors(t *testing.T) {
 		{"action twice", Options{Name: "Course", Actions: []string{"publish", "publish"}}, "publish"},
 		{"action not identifier", Options{Name: "Course", Actions: []string{"pub-lish"}}, "pub-lish"},
 		{"action keyword", Options{Name: "Course", Actions: []string{"go"}}, "go"},
-		{"tenant waits for the tenant module", Options{Name: "Course", Tenant: true}, "tenant"},
 		{"action reserved", Options{Name: "Course", Actions: []string{"valid"}}, "valid"},
 		{"package main", Options{Name: "Main"}, "main"},
 	}
@@ -154,5 +153,42 @@ func TestBuild_ActionNamesThatDoNotCompile(t *testing.T) {
 		_, err := build(Options{Name: "Course", Actions: []string{a}})
 		require.Error(t, err, a)
 		assert.Contains(t, err.Error(), a)
+	}
+}
+
+// A unique value is unique within a tenant: a global unique index would tell a
+// tenant that another one holds the value.
+func TestBuild_TenantUniqueIsPerTenant(t *testing.T) {
+	m, err := build(Options{Name: "Course", Tenant: true, Fields: []string{"title:string:required,max=200,unique", "code:string:unique", "level:string:index"}})
+	require.NoError(t, err)
+	tags := map[string]string{}
+	for _, f := range m.Fields {
+		tags[f.Name] = f.Tag()
+	}
+	assert.Equal(t, `json:"-" gorm:"column:tenant_id;not null;index;uniqueIndex:uni_courses_title,priority:1;uniqueIndex:uni_courses_code,priority:1"`, tags["TenantID"])
+	assert.Equal(t, `json:"title" gorm:"column:title;size:200;not null;uniqueIndex:uni_courses_title,priority:2" crud:"write" binding:"required,max=200"`, tags["Title"])
+	assert.Contains(t, tags["Code"], "uniqueIndex:uni_courses_code,priority:2")
+	assert.NotContains(t, tags["Code"], ";unique;")
+	assert.Contains(t, tags["Level"], ";index")
+	for name, tag := range tags {
+		assert.NotRegexp(t, `;unique($|;)`, tag, name)
+	}
+
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	var test string
+	for _, f := range files {
+		if strings.HasSuffix(f.Path, "api_test.go") {
+			test = f.Content
+		}
+	}
+	assert.Contains(t, test, "crudtest.Run(t, Resource, valid, crudtest.Tenants(uint64(1), uint64(2)))")
+}
+
+func TestBuild_WithoutTenantThereIsNoTenantID(t *testing.T) {
+	m, err := build(Options{Name: "Course", Fields: []string{"title:string:unique"}})
+	require.NoError(t, err)
+	for _, f := range m.Fields {
+		assert.NotEqual(t, "TenantID", f.Name)
 	}
 }

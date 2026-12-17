@@ -107,3 +107,18 @@ func TestPlugin_ServerAnswers(t *testing.T) {
 	require.Len(t, tools.Tools, 1)
 	assert.Equal(t, "make_api", tools.Tools[0].Name)
 }
+
+func TestPlugin_NextForATenantResource(t *testing.T) {
+	res, err := connect(t, t.TempDir(), "").CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "make_api", Arguments: map[string]any{"name": "Course", "tenant": true, "fields": []string{"title:string:unique"}}})
+	require.NoError(t, err)
+	require.False(t, res.IsError, "%+v", res.Content)
+	var out struct{ Next []string }
+	raw, _ := json.Marshal(res.StructuredContent)
+	require.NoError(t, json.Unmarshal(raw, &out))
+	all := strings.Join(out.Next, "\n")
+	for _, want := range []string{"tenant.Guard(db)", "tenant.Bind(", `Resource.Mount(api, "/courses", s)`, "go test ./internal/course/"} {
+		assert.Contains(t, all, want)
+	}
+	assert.NotContains(t, all, "Mount(router")
+}

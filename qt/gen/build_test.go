@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,6 +77,13 @@ func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
 	generateAndTest(t, wide, "course", "Course", nil)
 }
 
+// A tenant resource: the contract runs on a guarded handle with two tenants.
+func TestMake_TenantPackageBuildsAndPasses(t *testing.T) {
+	o := wide
+	o.Tenant = true
+	generateAndTest(t, o, "course", "Course", nil)
+}
+
 // generateAndTest runs Make for o in a fresh module, then vets and tests the
 // package pkg, whose model type is typ.
 func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]string) string {
@@ -119,6 +127,9 @@ func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]
 		if strings.Contains(line, "--- PASS") { // not SKIP lines: the suite fails on those
 			t.Log(strings.TrimSpace(line))
 		}
+	}
+	if o.Tenant {
+		assert.Contains(t, out, "--- PASS: TestResource/tenant/get", "the tenant contract ran")
 	}
 	if skipped.MatchString(out) {
 		t.Skip("generated tests were skipped (QTOOLKIT_TEST_DSN not set)")
