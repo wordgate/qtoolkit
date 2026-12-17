@@ -1,0 +1,12 @@
+# TLC matrix for KeyRotation.tla. Time is in abstract steps: only the order of
+# deployments, expiry and the wait matters.
+spec KeyRotation.tla
+symmetry Perms
+check INVARIANTS TypeOK ValidTokenAccepted
+reach MixedSigners | instances=2 ttl=1
+reach Rotated | instances=2 ttl=1
+reach OldTokenAfterSwitch | instances=2 ttl=1
+run instances=1 | Instances={i1} TTL=2 MaxTime=8
+run instances=2 ttl=1 | Instances={i1,i2} TTL=1 MaxTime=6
+run instances=2 ttl=3 | Instances={i1,i2} TTL=3 MaxTime=10
+run instances=3 | Instances={i1,i2,i3} TTL=2 MaxTime=8
