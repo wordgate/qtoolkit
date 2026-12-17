@@ -82,7 +82,8 @@ Rows limited by organisation *and* person (Arbella) are out of scope.
   the tenant or an error (403 by default).
 - Models with a `TenantID` field are scoped; others pass through.
 
-Measured on MariaDB 10.6 and 11.4 with GORM 1.31.2:
+Measured on MariaDB 10.6 and 11.4 with GORM 1.31.2, the rows about conditions, subqueries and the
+id that fits on 10.6 and 11.8:
 
 | Case | Result |
 |---|---|

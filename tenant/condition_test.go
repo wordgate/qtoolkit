@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -512,23 +511,31 @@ func TestGuard_KeepsIndexes(t *testing.T) {
 	w := rankedRows(t)
 	w.exec(t, "INSERT INTO rankeds (tenant_id, title, credits, price, created_at) SELECT 3 + seq % 50, CONCAT('more ', seq), seq, seq, '2026-01-01' FROM seq_1_to_5000")
 	w.exec(t, "ANALYZE TABLE rankeds")
+	var version string
+	must(t, w.g.Raw("SELECT VERSION()").Scan(&version).Error)
+	byVersion := func(v10, v11 string) string { // they choose differently, for the same statement
+		if strings.HasPrefix(version, "10.") {
+			return v10
+		}
+		return v11
+	}
 	const own = " FROM `rankeds` WHERE `rankeds`.`tenant_id` = 1"
 	for name, c := range map[string]struct {
 		q         func(db *gorm.DB) *gorm.DB
-		sql, keys string // 10.6 and 11.8 choose differently, for the same statement
+		sql, keys string
 	}{
 		"by id": {func(db *gorm.DB) *gorm.DB {
 			return db.Where(clause.Eq{Column: clause.PrimaryColumn, Value: 5}).Take(&ranked{})
 		}, "SELECT *" + own + " AND (`rankeds`.`id` = 5) LIMIT 1", "PRIMARY"},
 		"filter": {func(db *gorm.DB) *gorm.DB {
 			return db.Where(clause.Eq{Column: "title", Value: "own 5"}).Find(&[]ranked{})
-		}, "SELECT *" + own + " AND (`title` = 'own 5')", "idx_rankeds_title idx_rankeds_title|idx_rankeds_tenant_id"},
+		}, "SELECT *" + own + " AND (`title` = 'own 5')", byVersion("idx_rankeds_title|idx_rankeds_tenant_id", "idx_rankeds_title")},
 		"search": {func(db *gorm.DB) *gorm.DB {
 			return db.Where(raw("(? LIKE ? ESCAPE ?)", clause.Column{Name: "title"}, "%5%", "!")).Find(&[]ranked{})
 		}, "SELECT *" + own + " AND ((`title` LIKE '%5%' ESCAPE '!'))", "idx_rankeds_tenant_id"},
 		"sorted": {func(db *gorm.DB) *gorm.DB { return db.Order("credits DESC, id").Limit(10).Find(&[]ranked{}) }, "SELECT *" + own + " ORDER BY credits DESC, id LIMIT 10", "idx_rankeds_tenant_id"},
 		"count":  {func(db *gorm.DB) *gorm.DB { return db.Model(&ranked{}).Count(new(int64)) }, "SELECT count(*)" + own, "idx_rankeds_tenant_id"},
-		"update": {func(db *gorm.DB) *gorm.DB { return db.Model(&ranked{ID: 5}).UpdateColumn("credits", 1) }, "UPDATE `rankeds` SET `credits`=1 WHERE `rankeds`.`tenant_id` = 1 AND (`id` = 5)", "PRIMARY idx_rankeds_tenant_id"},
+		"update": {func(db *gorm.DB) *gorm.DB { return db.Model(&ranked{ID: 5}).UpdateColumn("credits", 1) }, "UPDATE `rankeds` SET `credits`=1 WHERE `rankeds`.`tenant_id` = 1 AND (`id` = 5)", byVersion("idx_rankeds_tenant_id", "PRIMARY")},
 	} {
 		sql := w.A.ToSQL(c.q)
 		if sql = strings.TrimSpace(anyComment.ReplaceAllString(sql, "")); sql != c.sql {
@@ -536,7 +543,7 @@ func TestGuard_KeepsIndexes(t *testing.T) {
 		}
 		var plan []struct{ Key string }
 		must(t, w.g.Raw("EXPLAIN "+c.sql).Scan(&plan).Error)
-		if len(plan) != 1 || !slices.Contains(strings.Fields(c.keys), plan[0].Key) {
+		if len(plan) != 1 || plan[0].Key != c.keys {
 			t.Errorf("%s: uses %+v, want %s", name, plan, c.keys)
 		}
 		t.Logf("%s: %+v", name, plan)
