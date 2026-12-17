@@ -95,7 +95,7 @@ See [references/module-pattern.md](references/module-pattern.md) for:
 
 Before completion, verify:
 
-- [ ] `go.mod` uses `go 1.24.0`
+- [ ] `go.mod` uses `go 1.26.0`
 - [ ] Package doc with usage examples
 - [ ] Defined error variables (`ErrXxx`)
 - [ ] Config struct with YAML tags
