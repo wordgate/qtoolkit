@@ -1,5 +1,16 @@
 # WordGate Mods - Configuration Guide
 
+## Claude Code plugin
+
+`qtoolkit` adds a `make_api` tool and an `api` skill that write tested CRUD resources for Go services built on these modules (see `qt/README.md`):
+
+```
+/plugin marketplace add wordgate/qtoolkit
+/plugin install qtoolkit --marketplace wordgate/qtoolkit
+```
+
+It starts `go run github.com/wordgate/qtoolkit/qt@<version> mcp`, so Go must be installed.
+
 This directory contains reusable modules for the WordGate platform. Before using these modules, you need to configure the sensitive values marked with placeholders.
 
 ## Configuration Files

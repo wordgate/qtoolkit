@@ -29,6 +29,14 @@ func tableName(typeName string) string {
 	return schema.NamingStrategy{}.TableName(typeName)
 }
 
+// URLPath is the path the resource is mounted at, without the slash in front.
+func URLPath(o Options) string {
+	if o.Table != "" {
+		return strings.ReplaceAll(o.Table, "_", "-")
+	}
+	return strings.ReplaceAll(tableName(pascal(o.Name)), "_", "-")
+}
+
 func (m *model) PathLit() string { return strings.ReplaceAll(m.Path, "_", "-") }
 
 func (m *model) TableLit() string { return strconv.Quote(m.TableName) }
