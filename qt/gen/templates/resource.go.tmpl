@@ -3,8 +3,13 @@ package {{.Pkg}}
 import "github.com/wordgate/qtoolkit/crud"
 
 // Resource serves the endpoints of {{.Name}}. Mount it on a router:
-//
+{{if .Tenant}}//
+//	s, err := tenant.Guard(db) // the shared db refuses tenant models
+//	api := router.Group("/api", signIn, tenant.Bind(tenantOfUser))
+//	Resource.Mount(api, "/{{.PathLit}}", s)
+{{else}}//
 //	Resource.Mount(router, "/{{.PathLit}}", db)
+{{end}}
 var Resource = crud.New[{{.Name}}]().
 {{- if .Filters}}
 	Filter({{.FilterArgs}}).

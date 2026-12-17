@@ -128,13 +128,13 @@ func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]
 			t.Log(strings.TrimSpace(line))
 		}
 	}
-	if o.Tenant {
-		assert.Contains(t, out, "--- PASS: TestResource/tenant/get", "the tenant contract ran")
-	}
 	if skipped.MatchString(out) {
 		t.Skip("generated tests were skipped (QTOOLKIT_TEST_DSN not set)")
 	}
 	model, err := os.ReadFile(filepath.Join(dir, "model.go"))
 	require.NoError(t, err)
+	if strings.Contains(string(model), "TenantID") {
+		assert.Contains(t, out, "--- PASS: TestResource/tenant/get", "the tenant contract ran")
+	}
 	return string(model)
 }

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wordgate/qtoolkit/qt/gen"
@@ -49,7 +50,12 @@ func nextSteps(in makeInput, files []gen.File) []string {
 	urlPath := gen.URLPath(gen.Options{Name: in.Name, Table: in.Table})
 	mount := fmt.Sprintf("Resource.Mount(router, \"/%s\", db)", urlPath)
 	next := []string{fmt.Sprintf("Mount it: %s, from package <your module>/%s", mount, dir)}
-	if in.Tenant {
+	// A table with a tenant_id column is a tenant resource without the flag.
+	tenant := in.Tenant
+	for _, f := range files {
+		tenant = tenant || strings.Contains(f.Content, "crudtest.Tenants(")
+	}
+	if tenant {
 		next = []string{
 			fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", signIn, tenant.Bind(func(c *gin.Context) (any, error) { return tenantOfUser(c) })); Resource.Mount(api, \"/%s\", s). tenantOfUser checks the membership; an error answers 403. Package <your module>/%s", urlPath, dir),
 		}

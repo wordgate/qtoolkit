@@ -22,6 +22,9 @@ type model struct {
 	Tenant       bool
 	HasCreatedAt bool
 	Warnings     []string // columns that AutoMigrate would change
+	TenantType   string   // Go type of TenantID, when there is one
+	// Unique indexes of a tenant table that do not start with tenant_id.
+	TenantWarnings []string
 }
 
 // Names the generated files already use at package level.
@@ -64,6 +67,9 @@ func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*mo
 		return withActions(m, o.Actions)
 	}
 
+	if o.Tenant {
+		m.TenantType = "uint64"
+	}
 	m.Fields = standardFields(o.Tenant)
 	m.HasCreatedAt = true
 	for _, arg := range o.Fields {

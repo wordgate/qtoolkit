@@ -1,14 +1,19 @@
 package {{.Pkg}}
 
-import (
+{{if or .ModelImports .NeedsGorm}}import (
 {{range .ModelImports}}	"{{.}}"
 {{end}}{{if .NeedsGorm}}
 	"gorm.io/gorm"
 {{end}})
-
+{{end}}
 {{if .Warnings}}// DO NOT run AutoMigrate on this table: GORM would change these columns,
 // because the model cannot say what they hold.
 {{range .Warnings}}//   - {{.}}
+{{end}}//
+{{end}}{{if .TenantWarnings}}// WARNING: these unique indexes do not start with tenant_id, so a tenant can
+// learn that another tenant holds a value (a 409 on create). They are left as
+// they are; make them (tenant_id, ...) indexes when you can.
+{{range .TenantWarnings}}//   - {{.}}
 {{end}}//
 {{end}}// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
 // fields tagged crud:"write" (create and update) or crud:"create" (create
