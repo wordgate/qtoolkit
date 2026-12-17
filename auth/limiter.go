@@ -1,0 +1,78 @@
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"strings"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/wordgate/qtoolkit/api"
+)
+
+// Login limits, from the design: counted before the password is checked.
+const (
+	limitAccountIP   = 10  // per account and IP, 15 minutes
+	limitIP          = 100 // per IP, 15 minutes
+	limitAccount     = 100 // per account, 1 hour
+	windowShort      = 15 * 60
+	windowLong       = 60 * 60
+	limiterKeyPrefix = "{auth:limit}:" // one hash tag: all keys of a call share a cluster slot
+)
+
+// countScript raises each key by one and starts its window on the first hit.
+// ARGV[i] is the window in seconds of KEYS[i]. It returns the new counts.
+var countScript = redis.NewScript(`
+local out = {}
+for i, k in ipairs(KEYS) do
+  local n = redis.call('INCR', k)
+  if n == 1 then redis.call('EXPIRE', k, ARGV[i]) end
+  out[i] = n
+end
+return out`)
+
+// Limiter counts login attempts in redis.
+type Limiter struct{ rdb redis.UniversalClient }
+
+func NewLimiter(rdb redis.UniversalClient) *Limiter { return &Limiter{rdb} }
+
+// normalise makes one account of "A@x.com " and "a@x.com", and keeps what the
+// caller typed out of key names.
+func normaliseAccount(account string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(account))))
+	return hex.EncodeToString(sum[:])
+}
+
+func (l *Limiter) keys(account, ip string) (accountIP, byIP, byAccount string) {
+	a := normaliseAccount(account)
+	return limiterKeyPrefix + "ai:" + a + ":" + ip, limiterKeyPrefix + "ip:" + ip, limiterKeyPrefix + "acct:" + a
+}
+
+var errTooMany = api.NewError(http.StatusTooManyRequests, "too many attempts, try again later")
+var errLimiterDown = api.NewError(http.StatusServiceUnavailable, "service unavailable")
+
+// Attempt counts one login attempt and fails with a 429 when any of the three
+// limits is passed, or a 503 when redis cannot be reached: an outage must not
+// remove brute-force protection.
+func (l *Limiter) Attempt(ctx context.Context, account, ip string) error {
+	ai, byIP, byAcct := l.keys(account, ip)
+	counts, err := countScript.Run(ctx, l.rdb, []string{ai, byIP, byAcct}, windowShort, windowShort, windowLong).Int64Slice()
+	if err != nil || len(counts) != 3 {
+		return errLimiterDown
+	}
+	if counts[0] > limitAccountIP || counts[1] > limitIP || counts[2] > limitAccount {
+		return errTooMany
+	}
+	return nil
+}
+
+// Succeeded clears the account+IP counter after a good login. The IP and
+// account counters stay, so a stolen password cannot reset them.
+func (l *Limiter) Succeeded(ctx context.Context, account, ip string) error {
+	ai, _, _ := l.keys(account, ip)
+	if err := l.rdb.Del(ctx, ai).Err(); err != nil {
+		return errLimiterDown
+	}
+	return nil
+}
