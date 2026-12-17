@@ -23,6 +23,7 @@ use (
 	./crud
 	./db
 	./deepl
+	./example
 	./exchange
 	./fastgpt
 	./geoip
