@@ -559,3 +559,28 @@ func TestMake_FromTable_TenantIsKnownOnTheSecondRunToo(t *testing.T) {
 		}
 	}
 }
+
+func TestFromTable_MissingIndexesAreListed(t *testing.T) {
+	m, err := fromTable(t, "Course", "courses", courses)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CREATE INDEX idx_courses_created_at ON courses (created_at)"}, m.MissingIndexes)
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	assert.Contains(t, files[0].Content, "//   CREATE INDEX idx_courses_created_at ON courses (created_at)")
+
+	m, err = fromTable(t, "Course", "courses", courses, index{Name: "c", Cols: []string{"created_at", "id"}})
+	require.NoError(t, err)
+	assert.Empty(t, m.MissingIndexes, "an index that starts with the column is enough")
+
+	m, err = fromTable(t, "Course", "courses", tenantCols2(), index{Name: "t", Cols: []string{"tenant_id"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CREATE INDEX idx_courses_created_at ON courses (tenant_id, created_at)"}, m.MissingIndexes, "tenant_id alone is not enough")
+
+	m, err = fromTable(t, "Course", "courses", tenantCols2(), index{Name: "t", Cols: []string{"tenant_id", "created_at"}})
+	require.NoError(t, err)
+	assert.Empty(t, m.MissingIndexes)
+}
+
+func tenantCols2() []column {
+	return append(slices.Clone(courses), column{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20) unsigned"})
+}

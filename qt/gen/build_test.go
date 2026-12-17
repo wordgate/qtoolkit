@@ -138,3 +138,54 @@ func generateAndTest(t *testing.T, o Options, pkg, typ string, extra map[string]
 	}
 	return string(model)
 }
+
+const indexTest = `package course
+
+import (
+	"os"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+func TestIndexesOfTheTable(t *testing.T) {
+	dsn := os.Getenv("QTOOLKIT_TEST_DSN")
+	if dsn == "" {
+		t.Skip("QTOOLKIT_TEST_DSN is not set")
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	const table = "qt_idx_courses"
+	db.Exec("DROP TABLE IF EXISTS " + table)
+	t.Cleanup(func() { db.Exec("DROP TABLE IF EXISTS " + table) })
+	require.NoError(t, db.Table(table).AutoMigrate(&Course{}))
+
+	var rows []struct{ IndexName, ColumnName string }
+	require.NoError(t, db.Raw("SELECT index_name, column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? ORDER BY index_name, seq_in_index", table).Scan(&rows).Error)
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.IndexName] += "," + r.ColumnName
+	}
+	var list []string
+	for _, c := range got {
+		list = append(list, strings.TrimPrefix(c, ","))
+	}
+	sort.Strings(list)
+	assert.Equal(t, EXPECTED, list)
+}
+`
+
+func TestMake_IndexesFitTheQueries(t *testing.T) {
+	test := func(want string) map[string]string {
+		return map[string]string{"index_test.go": strings.Replace(indexTest, "EXPECTED", want, 1)}
+	}
+	generateAndTest(t, Options{Name: "Course", Tenant: true, Fields: []string{"status:string:max=20,filter", "title:string:max=50,unique"}},
+		"course", "Course", test(`[]string{"deleted_at", "id", "tenant_id,created_at", "tenant_id,status,created_at", "tenant_id,title"}`))
+	generateAndTest(t, Options{Name: "Course", Fields: []string{"status:string:max=20,filter"}},
+		"course", "Course", test(`[]string{"created_at", "deleted_at", "id", "status,created_at"}`))
+}
