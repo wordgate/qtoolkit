@@ -1,0 +1,61 @@
+package social
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+func microsoftEndpoints(tenant string) endpoints {
+	b := "https://login.microsoftonline.com/" + tenant
+	return endpoints{
+		Auth: b + "/oauth2/v2.0/authorize", Token: b + "/oauth2/v2.0/token",
+		Keys: b + "/discovery/v2.0/keys", Issuer: "https://login.microsoftonline.com/%s/v2.0",
+	}
+}
+
+// newMicrosoft: ep.Issuer holds one %s for the tenant id. For common,
+// organizations and consumers the token names its own tenant, so the issuer
+// is checked against the token's tid claim instead of one fixed value.
+// The e-mail is never reported as verified: a tenant administrator can give
+// any account any address.
+func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
+	pinned := tenant != "common" && tenant != "organizations" && tenant != "consumers"
+	return &provider{
+		name: "microsoft", oidc: true,
+		oauth: oauth2.Config{ClientID: clientID, ClientSecret: secret, Scopes: []string{"openid", "email", "profile"},
+			Endpoint: oauth2.Endpoint{AuthURL: ep.Auth, TokenURL: ep.Token, AuthStyle: oauth2.AuthStyleInParams}},
+		identity: func(ctx context.Context, tok *oauth2.Token, nonce string) (Identity, error) {
+			v := oidc.NewVerifier("", oidc.NewRemoteKeySet(ctx, ep.Keys), &oidc.Config{
+				ClientID: clientID, SkipIssuerCheck: true, SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256}})
+			idt, err := verifyIDToken(ctx, v, tok, nonce)
+			if err != nil {
+				return Identity{}, err
+			}
+			var cl struct {
+				Tid               string `json:"tid"`
+				Email             string `json:"email"`
+				PreferredUsername string `json:"preferred_username"`
+				Name              string `json:"name"`
+			}
+			if err := idt.Claims(&cl); err != nil {
+				return Identity{}, err
+			}
+			if cl.Tid == "" || strings.ContainsAny(cl.Tid, "/?#") || idt.Issuer != fmt.Sprintf(ep.Issuer, cl.Tid) {
+				return Identity{}, errors.New("issuer does not match tid")
+			}
+			if pinned && cl.Tid != tenant {
+				return Identity{}, errors.New("token is from another tenant")
+			}
+			email := cl.Email
+			if email == "" && strings.Contains(cl.PreferredUsername, "@") {
+				email = cl.PreferredUsername
+			}
+			return Identity{Provider: "microsoft", Subject: idt.Subject, Email: email, Name: cl.Name}, nil
+		},
+	}
+}
