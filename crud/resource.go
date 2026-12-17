@@ -79,7 +79,7 @@ func (r *Resource[T]) Sort(def string, allowed ...string) *Resource[T] {
 
 // Scope limits the rows every endpoint can reach, actions included. A row
 // outside is a 404. Scope does not judge the values being written: check those
-// in BeforeSave.
+// in BeforeSave. Call GORM scope functions directly, f(q), not through q.Scopes.
 func (r *Resource[T]) Scope(f func(c *gin.Context, q *gorm.DB) *gorm.DB) *Resource[T] {
 	r.scope = f
 	return r
