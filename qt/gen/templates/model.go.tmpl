@@ -6,7 +6,11 @@ import (
 	"gorm.io/gorm"
 {{end}})
 
-// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
+{{if .Warnings}}// DO NOT run AutoMigrate on this table: GORM would change these columns,
+// because the model cannot say what they hold.
+{{range .Warnings}}//   - {{.}}
+{{end}}//
+{{end}}// {{.Name}} is a row of the {{.PathLit}} resource. A client may write only the
 // fields tagged crud:"write" (create and update) or crud:"create" (create
 // only); validation rules go in the binding tag.
 type {{.Name}} struct {

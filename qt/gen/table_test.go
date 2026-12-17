@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,23 +30,23 @@ var courses = []column{
 	{Name: "seats", DataType: "int", ColumnType: "int(10) unsigned", Nullable: true, Default: ns("NULL")},
 	{Name: "body", DataType: "text", ColumnType: "text", Nullable: true, Default: ns("NULL"), Len: ni(65535)},
 	{Name: "starts_at", DataType: "datetime", ColumnType: "datetime", Nullable: true, Default: ns("NULL")},
-	{Name: "code", DataType: "varchar", ColumnType: "varchar(9)", Nullable: true, Default: ns("NULL"), Key: "UNI", Len: ni(9)},
+	{Name: "code", DataType: "varchar", ColumnType: "varchar(9)", Nullable: true, Default: ns("NULL"), Len: ni(9)},
 	{Name: "created_at", DataType: "datetime", ColumnType: "datetime", Default: ns("current_timestamp()")},
 	{Name: "updated_at", DataType: "datetime", ColumnType: "datetime", Default: ns("current_timestamp()")},
-	{Name: "deleted_at", DataType: "datetime", ColumnType: "datetime", Nullable: true, Default: ns("NULL"), Key: "MUL"},
+	{Name: "deleted_at", DataType: "datetime", ColumnType: "datetime", Nullable: true, Default: ns("NULL")},
 }
 
-func fake(cols []column) func(string, string) ([]column, error) {
-	return func(string, string) ([]column, error) { return cols, nil }
-}
-
-func fromTable(t *testing.T, name, table string, cols []column) (*model, error) {
+func fromTable(t *testing.T, name, table string, cols []column, indexes ...index) (*model, error) {
 	t.Helper()
-	return buildFrom(Options{Name: name, Table: table}, fake(cols))
+	return buildFrom(Options{Name: name, Table: table}, func(string, string) (*tableInfo, error) {
+		return &tableInfo{Columns: cols, Indexes: indexes}, nil
+	})
 }
+
+var codeIndex = index{Name: "code", Unique: true, Cols: []string{"code"}}
 
 func TestFromTable_Mapping(t *testing.T) {
-	m, err := fromTable(t, "Course", "courses", courses)
+	m, err := fromTable(t, "Course", "courses", courses, codeIndex)
 	require.NoError(t, err)
 	assert.Empty(t, m.TableName, "gorm derives courses from Course")
 	assert.True(t, m.HasCreatedAt)
@@ -56,7 +57,7 @@ func TestFromTable_Mapping(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		"ID":        `uint64 | json:"id" gorm:"column:id;primaryKey;type:bigint(20) unsigned"`,
-		"Title":     `string | json:"title" gorm:"column:title;type:varchar(200);not null" crud:"write" binding:"required,max=200"`,
+		"Title":     `string | json:"title" gorm:"column:title;type:varchar(200);not null;comment:The title" crud:"write" binding:"required,max=200"`,
 		"Note":      `*string | json:"note" gorm:"column:note;type:varchar(20)" crud:"write" binding:"omitempty,max=20"`,
 		"Level":     `string | json:"level" gorm:"column:level;type:enum('a','b');not null;default:a" crud:"write" binding:"oneof=a b"`,
 		"Featured":  `*bool | json:"featured" gorm:"column:featured;type:tinyint(1);not null;default:true" crud:"write"`,
@@ -64,10 +65,10 @@ func TestFromTable_Mapping(t *testing.T) {
 		"Seats":     `*uint | json:"seats" gorm:"column:seats;type:int(10) unsigned" crud:"write"`,
 		"Body":      `*string | json:"body" gorm:"column:body;type:text" crud:"write"`,
 		"StartsAt":  `*time.Time | json:"startsAt" gorm:"column:starts_at;type:datetime" crud:"write"`,
-		"Code":      `*string | json:"code" gorm:"column:code;type:varchar(9);unique" crud:"write" binding:"omitempty,max=9"`,
+		"Code":      `*string | json:"code" gorm:"column:code;type:varchar(9);uniqueIndex:code" crud:"write" binding:"omitempty,max=9"`,
 		"CreatedAt": `time.Time | json:"createdAt" gorm:"column:created_at;type:datetime;not null;default:current_timestamp()"`,
 		"UpdatedAt": `time.Time | json:"updatedAt" gorm:"column:updated_at;type:datetime;not null;default:current_timestamp()"`,
-		"DeletedAt": `gorm.DeletedAt | json:"-" gorm:"column:deleted_at;type:datetime;index"`,
+		"DeletedAt": `gorm.DeletedAt | json:"-" gorm:"column:deleted_at;type:datetime"`,
 	}, got)
 }
 
@@ -104,8 +105,6 @@ func TestFromTable_Errors(t *testing.T) {
 		{"secret primary key", "courses", []column{{Name: "token", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Key: "PRI"}}, "secret"},
 		{"unsafe enum value", "courses", with(column{Name: "k", DataType: "enum", ColumnType: "enum('a','b`;x')"}), "courses.k"},
 		{"type that is not on the list", "courses", with(column{Name: "k", DataType: "int", ColumnType: "int(11) zerofill"}), "courses.k"},
-		{"unsafe default", "courses", with(column{Name: "q", DataType: "varchar", ColumnType: "varchar(10)", Len: ni(10), Default: ns("'it''s'")}), "courses.q"},
-		{"backtick default", "courses", with(column{Name: "q", DataType: "varchar", ColumnType: "varchar(10)", Len: ni(10), Default: ns("'a`b'")}), "courses.q"},
 		{"datetime pk", "courses", []column{{Name: "id", DataType: "datetime", ColumnType: "datetime", Key: "PRI"}}, "primary key"},
 	}
 	for _, c := range bad {
@@ -146,21 +145,21 @@ func TestFromTable_DatabaseTextCannotInjectCode(t *testing.T) {
 	assert.Contains(t, files[0].Content, "a'b`c\"d // injected func init() { panic(1) } /* x */", "the comment is one line")
 }
 
-func TestReadColumns_ErrorsNeverCarryTheDSN(t *testing.T) {
+func TestReadTable_ErrorsNeverCarryTheDSN(t *testing.T) {
 	secrets := []string{"s3cr3tpw", "qtprobeuser", "127.0.0.1:1"}
-	_, err := readColumns("qtprobeuser:s3cr3tpw@tcp(127.0.0.1:1)/db", "courses")
+	_, err := readTable("qtprobeuser:s3cr3tpw@tcp(127.0.0.1:1)/db", "courses")
 	require.Error(t, err)
 	for _, s := range secrets {
 		assert.NotContains(t, err.Error(), s)
 	}
 
-	_, err = readColumns("qtprobeuser:s3cr3tpw@tcp(db.internal.example:3306)/proddb", "courses")
+	_, err = readTable("qtprobeuser:s3cr3tpw@tcp(db.internal.example:3306)/proddb", "courses")
 	require.Error(t, err)
 	for _, s := range []string{"s3cr3tpw", "qtprobeuser", "db.internal.example", "proddb"} {
 		assert.NotContains(t, err.Error(), s)
 	}
 
-	_, err = readColumns("not a dsn s3cr3tpw", "courses")
+	_, err = readTable("not a dsn s3cr3tpw", "courses")
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "s3cr3tpw")
 
@@ -169,7 +168,7 @@ func TestReadColumns_ErrorsNeverCarryTheDSN(t *testing.T) {
 		require.NoError(t, perr)
 		user := cfg.User
 		cfg.Passwd = "wrong-pw-zq81"
-		_, err = readColumns(cfg.FormatDSN(), "courses")
+		_, err = readTable(cfg.FormatDSN(), "courses")
 		require.Error(t, err)
 		for _, s := range []string{"wrong-pw-zq81", user, cfg.Addr} {
 			assert.NotContains(t, err.Error(), s)
@@ -178,23 +177,65 @@ func TestReadColumns_ErrorsNeverCarryTheDSN(t *testing.T) {
 	}
 }
 
-// MariaDB cannot index more than 768 utf8mb4 characters, so a column that is
-// longer keeps its length but loses the index rule, and says so.
-func TestFromTable_LongIndexedColumnLosesItsIndex(t *testing.T) {
-	cols := append([]column{}, courses...)
-	cols = append(cols,
-		column{Name: "slug", DataType: "varchar", ColumnType: "varchar(900)", Len: ni(900), Key: "UNI", Nullable: true, Default: ns("NULL")},
-		column{Name: "tag", DataType: "varchar", ColumnType: "varchar(900)", Len: ni(900), Key: "MUL", Nullable: true, Default: ns("NULL")})
-	m, err := fromTable(t, "Course", "courses", cols)
+func TestFromTable_IndexesAndComments(t *testing.T) {
+	cols := []column{
+		{Name: "id", DataType: "bigint", ColumnType: "bigint(20)", Key: "PRI", Extra: "auto_increment"},
+		{Name: "grp", DataType: "int", ColumnType: "int(11)", Default: ns("0"), Comment: "课程分组 it's"},
+		{Name: "slug", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Default: ns("''")},
+	}
+	m, err := fromTable(t, "Course", "courses", cols,
+		index{Name: "by_grp", Cols: []string{"grp"}},
+		index{Name: "grp_slug", Cols: []string{"grp", "slug"}},
+		index{Name: "uniq_grp_slug", Unique: true, Cols: []string{"grp", "slug"}})
 	require.NoError(t, err)
+	assert.Empty(t, m.Warnings)
+	got := map[string]string{}
 	for _, f := range m.Fields {
-		if f.Column == "slug" || f.Column == "tag" {
-			assert.NotContains(t, f.Tag(), "unique")
-			assert.NotContains(t, f.Tag(), "index")
-			assert.Contains(t, f.Tag(), "type:varchar(900)")
-			assert.Contains(t, f.Comment, "768", f.Column)
+		got[f.Name] = f.Tag()
+	}
+	assert.Equal(t, `json:"grp" gorm:"column:grp;type:int(11);not null;default:0;comment:课程分组 it's;index:by_grp;index:grp_slug,priority:1;uniqueIndex:uniq_grp_slug,priority:1" crud:"write"`, got["Grp"])
+	assert.Equal(t, `json:"slug" gorm:"column:slug;type:varchar(40);not null;default:'';index:grp_slug,priority:2;uniqueIndex:uniq_grp_slug,priority:2" crud:"write" binding:"max=40"`, got["Slug"])
+}
+
+// What the model cannot say, AutoMigrate would change: the model says so.
+func TestFromTable_WhatCannotBeWrittenIsReported(t *testing.T) {
+	cols := []column{
+		{Name: "id", DataType: "bigint", ColumnType: "bigint(20)", Key: "PRI", Extra: "auto_increment"},
+		{Name: "a", DataType: "varchar", ColumnType: "varchar(10)", Len: ni(10), Comment: "x; y"},
+		{Name: "b", DataType: "varchar", ColumnType: "varchar(10)", Len: ni(10), Comment: "say \"hi\" `now`"},
+		{Name: "c", DataType: "varchar", ColumnType: "varchar(36)", Len: ni(36), Default: ns("uuid()")},
+		{Name: "d", DataType: "varchar", ColumnType: "varchar(10)", Len: ni(10), Default: ns("'it''s'")},
+		{Name: "touched", DataType: "datetime", ColumnType: "datetime", Default: ns("current_timestamp()"), Extra: "on update current_timestamp()"},
+		{Name: "e", DataType: "varchar", ColumnType: "varchar(900)", Len: ni(900), Nullable: true, Default: ns("NULL")},
+		{Name: "f", DataType: "int", ColumnType: "int(11)", Default: ns("0")},
+	}
+	m, err := fromTable(t, "Course", "courses", cols,
+		index{Name: "e_prefix", Cols: []string{"e"}, Bad: "the index covers a column prefix"},
+		index{Name: "f desc", Cols: []string{"f"}, Bad: "the index name is not letters, digits and _"})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"courses.a: the column comment cannot be written into a tag",
+		"courses.b: the column comment cannot be written into a tag",
+		"courses.c: the default value cannot be written into a tag",
+		"courses.d: the default value cannot be written into a tag",
+	}, m.Warnings)
+	for _, f := range m.Fields {
+		if f.Column == "e" || f.Column == "f" {
+			assert.NotContains(t, f.Tag(), "ndex", "an index that cannot be written is left out")
 		}
 	}
+
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	assert.Contains(t, files[0].Content, "// DO NOT run AutoMigrate on this table")
+	assert.Contains(t, files[0].Content, "//   - courses.c: the default value cannot be written into a tag")
+	assert.NotContains(t, files[0].Content, "uuid", "text from the database stays out of the file")
+
+	clean, err := fromTable(t, "Course", "courses", cols[:1])
+	require.NoError(t, err)
+	files, err = render("internal", clean)
+	require.NoError(t, err)
+	assert.NotContains(t, files[0].Content, "DO NOT")
 }
 
 func testDSN(t *testing.T) string {
@@ -254,12 +295,17 @@ func TestFromTable_SecretLookingColumnsAreHidden(t *testing.T) {
 	cols := append([]column{}, courses...)
 	cols = append(cols,
 		column{Name: "password_hash", DataType: "varchar", ColumnType: "varchar(60)", Len: ni(60)},
-		column{Name: "signing_key", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")})
+		column{Name: "sign_key", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")},
+		column{Name: "apikey", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")},
+		column{Name: "stripeApiKey", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")},
+		column{Name: "signingKey", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")},
+		column{Name: "api_keys", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")},
+		column{Name: "stripe_apikey", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40), Nullable: true, Default: ns("NULL")})
 	m, err := fromTable(t, "Course", "courses", cols)
 	require.NoError(t, err)
 	n := 0
 	for _, f := range m.Fields {
-		if f.Column == "password_hash" || f.Column == "signing_key" {
+		if slices.Contains([]string{"password_hash", "sign_key", "apikey", "stripeApiKey", "signingKey", "api_keys", "stripe_apikey"}, f.Column) {
 			n++
 			assert.True(t, f.Hidden)
 			assert.Empty(t, f.Crud)
@@ -269,17 +315,18 @@ func TestFromTable_SecretLookingColumnsAreHidden(t *testing.T) {
 			assert.Contains(t, f.Comment, "hidden")
 		}
 	}
-	assert.Equal(t, 2, n)
+	assert.Equal(t, 7, n)
 }
 
 // migrateTest runs inside the generated package. AutoMigrate on a table that
-// exists must leave its columns as they are, or the first deploy of a service
-// built from --from-table rewrites a production table.
+// exists must leave it as it is, or the first deploy of a service built from
+// --from-table rewrites a production table. SHOW CREATE TABLE says it all,
+// except the next AUTO_INCREMENT value.
 const migrateTest = `package course
 
 import (
-	"fmt"
 	"os"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -288,17 +335,10 @@ import (
 	"gorm.io/gorm"
 )
 
-func snapshot(t *testing.T, db *gorm.DB, table string) []string {
-	rows, err := db.Raw("SELECT column_name, column_type, is_nullable, IFNULL(column_default, '<none>'), extra FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position", table).Rows()
-	require.NoError(t, err)
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var a, b, c, d, e string
-		require.NoError(t, rows.Scan(&a, &b, &c, &d, &e))
-		out = append(out, fmt.Sprintf("%s | %s | null=%s | default=%s | %s", a, b, c, d, e))
-	}
-	return out
+func ddl(t *testing.T, db *gorm.DB, table string) string {
+	var name, create string
+	require.NoError(t, db.Raw("SHOW CREATE TABLE §" + table + "§").Row().Scan(&name, &create))
+	return regexp.MustCompile(" AUTO_INCREMENT=[0-9]+").ReplaceAllString(create, "")
 }
 
 func TestAutoMigrateLeavesTheTableAlone(t *testing.T) {
@@ -309,10 +349,9 @@ func TestAutoMigrateLeavesTheTableAlone(t *testing.T) {
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	table := Course{}.TableName()
-	before := snapshot(t, db, table)
-	require.NotEmpty(t, before)
+	before := ddl(t, db, table)
 	require.NoError(t, db.AutoMigrate(&Course{}))
-	assert.Equal(t, before, snapshot(t, db, table))
+	assert.Equal(t, before, ddl(t, db, table))
 }
 `
 
@@ -329,12 +368,14 @@ func TestMake_FromTable_AutoMigrateLeavesTheTableAlone(t *testing.T) {
 		tiny tinyint NOT NULL DEFAULT 3,
 		small smallint NULL,
 		med mediumint unsigned NOT NULL DEFAULT 0,
-		i int NOT NULL DEFAULT 0,
+		i int NOT NULL DEFAULT 0 COMMENT '课程数量 it''s',
 		big bigint NULL,
 		flag tinyint(1) NOT NULL DEFAULT 1,
 		c char(3) NOT NULL DEFAULT 'abc',
 		v varchar(50) NOT NULL DEFAULT 'x',
 		vn varchar(255) NULL,
+		empty varchar(20) NOT NULL DEFAULT '',
+		bin varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'b',
 		tt tinytext NULL,
 		tx text NULL,
 		mt mediumtext NULL,
@@ -345,12 +386,55 @@ func TestMake_FromTable_AutoMigrateLeavesTheTableAlone(t *testing.T) {
 		dt datetime NULL,
 		dt3 datetime(3) NULL,
 		ts timestamp NULL DEFAULT NULL,
+		grp int NOT NULL DEFAULT 0,
+		slug varchar(40) NOT NULL DEFAULT 's',
 		created_at datetime NOT NULL DEFAULT current_timestamp(),
 		updated_at datetime NOT NULL DEFAULT current_timestamp(),
-		deleted_at datetime NULL)`)
+		deleted_at datetime NULL,
+		KEY by_grp (grp),
+		UNIQUE KEY uniq_slug (slug),
+		KEY grp_slug (grp, slug),
+		UNIQUE KEY uniq_grp_c (grp, c),
+		KEY idx_deleted (deleted_at))`)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
 	generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn}, "course", "Course",
-		map[string]string{"migrate_test.go": migrateTest})
+		map[string]string{"migrate_test.go": strings.ReplaceAll(migrateTest, "§", "`")})
+}
+
+// The warnings are true, and only they: GORM changes the table for a comment
+// or a default it cannot read, and leaves ON UPDATE and a prefix index alone.
+// (Measured on MariaDB 11.8 and 10.6.)
+func TestMake_FromTable_WarnedColumnsAreReallyChanged(t *testing.T) {
+	dsn := testDSN(t)
+	db, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	for name, c := range map[string]struct {
+		column  string
+		changes bool
+	}{
+		"expression":  {"token_id varchar(36) NOT NULL DEFAULT uuid()", true},
+		"odd_comment": {"note varchar(10) NULL COMMENT 'a;b'", true},
+		"on_update":   {"touched datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()", false},
+		"prefix":      {"long_text varchar(400) NULL, KEY long_prefix (long_text(20))", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			table := "qt_warn_" + name
+			_, err := db.Exec("DROP TABLE IF EXISTS " + table)
+			require.NoError(t, err)
+			_, err = db.Exec("CREATE TABLE " + table + " (id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, " + c.column + ")")
+			require.NoError(t, err)
+			t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
+
+			test := strings.ReplaceAll(migrateTest, "§", "`")
+			if c.changes {
+				test = strings.Replace(test, "assert.Equal(t, before", "assert.NotEqual(t, before", 1)
+			}
+			model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn}, "course", "Course",
+				map[string]string{"migrate_test.go": test})
+			assert.Equal(t, c.changes, strings.Contains(model, "DO NOT run AutoMigrate"))
+		})
+	}
 }

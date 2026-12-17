@@ -319,7 +319,11 @@ func sample(typ string, pointer bool, oneof []string, min, max *int, unique bool
 		}
 		e = strconv.Quote(s)
 		if unique && oneof == nil {
-			e = fmt.Sprintf(`fmt.Sprintf("%%s%%d", %s, seq.Add(1))`, e)
+			if max != nil && *max < 8 { // no room for a prefix
+				e = "fmt.Sprint(seq.Add(1))"
+			} else {
+				e = fmt.Sprintf(`fmt.Sprintf("%%s%%d", %s, seq.Add(1))`, e)
+			}
 		}
 	case "int", "int64", "uint", "uint64":
 		n := 1
