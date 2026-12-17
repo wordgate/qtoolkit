@@ -100,8 +100,8 @@ then all users share one counter: check what it returns first.
   address over its own limit cannot use up an account's limits.
 - **Known cost:** anyone can still use up a stranger's limits. With codes: from several addresses, or from one that
   asks for all 5 codes of an account (and the 10 checks), which blocks e-mail login for that address for up to a day.
-  With passwords: guesses from 10 or more addresses use up the 100 an hour of the account, which blocks its password
-  login for up to an hour. Other ways of signing in are not affected.
+  With passwords: one address gets 40 guesses an hour, so three use up the 100 of the account, which blocks its
+  password login for the rest of that hour. Other ways of signing in are not affected.
 
 **Changing a password.** Store the new password first, then end the other sessions. In the other order a login with the
 old password can still start a session in between, and it would survive:
