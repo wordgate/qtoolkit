@@ -72,6 +72,13 @@ var wide = Options{
 // which sees the repository's api and crud through a go.work, then vets and
 // tests it against the real database.
 func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
+	generateAndTest(t, wide, "course", "Course")
+}
+
+// generateAndTest runs Make for o in a fresh module, then vets and tests the
+// package pkg, whose model type is typ.
+func generateAndTest(t *testing.T, o Options, pkg, typ string) string {
+	t.Helper()
 	repo, err := filepath.Abs("../..")
 	require.NoError(t, err)
 	tmp := t.TempDir()
@@ -82,10 +89,11 @@ func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
 	write(filepath.Join(tmp, "go.work"), "go 1.26.0\n\nuse (\n\t"+filepath.Join(repo, "api")+"\n\t"+filepath.Join(repo, "crud")+"\n\t./app\n)\n\nreplace github.com/wordgate/qtoolkit/api v0.0.0-00010101000000-000000000000 => "+filepath.Join(repo, "api")+"\n")
 	write(filepath.Join(app, "go.mod"), "module example.com/app\n\ngo 1.26.0\n")
 
-	_, err = Make(app, wide)
+	_, err = Make(app, o)
 	require.NoError(t, err)
-	pkg := filepath.Join(app, "internal", "course")
-	write(filepath.Join(pkg, "mount_test.go"), mountTest)
+	dir := filepath.Join(app, "internal", pkg)
+	test := strings.NewReplacer("package course", "package "+pkg, "Course", typ).Replace(mountTest)
+	write(filepath.Join(dir, "mount_test.go"), test)
 
 	run := func(args ...string) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -107,4 +115,7 @@ func TestMake_GeneratedPackageBuildsAndPasses(t *testing.T) {
 	if skipped.MatchString(out) {
 		t.Skip("generated tests were skipped (QTOOLKIT_TEST_DSN not set)")
 	}
+	model, err := os.ReadFile(filepath.Join(dir, "model.go"))
+	require.NoError(t, err)
+	return string(model)
 }
