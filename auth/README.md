@@ -56,9 +56,11 @@ per IP stays shared by all brands. A prefix counts exactly as given (`"Brand:"` 
 typed account is folded first, so no prefix and account together can make the key of another pair.
 
 `SendCode` answers at once and mails in the background, with a context that outlives the request and a 30 second limit.
-An error or a panic in `mail` is logged with `slog`; the address and the code are replaced by `[redacted]` in the text of the error or panic when they appear literally,
-whatever the ASCII case. `mail` must respect its context, or the 30 second limit does not work. Set up your slog handler. GORM's default logger prints failed and slow statements with their parameters, so the typed
-address can reach the SQL log: set `ParameterizedQueries` in your GORM logger if you do not want that.
+`mail` must respect its context, or the limit does not work. An error or a panic in `mail` is logged with `slog`, so set up
+your handler; where the address or the code appears literally in the text, in any ASCII case, it becomes `[redacted]`.
+
+GORM's default logger prints failed and slow statements with their parameters, so a typed address can reach the SQL
+log: set `ParameterizedQueries` in your GORM logger if you do not want that.
 
 **Tell Gin who your proxies are.** The limits count by `c.ClientIP()`, and Gin by default believes every
 `X-Forwarded-For`: whoever makes up a new address for each request gets around them. Call `r.SetTrustedProxies(nil)`
@@ -73,8 +75,9 @@ then all users share one counter: check what it returns first.
 2. Read a size-limited JSON body (Gin's `ShouldBindJSON` has no limit and does not insist on a JSON content type).
 3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** address, not the typed one. The kit folds
    only ASCII case and spaces; a database collation folds more (`é` = `e`), and with the typed address someone who owns
-   a look-alike domain would get a code by mail for the real user. A missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
-   `CodeLogin` checks and then answers 422 even when the code is right (a sign-up code may exist for that address).
+   a look-alike domain would get a code by mail for the real user. A missing account takes the same path, counted by
+   what was typed: `SendCode` issues a code and throws it away, and `CodeLogin` checks and then answers 422 even when
+   the code is right (a sign-up code may exist for that address).
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
    password; the same 401 or 422 either way.
 5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
@@ -98,7 +101,7 @@ then all users share one counter: check what it returns first.
 - A wrong, expired, killed or never issued code is the same 422, so the answer says nothing about the cause. Redis holds
   a random nonce, not the code, so a redis dump gives no codes.
 - **What a 429 tells.** An address with an account and one without answer the same: both count, with the same
-  limits, in redis, and `SendCode` and `CodeLogin` give the same 200, 422, 429 or 503, in the same time. The one
+  limits, in redis, and `SendCode` and `CodeLogin` give the same 200, 422, 429 or 503. The one
   difference is that spellings your database treats as one account share a counter, and spellings of a missing account
   do not.
 - Limits: per account 5 issues an hour, 10 checks per 15 minutes and 30 checks a day; per IP 20 issues an hour.
@@ -214,6 +217,7 @@ leaves out. Change the model with the code, then run both commands.
 |---|---|
 | `spec/RefreshSession` | No refresh succeeds after a revoke. A used token that arrives later than the window ends the session; one that arrives in time gets a working token, even if it waits for the lock. A token is used for the first time once. |
 | `spec/EmailCode` | A code gets at most 5 wrong answers, however often it is issued again. An expired, killed, replaced or used-up code is never accepted, and a live one is never refused. `Issue` never returns a dead code. |
+| `spec/PasswordChange` | Once a password change and a login that overlapped it are both over, no session of the old password is live. Tokens leave only if the account was the same before and after `Login`. |
 | `spec/KeyRotation` | During the three deployments of a key rotation, a token that has not expired verifies on every instance. |
 
 ```sh
