@@ -1,0 +1,23 @@
+# Social login configuration template. Add this to your main config.yml.
+# A provider with no client_id and no client_secret is not mounted.
+# Register https://<auth.issuer><mount prefix>/auth/social/<provider>/callback
+# as the redirect URL at each provider.
+
+auth:
+  # Public base URL of the service that mounts the routes (required when any provider is set).
+  issuer: "https://accounts.example.com"
+  social:
+    google:
+      client_id: "YOUR_GOOGLE_CLIENT_ID"
+      client_secret: "YOUR_GOOGLE_CLIENT_SECRET"
+    github:
+      client_id: "YOUR_GITHUB_CLIENT_ID"
+      client_secret: "YOUR_GITHUB_CLIENT_SECRET"
+    microsoft:
+      client_id: "YOUR_MICROSOFT_CLIENT_ID"
+      client_secret: "YOUR_MICROSOFT_CLIENT_SECRET"
+      # common (default), organizations, consumers, or one tenant GUID (not a domain name)
+      tenant: "common"
+
+# Security Notes:
+# - Never commit real credentials to version control
