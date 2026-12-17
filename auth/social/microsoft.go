@@ -10,6 +10,9 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// msaTenant is the tenant id of Microsoft personal accounts.
+const msaTenant = "9188040d-6c67-4c5b-b112-36a304b66dad"
+
 func microsoftEndpoints(tenant string) endpoints {
 	b := "https://login.microsoftonline.com/" + tenant
 	return endpoints{
@@ -24,7 +27,7 @@ func microsoftEndpoints(tenant string) endpoints {
 // The e-mail is never reported as verified: a tenant administrator can give
 // any account any address.
 func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
-	pinned := tenant != "common" && tenant != "organizations" && tenant != "consumers"
+	pinned := !strings.EqualFold(tenant, "common") && tenant != "organizations" && tenant != "consumers"
 	return &provider{
 		name: "microsoft", oidc: true,
 		oauth: oauth2.Config{ClientID: clientID, ClientSecret: secret, Scopes: []string{"openid", "email", "profile"},
@@ -48,8 +51,12 @@ func newMicrosoft(clientID, secret, tenant string, ep endpoints) *provider {
 			if cl.Tid == "" || strings.ContainsAny(cl.Tid, "/?#") || idt.Issuer != fmt.Sprintf(ep.Issuer, cl.Tid) {
 				return Identity{}, errors.New("issuer does not match tid")
 			}
-			if pinned && cl.Tid != tenant {
-				return Identity{}, errors.New("token is from another tenant")
+			// Tenant GUIDs are case-insensitive. organizations and consumers split the
+			// account classes: personal accounts all live in one tenant.
+			personal := strings.EqualFold(cl.Tid, msaTenant)
+			if (pinned && !strings.EqualFold(cl.Tid, tenant)) ||
+				(tenant == "organizations" && personal) || (tenant == "consumers" && !personal) {
+				return Identity{}, errors.New("token is from a tenant this login does not accept")
 			}
 			email := cl.Email
 			if email == "" && strings.Contains(cl.PreferredUsername, "@") {

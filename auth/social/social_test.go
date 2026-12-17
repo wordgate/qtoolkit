@@ -1,7 +1,6 @@
 package social
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -46,11 +45,12 @@ type fake struct {
 	mu     sync.Mutex
 	grants map[string]grant
 
-	claims    func(nonce string) map[string]any // id_token claims; nil: no id_token
-	nonce     string                            // when set, replaces the nonce in the id_token
-	user      string                            // GitHub /user body
-	emails    string                            // GitHub /user/emails body
-	hangToken bool
+	claims                             func(nonce string) map[string]any // id_token claims; nil: no id_token
+	nonce                              string                            // when set, replaces the nonce in the id_token
+	user                               string                            // GitHub /user body
+	emails                             string                            // GitHub /user/emails body
+	hangToken                          bool
+	tokenStatus, keysStatus, apiStatus int // when set, the endpoint answers with it and no body
 }
 
 func newFake(t *testing.T) *fake {
@@ -61,10 +61,18 @@ func newFake(t *testing.T) *fake {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/token", f.token)
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		if f.keysStatus != 0 {
+			w.WriteHeader(f.keysStatus)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
 			{Key: &k.PublicKey, KeyID: "k1", Algorithm: "ES256", Use: "sig"}}})
 	})
 	mux.HandleFunc("/user", func(w http.ResponseWriter, r *http.Request) {
+		if f.apiStatus != 0 {
+			w.WriteHeader(f.apiStatus)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer at-1" {
 			w.WriteHeader(401)
 			return
@@ -72,6 +80,10 @@ func newFake(t *testing.T) *fake {
 		_, _ = w.Write([]byte(f.user))
 	})
 	mux.HandleFunc("/user/emails", func(w http.ResponseWriter, r *http.Request) {
+		if f.apiStatus != 0 {
+			w.WriteHeader(f.apiStatus)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer at-1" {
 			w.WriteHeader(401)
 			return
@@ -104,6 +116,10 @@ func (f *fake) token(w http.ResponseWriter, r *http.Request) {
 		case <-f.hang:
 		case <-r.Context().Done():
 		}
+		return
+	}
+	if f.tokenStatus != 0 {
+		w.WriteHeader(f.tokenStatus)
 		return
 	}
 	_ = r.ParseForm()
@@ -201,11 +217,12 @@ func begin(t *testing.T, h http.Handler, name, returnTo string) (*url.URL, *http
 	require.NoError(t, err)
 	var ck *http.Cookie
 	for _, c := range w.Result().Cookies() {
-		if c.Name == cookieName {
+		if c.Name == "__Host-"+cookieName {
 			ck = c
 		}
 	}
 	require.NotNil(t, ck, "no flow cookie")
+	assert.Equal(t, "/", ck.Path)
 	assert.True(t, ck.HttpOnly)
 	assert.True(t, ck.Secure, "app base is https")
 	assert.Equal(t, http.SameSiteLaxMode, ck.SameSite)
@@ -241,7 +258,7 @@ func TestFlow_Success(t *testing.T) {
 	assert.Equal(t, "/a?b=1", res.returnTo)
 	var cleared bool
 	for _, c := range w.Result().Cookies() {
-		cleared = cleared || (c.Name == cookieName && c.MaxAge < 0)
+		cleared = cleared || (c.Name == "__Host-"+cookieName && c.MaxAge < 0)
 	}
 	assert.True(t, cleared, "flow cookie must be cleared")
 }
@@ -514,7 +531,13 @@ func TestMount_ConfigErrors(t *testing.T) {
 			setConfig(t, cfg)
 			err := Mount(gin.New(), func(*gin.Context, Identity, string) {})
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), want)
+			assert.Contains(t, err.Error(), strings.SplitN(want, "#", 2)[0])
+		})
+	}
+	for _, tenant := range []string{"common", "organizations", "consumers", "9188040d-6c67-4c5b-b112-36a304b66dad", "9188040D-6C67-4C5B-B112-36A304B66DAD"} {
+		t.Run("tenant "+tenant, func(t *testing.T) {
+			setConfig(t, map[string]any{"auth.issuer": appBase, "auth.social.microsoft.client_id": "id", "auth.social.microsoft.client_secret": "s", "auth.social.microsoft.tenant": tenant})
+			assert.NoError(t, Mount(gin.New(), func(*gin.Context, Identity, string) {}))
 		})
 	}
 	t.Run("nothing configured is fine", func(t *testing.T) {
@@ -523,4 +546,100 @@ func TestMount_ConfigErrors(t *testing.T) {
 	})
 }
 
-var _ = context.Background
+func TestProviderFailure503(t *testing.T) {
+	cases := map[string]func(f *fake) *provider{
+		"token endpoint 500": func(f *fake) *provider {
+			f.tokenStatus = 500
+			return newGoogle(clientID, clientSecret, f.endpoints())
+		},
+		"token endpoint 503": func(f *fake) *provider {
+			f.tokenStatus = 503
+			return newGoogle(clientID, clientSecret, f.endpoints())
+		},
+		"jwks 500": func(f *fake) *provider {
+			f.keysStatus = 500
+			return newGoogle(clientID, clientSecret, f.endpoints())
+		},
+		"jwks unreachable": func(f *fake) *provider {
+			ep := f.endpoints()
+			ep.Keys = "http://127.0.0.1:1/keys"
+			return newGoogle(clientID, clientSecret, ep)
+		},
+		"github user 502": func(f *fake) *provider {
+			f.apiStatus = 502
+			f.user = `{"id": 1}`
+			return newGitHub(clientID, clientSecret, f.endpoints())
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, _ := googleFake(t)
+			p := mk(f)
+			w, res := loginWith(t, p.name, f, p)
+			assert.Equal(t, 503, w.Code, w.Body.String())
+			assert.Zero(t, res.called)
+		})
+	}
+	t.Run("a 4xx from the provider stays 401", func(t *testing.T) {
+		f, _ := googleFake(t)
+		f.tokenStatus = 400
+		p := newGoogle(clientID, clientSecret, f.endpoints())
+		w, _ := loginWith(t, "google", f, p)
+		assert.Equal(t, 401, w.Code)
+	})
+}
+
+func TestCookie_NameAndPath(t *testing.T) {
+	_, g := googleFake(t)
+	var res result
+	gin.SetMode(gin.TestMode)
+
+	// https: the __Host- prefix makes the browser refuse a cookie set by a sibling subdomain.
+	r := gin.New()
+	sub := r.Group("/api")
+	require.NoError(t, mount(sub, []*provider{g}, appBase, 2*time.Second, func(c *gin.Context, id Identity, rt string) { res.called++ }))
+	w := do(r, "GET", "/api/auth/social/google")
+	require.Equal(t, 302, w.Code)
+	ck := w.Result().Cookies()[0]
+	assert.Equal(t, "__Host-auth_social", ck.Name)
+	assert.Equal(t, "/", ck.Path)
+	assert.True(t, ck.Secure)
+	assert.Empty(t, ck.Domain)
+
+	// http (local development): __Host- cannot be set, so a plain name and the mount path.
+	r = gin.New()
+	sub = r.Group("/api")
+	require.NoError(t, mount(sub, []*provider{g}, "http://localhost:8080", 2*time.Second, func(c *gin.Context, id Identity, rt string) { res.called++ }))
+	w = do(r, "GET", "/api/auth/social/google")
+	require.Equal(t, 302, w.Code)
+	ck = w.Result().Cookies()[0]
+	assert.Equal(t, "auth_social", ck.Name)
+	assert.Equal(t, "/api/auth/social", ck.Path)
+	assert.False(t, ck.Secure)
+}
+
+func TestMicrosoft_AccountClass(t *testing.T) {
+	cases := []struct {
+		configured, tid string
+		ok              bool
+	}{
+		{"organizations", "T1", true},
+		{"organizations", msaTenant, false},
+		{"consumers", msaTenant, true},
+		{"consumers", "T1", false},
+		{"common", msaTenant, true},
+		{"common", "T1", true},
+	}
+	for _, c := range cases {
+		t.Run(c.configured+"/"+c.tid, func(t *testing.T) {
+			f, p := msFake(t, c.configured, c.tid, c.tid, nil)
+			w, res := loginWith(t, "microsoft", f, p)
+			if c.ok {
+				assert.Equal(t, 200, w.Code, w.Body.String())
+			} else {
+				assert.Equal(t, 401, w.Code)
+				assert.Zero(t, res.called)
+			}
+		})
+	}
+}

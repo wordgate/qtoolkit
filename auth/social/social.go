@@ -14,11 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -84,8 +85,8 @@ func Mount(r gin.IRouter, onLogin func(c *gin.Context, id Identity, returnTo str
 			if tenant == "" {
 				tenant = "common"
 			}
-			if strings.ContainsAny(tenant, "/?#") {
-				return fmt.Errorf("%stenant is not a tenant id", prefix)
+			if !validTenant(tenant) {
+				return fmt.Errorf("%stenant must be common, organizations, consumers or a tenant id (GUID), not a domain name", prefix)
 			}
 			ps = append(ps, newMicrosoft(id, secret, tenant, microsoftEndpoints(tenant)))
 		}
@@ -105,7 +106,7 @@ func mount(r gin.IRouter, ps []*provider, base string, timeout time.Duration, on
 	for _, p := range ps {
 		byName[p.name] = p
 	}
-	h := &handler{byName: byName, base: base, timeout: timeout, onLogin: onLogin}
+	h := &handler{byName: byName, base: base, timeout: timeout, onLogin: onLogin, secure: strings.HasPrefix(base, "https://")}
 	r.GET("/auth/social/:provider", h.start)
 	r.GET("/auth/social/:provider/callback", h.callback)
 	return nil
@@ -116,6 +117,7 @@ type handler struct {
 	base    string
 	timeout time.Duration
 	onLogin func(*gin.Context, Identity, string)
+	secure  bool
 }
 
 func (h *handler) lookup(c *gin.Context) *provider {
@@ -157,10 +159,25 @@ func (h *handler) redirectURL(c *gin.Context, name string) string {
 	return h.base + prefix(c) + "/" + name + "/callback"
 }
 
+// name and path of the flow cookie. Over https it carries the __Host- prefix
+// (Secure, Path=/, no Domain), so a browser refuses a copy planted by a sibling
+// subdomain, which would sign the user in to the attacker's account. Over plain
+// http, local development only, the prefix cannot be used.
+func (h *handler) cookieName() string {
+	if h.secure {
+		return "__Host-" + cookieName
+	}
+	return cookieName
+}
+
 func (h *handler) cookie(c *gin.Context, value string, maxAge int) {
+	p := "/"
+	if !h.secure {
+		p = prefix(c)
+	}
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name: cookieName, Value: value, Path: prefix(c), MaxAge: maxAge,
-		HttpOnly: true, Secure: strings.HasPrefix(h.base, "https://"), SameSite: http.SameSiteLaxMode,
+		Name: h.cookieName(), Value: value, Path: p, MaxAge: maxAge,
+		HttpOnly: true, Secure: h.secure, SameSite: http.SameSiteLaxMode,
 	})
 }
 
@@ -188,7 +205,7 @@ func (h *handler) callback(c *gin.Context) {
 	if p == nil {
 		return
 	}
-	raw, err := c.Cookie(cookieName)
+	raw, err := c.Cookie(h.cookieName())
 	if err != nil {
 		reject(c)
 		return
@@ -205,7 +222,8 @@ func (h *handler) callback(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), h.timeout)
 	defer cancel()
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: h.timeout})
+	down := &watch{base: http.DefaultTransport}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: h.timeout, Transport: down})
 	cfg := p.oauth
 	cfg.RedirectURL = h.redirectURL(c, p.name)
 	tok, err := cfg.Exchange(ctx, c.Query("code"), oauth2.VerifierOption(f.Verifier))
@@ -214,9 +232,7 @@ func (h *handler) callback(c *gin.Context) {
 		id, err = p.identity(ctx, tok, f.Nonce)
 	}
 	if err != nil {
-		var ne net.Error
-		var re *oauth2.RetrieveError
-		if ctx.Err() != nil || (errors.As(err, &ne) && !errors.As(err, &re)) {
+		if down.failed.Load() || ctx.Err() != nil {
 			api.Fail(c, api.NewError(http.StatusServiceUnavailable, "login provider unavailable"))
 			return
 		}
@@ -246,4 +262,27 @@ func localPath(p string) string {
 		return "/"
 	}
 	return p
+}
+
+// watch notes when the provider itself fails: no answer, or a 5xx. Errors of
+// the libraries cannot tell that from a rejected login (go-oidc wraps key
+// fetch errors with %v), so the transport does.
+type watch struct {
+	base   http.RoundTripper
+	failed atomic.Bool
+}
+
+func (w *watch) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := w.base.RoundTrip(r)
+	if err != nil || resp.StatusCode >= 500 {
+		w.failed.Store(true)
+	}
+	return resp, err
+}
+
+var guid = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// validTenant: a token names its tenant by id, so a domain name could never match it.
+func validTenant(t string) bool {
+	return t == "common" || t == "organizations" || t == "consumers" || guid.MatchString(t)
 }

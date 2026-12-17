@@ -16,7 +16,7 @@ auth:
     microsoft:
       client_id: "YOUR_MICROSOFT_CLIENT_ID"
       client_secret: "YOUR_MICROSOFT_CLIENT_SECRET"
-      # common (default), organizations, consumers, or one tenant id
+      # common (default), organizations, consumers, or one tenant GUID (not a domain name)
       tenant: "common"
 
 # Security Notes:
