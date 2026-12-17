@@ -80,6 +80,6 @@ It differs from k2app on purpose:
 - `message` is limited to 500 characters, not bytes.
 - There is a `GET path/:id`.
 
-Like k2app, it stores `linkUrl` as given. A service that opens links from less trusted authors should check the scheme and host in `BeforeSave`.
+It stores `linkUrl` as given. A service that opens links from less trusted authors should check the scheme and host in `BeforeSave`.
 
 No configuration.
