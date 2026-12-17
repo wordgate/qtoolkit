@@ -28,7 +28,8 @@ if [ "${KIT_MARIADB:-}" = 10.6 ]; then
   while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do port=$((port + 1)); done
   "$my/scripts/mariadb-install-db" --no-defaults --basedir="$my" --datadir="$data/db" \
     --auth-root-authentication-method=normal --skip-test-db >"$data/init.log" 2>&1 || { tail -20 "$data/init.log"; exit 1; }
-  echo "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci'); CREATE DATABASE IF NOT EXISTS kits;" >"$data/init.sql"
+  # --init-file takes one statement per line.
+  printf '%s\n' "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci');" "CREATE DATABASE kits;" >"$data/init.sql"
   "$my/bin/mariadbd" --no-defaults --basedir="$my" --datadir="$data/db" --port=$port --bind-address=127.0.0.1 \
     --socket="$data/my.sock" --skip-name-resolve --init-file="$data/init.sql" >"$data/err.log" 2>&1 &
   pid=$!; stop='kill $pid; wait $pid || true; rm -rf "$data"'
