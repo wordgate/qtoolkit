@@ -26,7 +26,8 @@ On the guarded handle:
 - No tenant in the context, a zero one, or one that does not fit the column: `tenant.ErrNoTenant`.
 - Anything that could reach another tenant's row: `tenant.ErrUnsafe`, and the statement is not run.
 - Text ids match byte by byte, whatever the collation. An id that the real column would cut, clamp or convert is refused, also without strict mode: integers need an integer column, texts a text or binary one.
-- A subquery belongs to the tenant of its context, and goes into statements of the same tenant only.
+- A subquery belongs to the tenant of its context, and goes into statements of the same tenant and the same guarded handle only: call `Guard` once per database.
+- Each condition is a group: an `OR` in one `Where` does not cancel the next `Where`, however it is written.
 
 The shared handle refuses models with a `TenantID` from then on.
 
@@ -65,6 +66,7 @@ ctx = tenant.Bypass(ctx, "monthly report") // logs the reason
 
 - Raw SQL, `Table()` into maps, text fragments, and a second model of a tenant's table without a `TenantID`, all on the **shared** handle; and the `*sql.DB` under either handle. `tenant.Lint(t, "..")` in a test reports each `Raw` and `Exec` outside of a function that calls `Bypass`; `crudtest.Tenants` runs it.
 - How long a comparison takes, which locks it takes, and which of the own rows come first without an `Order`, can depend on the rows of others in a shared index. An index that starts with `tenant_id` helps.
+- `Group` and `Order` of a subquery may use functions on a column of the outer row. In the tests the server ran them on own rows only.
 - A foreign key accepts the id of another tenant's row, which also tells that the row is there. A composite key (`tenant_id`, `x_id`) stops it.
 - A `many2many` join model without a `TenantID` is a table without tenants.
 - A `tenant_id` column added or changed while the process runs: the guarded handle looks once per table.
