@@ -9,7 +9,7 @@ ALL="api crud tenant auth auth/gormstore auth/social auth/totp auth/authz qt exa
 mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%/}"); shift; done
 [ ${#mods[@]} -gt 0 ] || for m in $ALL; do [ -f "$m/go.mod" ] && mods+=("$m"); done
 
-sql() { mariadb -uroot -pci -h127.0.0.1 -P"$port" -N -e "$1"; }
+sql() { mariadb --skip-ssl -uroot -pci -h127.0.0.1 -P"$port" -N -e "$1"; }
 port=3306; stop=:
 # KIT_MARIADB=10.6 runs a private server of the version we deploy on; the box has
 # 11.8, whose innodb_snapshot_isolation changes what concurrent transactions see.
@@ -17,15 +17,19 @@ if [ "${KIT_MARIADB:-}" = 10.6 ]; then
   v=10.6.28; my="$HOME/.cache/qtoolkit-mariadb-$v"; data=$(mktemp -d)
   if [ ! -x "$my/bin/mariadbd" ]; then
     f=mariadb-$v-linux-systemd-x86_64.tar.gz
-    curl -fsSL -o "$data/$f" "https://archive.mariadb.org/mariadb-$v/bintar-linux-systemd-x86_64/$f"
+    for site in https://mirrors.aliyun.com/mariadb https://archive.mariadb.org; do
+      curl -fsSL --speed-limit 300000 --speed-time 20 -o "$data/$f" "$site/mariadb-$v/bintar-linux-systemd-x86_64/$f" && break
+    done
     echo "80ca39575e5dd9670d9015b674835cd1d37548576547425763694d1bcc686ce2  $data/$f" | sha256sum -c -
     mkdir "$data/my"; tar -xzf "$data/$f" -C "$data/my" --strip-components=1 --exclude='*/mysql-test' --exclude='*-test*'
     rm -rf "$my"; mv "$data/my" "$my"; rm "$data/$f"
   fi
-  port=$((20000 + $$ % 20000))
+  port=$((20000 + $$ % 12000)) # below the range the kernel hands out itself
+  while (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do port=$((port + 1)); done
   "$my/scripts/mariadb-install-db" --no-defaults --basedir="$my" --datadir="$data/db" \
     --auth-root-authentication-method=normal --skip-test-db >"$data/init.log" 2>&1 || { tail -20 "$data/init.log"; exit 1; }
-  echo "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci'); CREATE DATABASE IF NOT EXISTS kits;" >"$data/init.sql"
+  # --init-file takes one statement per line.
+  printf '%s\n' "SET PASSWORD FOR root@'127.0.0.1' = PASSWORD('ci');" "CREATE DATABASE kits;" >"$data/init.sql"
   "$my/bin/mariadbd" --no-defaults --basedir="$my" --datadir="$data/db" --port=$port --bind-address=127.0.0.1 \
     --socket="$data/my.sock" --skip-name-resolve --init-file="$data/init.sql" >"$data/err.log" 2>&1 &
   pid=$!; stop='kill $pid; wait $pid || true; rm -rf "$data"'
