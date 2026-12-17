@@ -80,6 +80,11 @@ Key rotation: (1) deploy with the new key added to `keys`; (2) deploy with `sign
 switched; (3) after `access_ttl`, remove the old key. Each step finishes on every instance
 before the next starts.
 
+After a key leaks, skip the wait: deploy without the old key at once, which signs everyone out of
+their access token, not of their session. Then restart every service that verifies through
+`jwks_url`. go-oidc tries its cached keys first and fetches again only for a token they do not
+verify, so a running service goes on accepting tokens signed with the leaked key. The README says this.
+
 ## Login limits
 
 Counted before the password is checked, atomically in redis: account+IP 10 per 15 minutes,

@@ -52,7 +52,7 @@ if [ -n "${LABTEST_MYSQL_DB:-}" ]; then
   trap "drop; $stop" EXIT
 fi
 
-log=$(mktemp); fail=""
+log=$(mktemp); fail=""; total=0
 for m in "${mods[@]}"; do
   echo "=== $m"
   if ! (cd "$m" && go vet ./... && go test -race -count=1 -v "$@" ./...) >"$log" 2>&1; then
@@ -60,7 +60,8 @@ for m in "${mods[@]}"; do
     grep -vE '^(=== (RUN|PAUSE|CONT)| *--- PASS|PASS$)' "$log" | tail -80; fail="$fail $m"; continue
   fi
   grep -E '^(ok|\?)' "$log" || true
-  echo "passed: $(grep -cE '^ *--- PASS' "$log" || true)"
+  n=$(grep -cE '^ *--- PASS' "$log" || true); total=$((total + n)); echo "passed: $n"
   if grep -E -- '--- SKIP' "$log"; then echo "unexpected SKIP in $m"; fail="$fail $m"; fi
 done
 [ -z "$fail" ] || { echo "FAILED:$fail"; exit 1; }
+[ "$total" -gt 0 ] || { echo "FAILED: no test ran (a quoted -run pattern matches nothing)"; exit 1; }
