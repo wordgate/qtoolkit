@@ -38,9 +38,61 @@ var courses = []column{
 
 func fromTable(t *testing.T, name, table string, cols []column, indexes ...index) (*model, error) {
 	t.Helper()
-	return buildFrom(Options{Name: name, Table: table}, func(string, string) (*tableInfo, error) {
+	return buildFrom(Options{Name: name, Table: table, Writable: writable(cols)}, func(string, string) (*tableInfo, error) {
 		return &tableInfo{Columns: cols, Indexes: indexes}, nil
 	})
+}
+
+// writable are the columns of cols that a caller may name as writable.
+func writable(cols []column) (names []string) {
+	for _, c := range cols {
+		if !slices.Contains(standard, c.Name) && !secretName.MatchString(c.Name) && !secretName.MatchString(snake(c.Name)) && c.Extra != "auto_increment" {
+			names = append(names, c.Name)
+		}
+	}
+	return names
+}
+
+// A column nobody named stays read-only: is_admin must not become writable
+// because somebody forgot to remove a tag.
+func TestFromTable_ColumnsAreReadOnlyUnlessNamed(t *testing.T) {
+	build := func(names ...string) (*model, error) {
+		cols := append([]column{
+			{Name: "is_admin", DataType: "tinyint", ColumnType: "tinyint(1)", Default: ns("0")},
+			{Name: "kind", DataType: "enum", ColumnType: "enum('x','y')", Len: ni(1)},
+			{Name: "api_key", DataType: "varchar", ColumnType: "varchar(40)", Len: ni(40)},
+		}, courses...)
+		return buildFrom(Options{Name: "Course", Table: "courses", Writable: names}, func(string, string) (*tableInfo, error) {
+			return &tableInfo{Columns: cols}, nil
+		})
+	}
+	m, err := build("title")
+	require.NoError(t, err)
+	for _, f := range m.Fields {
+		if f.Column == "title" {
+			assert.Contains(t, f.Tag(), `crud:"write" binding:"required,max=200"`)
+			continue
+		}
+		assert.Empty(t, f.Crud, f.Column)
+		assert.Empty(t, f.Binding, f.Column)
+		if f.Column == "kind" {
+			assert.NotEmpty(t, f.Sample, "the factory still fills a NOT NULL column")
+			assert.Contains(t, f.Comment, "beforeSave", "nobody sets it otherwise")
+		}
+	}
+
+	for name, want := range map[string]string{
+		"titel": "no such column", "id": "cannot be writable", "created_at": "cannot be writable", "api_key": "cannot be writable",
+	} {
+		_, err := build("title", name)
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "courses."+name)
+		assert.Contains(t, err.Error(), want)
+	}
+
+	_, err = buildFrom(Options{Name: "Course", Fields: []string{"title:string"}, Writable: []string{"title"}}, readTable)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writable")
 }
 
 var codeIndex = index{Name: "code", Unique: true, Cols: []string{"code"}}
@@ -278,7 +330,8 @@ func TestMake_FromTable(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
-	model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn, Actions: []string{"publish"}}, "course", "Course", nil)
+	model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn, Actions: []string{"publish"},
+		Writable: []string{"title", "note", "code", "level", "featured", "credits", "seats", "body", "starts_at"}}, "course", "Course", nil)
 	for _, want := range []string{
 		`func (Course) TableName() string { return "qt_course_it" }`,
 		"Note", "*string", "Seats", "*uint", "Featured", "*bool", "StartsAt", "*time.Time",
@@ -398,7 +451,7 @@ func TestMake_FromTable_AutoMigrateLeavesTheTableAlone(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
-	generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn}, "course", "Course",
+	generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn, Writable: strings.Fields("tiny small med i big flag c v vn empty bin tt tx mt lt e en d dt dt3 ts grp slug")}, "course", "Course",
 		map[string]string{"migrate_test.go": strings.ReplaceAll(migrateTest, "§", "`")})
 }
 
@@ -517,7 +570,7 @@ func TestMake_FromTable_TenantTable(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
-	model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn}, "course", "Course",
+	model := generateAndTest(t, Options{Name: "Course", Table: table, DSN: dsn, Writable: []string{"slug", "code"}}, "course", "Course",
 		map[string]string{"migrate_test.go": strings.ReplaceAll(migrateTest, "§", "`")})
 	assert.Contains(t, model, "TenantID")
 	assert.Contains(t, model, "//   - qt_tenant_it.code (uniq_code)")

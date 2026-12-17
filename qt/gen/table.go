@@ -165,7 +165,10 @@ func safeError(table string, err error) error {
 
 // fromColumns builds the model of table. Names, defaults and comments come from
 // the database, so each is checked before it reaches Go source.
-func fromColumns(m *model, table string, info *tableInfo) error {
+//
+// A client may write only the columns named in writable, and a primary key that
+// the database does not make. The table cannot say which columns are for clients.
+func fromColumns(m *model, table string, info *tableInfo, writable []string) error {
 	if !tableRe.MatchString(table) {
 		return fmt.Errorf("table %q: want letters, digits and _", table)
 	}
@@ -176,6 +179,11 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 	m.Fields = nil
 	pks := 0
 	seen := map[string]string{}
+	for _, w := range writable {
+		if !slices.ContainsFunc(info.Columns, func(c column) bool { return c.Name == w }) {
+			return fmt.Errorf("writable %s.%s: no such column", table, w)
+		}
+	}
 	for _, c := range info.Columns {
 		where := table + "." + c.Name
 		if !identRe.MatchString(c.Name) {
@@ -184,6 +192,15 @@ func fromColumns(m *model, table string, info *tableInfo) error {
 		f, err := fromColumn(c, info.Indexes, func(why string) { m.Warnings = append(m.Warnings, where+": "+why) })
 		if err != nil {
 			return fmt.Errorf("column %s: %w", where, err)
+		}
+		switch named := slices.Contains(writable, c.Name); {
+		case named && f.Crud == "":
+			return fmt.Errorf("writable %s: the column cannot be writable (a key, a time of the row, the tenant, or a secret by its name)", where)
+		case !named && f.Crud == "write":
+			f.Crud, f.Binding = "", nil
+			if !c.Nullable && !c.Default.Valid {
+				f.Comment = strings.TrimSpace(f.Comment + " (not writable and without a default: set it in beforeSave)")
+			}
 		}
 		if slices.Contains(reserved, f.Name) && !slices.Contains(standard, c.Name) {
 			return fmt.Errorf("column %s: the Go name %s is reserved", where, f.Name)

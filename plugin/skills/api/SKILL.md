@@ -13,7 +13,7 @@ Call the `make_api` tool (MCP server `qt`), do not write the handlers yourself:
 
 - `name`: `Course`; `fields`: `["title:string:required,max=200", "level:string:oneof=a|b,default=a"]`; `actions`: `["publish"]`.
 - Types: `string text int int64 bool time json`. Rules: `required max=N min=N oneof=a|b default=x unique index filter create readonly`.
-- An existing table: `table: "courses"` instead of `fields`. The database comes from `database.dsn` in `config.yml`; never pass a DSN.
+- An existing table: `table: "courses"` and `writable: ["title", "level"]` instead of `fields`. Name only what a client may set; every other column is read-only, and readable unless you give it `json:"-"`. The database comes from `database.dsn` in `config.yml`; never pass a DSN.
 - `dryRun: true` shows the files first. It never overwrites a file; to change one, edit it.
 
 The tool returns `rules` and `next`; follow `next`.

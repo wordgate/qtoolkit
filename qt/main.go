@@ -87,6 +87,7 @@ the config file; give no fields then.`,
 	fl := api.Flags()
 	fl.StringSliceVar(&o.Actions, "action", nil, "extra verb, POST /:id/<action> (repeatable)")
 	fl.StringVar(&o.Table, "from-table", "", "read the columns of this table; the DSN is database.dsn of --config")
+	fl.StringSliceVar(&o.Writable, "writable", nil, "with --from-table: the columns a client may write; every other one is read-only")
 	fl.StringVar(&config, "config", "config.yml", "viper config file that holds database.dsn")
 	fl.BoolVar(&o.Tenant, "tenant", false, "one tenant per row")
 	fl.StringVar(&o.Dir, "dir", "", "directory of the package (default internal)")

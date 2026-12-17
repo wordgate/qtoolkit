@@ -57,12 +57,15 @@ func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*mo
 	if o.Table != "" && len(o.Fields) > 0 {
 		return nil, errors.New("table and fields exclude each other: give one")
 	}
+	if o.Table == "" && len(o.Writable) > 0 {
+		return nil, errors.New("writable goes with table; a field is writable unless it says create or readonly")
+	}
 	if o.Table != "" {
 		info, err := read(o.DSN, o.Table)
 		if err != nil {
 			return nil, err
 		}
-		if err := fromColumns(m, o.Table, info); err != nil {
+		if err := fromColumns(m, o.Table, info, o.Writable); err != nil {
 			return nil, err
 		}
 		return withActions(m, o.Actions)

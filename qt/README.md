@@ -31,7 +31,7 @@ creating the same value again is a 409.
 ## From a table
 
 ```bash
-qt make api Course --from-table courses [--config config.yml]
+qt make api Course --from-table courses --writable title,level [--config config.yml]
 ```
 
 Reads the columns of `courses` from the database in `database.dsn` of the viper config file
@@ -51,9 +51,11 @@ GORM alter that column, so the model starts with a `DO NOT run AutoMigrate on th
 that lists those columns. Indexes the model cannot write (prefix, descending, odd names) are left
 out; AutoMigrate does not touch them.
 
-Every other column becomes writable (`crud:"write"`): read the generated `model.go` and remove
-the tag from what a client must not set. A column whose name looks like a secret (`password`,
-`token`, `hash`, `api_key`, ...) is hidden and read-only. A table with a `tenant_id` column
+`--writable` names the columns a client may write (`crud:"write"`); every other column is read-only,
+so `is_admin` or `balance` cannot become writable by accident. A `NOT NULL` column without a default
+that is not named says so in a comment: set it in `beforeSave`. Every column can be read, except one
+whose name looks like a secret (`password`, `token`, `hash`, `api_key`, ...), which is hidden and
+read-only: read the generated `model.go` and give `json:"-"` to what a client must not see. A table with a `tenant_id` column
 (NOT NULL, integer or string) is a tenant resource, with or without `--tenant`: the column becomes
 `TenantID`, never readable or writable by a client, and the generated test runs
 `crudtest.Tenants`. A unique index of that table that does not start with `tenant_id` is left as it
@@ -64,6 +66,6 @@ is and listed in a warning at the top of `model.go`: a tenant can learn that ano
 ## MCP
 
 `qt mcp [--config config.yml]` serves one tool, `make_api`, over stdio, with the same options as
-the command (`name fields table tenant actions dir dryRun`). The repository root is the working
+the command (`name fields table writable tenant actions dir dryRun`). The repository root is the working
 directory. There is no DSN argument: for `table` the server reads `database.dsn` from `--config`.
 It returns `{files: [{path, status}]}`, with `content` too for a dry run.

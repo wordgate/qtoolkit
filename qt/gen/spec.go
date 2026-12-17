@@ -15,14 +15,17 @@ import (
 // Options say what to generate. Fields uses the grammar name:type[:rule,...];
 // Table reads the columns from a database instead.
 type Options struct {
-	Name    string
-	Fields  []string
-	Table   string
-	DSN     string
-	Tenant  bool
-	Actions []string
-	Dir     string
-	DryRun  bool
+	Name   string
+	Fields []string
+	Table  string
+	// Writable are the columns of Table a client may write. Every other one is
+	// read-only.
+	Writable []string
+	DSN      string
+	Tenant   bool
+	Actions  []string
+	Dir      string
+	DryRun   bool
 }
 
 // Field is one column of the model.

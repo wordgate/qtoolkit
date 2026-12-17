@@ -16,13 +16,14 @@ import (
 // makeInput is gen.Options without the DSN: a tool argument would end up in the
 // model's context. With table, the DSN is database.dsn of the server's config.
 type makeInput struct {
-	Name    string   `json:"name" jsonschema:"resource name, e.g. Course; the package is lower case"`
-	Fields  []string `json:"fields,omitempty" jsonschema:"name:type[:rule,...]. Types: string text int int64 bool time json. Rules: required max=N min=N oneof=a|b default=x unique index filter create readonly. Money is int64 in the smallest unit"`
-	Table   string   `json:"table,omitempty" jsonschema:"read the columns from this table instead of fields"`
-	Tenant  bool     `json:"tenant,omitempty" jsonschema:"one tenant per row"`
-	Actions []string `json:"actions,omitempty" jsonschema:"extra verbs, POST /:id/<action>"`
-	Dir     string   `json:"dir,omitempty" jsonschema:"directory below the repository root, default internal"`
-	DryRun  bool     `json:"dryRun,omitempty" jsonschema:"return the files without writing them"`
+	Name     string   `json:"name" jsonschema:"resource name, e.g. Course; the package is lower case"`
+	Fields   []string `json:"fields,omitempty" jsonschema:"name:type[:rule,...]. Types: string text int int64 bool time json. Rules: required max=N min=N oneof=a|b default=x unique index filter create readonly. Money is int64 in the smallest unit"`
+	Table    string   `json:"table,omitempty" jsonschema:"read the columns from this table instead of fields"`
+	Writable []string `json:"writable,omitempty" jsonschema:"with table: the columns a client may write; every other column is read-only"`
+	Tenant   bool     `json:"tenant,omitempty" jsonschema:"one tenant per row"`
+	Actions  []string `json:"actions,omitempty" jsonschema:"extra verbs, POST /:id/<action>"`
+	Dir      string   `json:"dir,omitempty" jsonschema:"directory below the repository root, default internal"`
+	DryRun   bool     `json:"dryRun,omitempty" jsonschema:"return the files without writing them"`
 }
 
 type fileResult struct {
@@ -62,7 +63,7 @@ func nextSteps(root string, in makeInput, files []gen.File) []string {
 		next = []string{fmt.Sprintf("Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db); api := router.Group(\"/api\", kit.Required(), tenant.Bind(resolver)); Resource.Mount(api, \"/%s\", s), from package %s. kit.Required() is from the auth module. The resolver must look the membership up on the guarded handle, inside the requested tenant (the shared handle answers ErrUnsafe); see func Tenant in github.com/wordgate/qtoolkit example/internal/access/access.go", urlPath, pkg)}
 	}
 	if in.Table != "" {
-		next = append(next, fmt.Sprintf("Read the top of %s/model.go: it says whether AutoMigrate is safe on this table, and every column is writable unless you remove its crud tag", dir))
+		next = append(next, fmt.Sprintf("Read the top of %s/model.go: it says whether AutoMigrate is safe on this table. Only the columns named in writable carry a crud tag; a column that clients must never read needs json:\"-\"", dir))
 	}
 	next = append(next, fmt.Sprintf("Write the business rules in %s/hooks.go", dir))
 	if len(in.Actions) > 0 {
@@ -93,7 +94,7 @@ func newServer(root, config string) *mcp.Server {
 		Name:        "make_api",
 		Description: "Generate a crud resource (model, resource, hooks, actions, factory, contract test) below the repository root. Never overwrites a file.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in makeInput) (*mcp.CallToolResult, makeOutput, error) {
-		o := gen.Options{Name: in.Name, Fields: in.Fields, Table: in.Table, Tenant: in.Tenant,
+		o := gen.Options{Name: in.Name, Fields: in.Fields, Table: in.Table, Writable: in.Writable, Tenant: in.Tenant,
 			Actions: in.Actions, Dir: in.Dir, DryRun: in.DryRun}
 		if in.Table != "" {
 			dsn, err := databaseDSN(config)
