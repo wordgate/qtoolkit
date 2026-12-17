@@ -110,22 +110,15 @@ func NewCodes(rdb redis.UniversalClient) (*Codes, error) {
 	return &Codes{rdb: rdb, secret: secret}, nil
 }
 
-func codeKey(account string) string { return codePrefix + "rec:" + normaliseAccount(account) }
+// codeKey takes the account key of accountKey.
+func codeKey(a string) string { return codePrefix + "rec:" + a }
 
 // code is the six digits for an account and a nonce.
-func (c *Codes) code(account, nonce string) string {
+func (c *Codes) code(a, nonce string) string {
 	m := hmac.New(sha256.New, c.secret)
-	m.Write([]byte(normaliseAccount(account) + ":" + nonce))
+	m.Write([]byte(a + ":" + nonce))
 	sum := m.Sum(nil)
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[:4])&0x7fffffff)%1_000_000)
-}
-
-func (c *Codes) count(ctx context.Context, keys []string, windows ...any) ([]int64, error) {
-	counts, err := countScript.Run(ctx, c.rdb, keys, windows...).Int64Slice()
-	if err != nil || len(counts) != len(keys) {
-		return nil, errLimiterDown
-	}
-	return counts, nil
 }
 
 // Issue returns the code to mail. The account should be the canonical value the
@@ -138,24 +131,21 @@ func (c *Codes) count(ctx context.Context, keys []string, windows ...any) ([]int
 // wrong checks; after a kill or a use it is a new code. 429 past 5 issues per
 // account or 20 per IP an hour, 503 if redis fails.
 func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
-	account = c.prefix + account
-	a := normaliseAccount(account)
-	counts, err := c.count(ctx, []string{codePrefix + "iss:acct:" + a, codePrefix + "iss:ip:" + ipKey(ip)}, 3600, 3600)
-	if err != nil {
+	a := accountKey(c.prefix, account)
+	if err := count(ctx, c.rdb,
+		counter{codePrefix + "iss:ip:" + ipKey(ip), 3600, issuePerIP},
+		counter{codePrefix + "iss:acct:" + a, 3600, issuePerAcct}); err != nil {
 		return "", err
-	}
-	if counts[0] > issuePerAcct || counts[1] > issuePerIP {
-		return "", errTooMany
 	}
 	fresh := make([]byte, 16)
 	if _, err := rand.Read(fresh); err != nil {
 		return "", err
 	}
-	nonce, err := issueScript.Run(ctx, c.rdb, []string{codeKey(account)}, codeTTLms, hex.EncodeToString(fresh), codeMaxWrong).Text()
+	nonce, err := issueScript.Run(ctx, c.rdb, []string{codeKey(a)}, codeTTLms, hex.EncodeToString(fresh), codeMaxWrong).Text()
 	if err != nil || nonce == "" {
 		return "", errLimiterDown
 	}
-	return c.code(account, nonce), nil
+	return c.code(a, nonce), nil
 }
 
 // Check accepts a code. A wrong, expired, killed, replaced or never issued code
@@ -163,24 +153,21 @@ func (c *Codes) Issue(ctx context.Context, account, ip string) (string, error) {
 // minutes or 30 a day, 503 if redis fails; no answer is given before the
 // recording script has run.
 func (c *Codes) Check(ctx context.Context, account, code string) error {
-	account = c.prefix + account
-	a := normaliseAccount(account)
-	counts, err := c.count(ctx, []string{codePrefix + "chk15:" + a, codePrefix + "chkday:" + a}, 15*60, 24*3600)
-	if err != nil {
+	a := accountKey(c.prefix, account)
+	if err := count(ctx, c.rdb,
+		counter{codePrefix + "chk15:" + a, 15 * 60, checkPerAcct15},
+		counter{codePrefix + "chkday:" + a, 24 * 3600, checkPerDay}); err != nil {
 		return err
 	}
-	if counts[0] > checkPerAcct15 || counts[1] > checkPerDay {
-		return errTooMany
-	}
-	nonce, err := c.read(ctx, account)
+	nonce, err := c.read(ctx, a)
 	if err != nil {
 		return err
 	}
 	if nonce == "" {
 		return errInvalidCode()
 	}
-	right := subtle.ConstantTimeCompare([]byte(code), []byte(c.code(account, nonce))) == 1
-	ok, err := c.record(ctx, account, nonce, right)
+	right := subtle.ConstantTimeCompare([]byte(code), []byte(c.code(a, nonce))) == 1
+	ok, err := c.record(ctx, a, nonce, right)
 	if err != nil {
 		return err
 	}
@@ -193,8 +180,8 @@ func (c *Codes) Check(ctx context.Context, account, code string) error {
 func errInvalidCode() error { return api.Invalid("code", "invalid") }
 
 // read is the first half of a check: the nonce of the live record, or "".
-func (c *Codes) read(ctx context.Context, account string) (string, error) {
-	nonce, err := c.rdb.HGet(ctx, codeKey(account), "nonce").Result()
+func (c *Codes) read(ctx context.Context, a string) (string, error) {
+	nonce, err := c.rdb.HGet(ctx, codeKey(a), "nonce").Result()
 	if errors.Is(err, redis.Nil) {
 		return "", nil
 	}
@@ -205,12 +192,12 @@ func (c *Codes) read(ctx context.Context, account string) (string, error) {
 }
 
 // record is the second half: the script that decides.
-func (c *Codes) record(ctx context.Context, account, nonce string, right bool) (bool, error) {
+func (c *Codes) record(ctx context.Context, a, nonce string, right bool) (bool, error) {
 	r := 0
 	if right {
 		r = 1
 	}
-	n, err := recordScript.Run(ctx, c.rdb, []string{codeKey(account)}, nonce, r, codeMaxWrong, codeWindowMs).Int()
+	n, err := recordScript.Run(ctx, c.rdb, []string{codeKey(a)}, nonce, r, codeMaxWrong, codeWindowMs).Int()
 	if err != nil {
 		return false, errLimiterDown
 	}

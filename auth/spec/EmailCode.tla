@@ -4,11 +4,15 @@
 
    Source: docs/superpowers/specs/2026-12-17-auth-kit-design.md, "E-mail
    codes", and Task 2 of docs/superpowers/plans/2026-12-17-auth-kit.md.
-   Source read at 478decd: auth/emailcode.go lines 37-49 (issueScript, Issue),
-   58-77 (recordScript, Record), 124-142 (Codes.Issue), 148-173 (Codes.Check,
-   with the limits that the model leaves out), 177-187 (read, the Read step),
-   189-200 (record, the Record step). Compared line by line on 2026-12-17: no
-   difference found.
+   Source read at 23d6ebb: auth/emailcode.go lines 37-49 (issueScript, Issue),
+   58-77 (recordScript, Record), 133-148 (Codes.Issue), 150-176 (Codes.Check,
+   with the limits that the model leaves out), 182-192 (read, the Read step),
+   194-205 (record, the Record step). The change at 23d6ebb (limits counted in
+   one script that stops at the first refusal; the record key now comes from
+   accountKey, which adds the brand prefix) touches only the limits and the
+   name of the record: the scripts and the steps are as they were at 478decd,
+   where the comparison with the model found no difference, so the TLC matrix
+   and mutations were not rerun.
    Covers: Codes.Issue, Codes.Check and the redis record of one account.
 
    The steps are the atomic units of the design:
