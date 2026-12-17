@@ -21,6 +21,7 @@ Rules: `required max=N min=N oneof=a|b default=x unique index filter create read
   `readonly` not at all. Rules become `binding` tags.
 - `required` on anything but a string, a non-zero `default` on `int`, `int64` or `bool`, and every
   `time` field make the Go type a pointer, so that `0`, `false` and "absent" differ.
+- The list sorts by `created_at`, so the model carries an index `([tenant_id,] created_at)`, and a `filter` field one `([tenant_id,] field, created_at)` instead of a plain index on the field; `--from-table` changes no index and lists the missing one at the top of `model.go`.
 - `default` and `oneof` values may hold only letters, digits and `_ . -`.
 - Money is `int64` in the smallest unit.
 

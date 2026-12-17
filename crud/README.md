@@ -55,6 +55,8 @@ func TestContract(t *testing.T) { crudtest.Run(t, Resource, Valid) }
 
 `crudtest.Run` derives tests from the declaration. `Valid` returns a row that passes every rule, with different values for unique columns on each call. `crudtest.With(mw)` signs in a user for `Use` or `Scope`. With `go test -v`, lines with `not covered` name what it could not derive. Test business rules and actions yourself.
 
+Each column that a list sorts or filters by needs an index that starts with it, or with `tenant_id` and it if the table has a `tenant_id`; without `Sort` that is the primary key. `Run` reads the indexes of the real table and fails with the tag to add. For a table that stays small, say so in the test: `crudtest.NoIndex("brand")`. `Search` is not checked: no index helps `LIKE '%x%'`, so it reads every row that the filters leave. Columns that only a `Scope` uses are not checked either.
+
 `crudtest.DB(t, &Model{})` returns a transaction that is rolled back when the test ends. It needs `QTOOLKIT_TEST_DSN`, a server on which it may create and drop databases named `<database>_<hash>`. Without it, tests are skipped, or fail when `CI=true`.
 
 ## Example
@@ -64,7 +66,7 @@ func TestContract(t *testing.T) { crudtest.Run(t, Resource, Valid) }
 | Code lines | k2app | here |
 |---|---|---|
 | endpoints, rules and model | 298 (281 + 17) | 68 |
-| shared runtime | | 554 |
+| shared runtime | | 555 |
 
 Counted with `grep -vE '^\s*(//.*)?$' | wc -l`: without blank and comment lines, for the example `{model,resource,hooks,actions}.go`.
 

@@ -15,8 +15,8 @@ import (
 
 // Reading another table inside an expression takes the word SELECT. The guard
 // marks both ends of each subquery it builds; a SELECT without the marks comes
-// from raw SQL or from another handle. The marks cannot be guessed, they differ in
-// each process, and one tenant's differ from another's.
+// from raw SQL or from another handle. The marks cannot be guessed and differ per
+// process, guard and tenant.
 var (
 	secret  = rand.Text()
 	endMark = "/*end:" + secret[:8] + "*/"
@@ -28,7 +28,8 @@ func mark(stmt *gorm.Statement) string {
 		name, _ := text(id)
 		whose = "tenant " + name
 	}
-	return fmt.Sprintf("/*tenant:%.8x*/", sha256.Sum256([]byte(secret+whose)))
+	// Each guard has a dialector of its own. Another one may know another database.
+	return fmt.Sprintf("/*tenant:%.8x*/", sha256.Sum256(fmt.Appendf(nil, "%s %p %s", secret, stmt.DB.Dialector, whose)))
 }
 
 // writes reports whether the statement changes rows.
@@ -126,9 +127,11 @@ func buildWhere(c clause.Clause, stmt *gorm.Statement, f *schema.Field) error {
 		return errors.New("only conditions are allowed")
 	}
 
-	if err := conditions(stmt, where.Exprs, false); err != nil {
+	exprs, err := conditions(stmt, where.Exprs, false)
+	if err != nil {
 		return err
 	}
+	where.Exprs = exprs
 	if f == nil {
 		if len(where.Exprs) > 0 {
 			stmt.WriteString("WHERE ")
@@ -173,34 +176,66 @@ func buildWhere(c clause.Clause, stmt *gorm.Statement, f *schema.Field) error {
 	return stmt.WriteByte(')')
 }
 
-// conditions checks each condition by itself. "TRUE) OR (TRUE" is balanced inside
-// the parentheses that gorm puts around it, and would cancel the conditions next
-// to it, such as the one on deleted_at.
-func conditions(stmt *gorm.Statement, exprs []clause.Expression, having bool) error {
-	for _, e := range exprs {
-		var inner []clause.Expression
+// conditions checks each condition by itself and returns them as groups. "TRUE) OR
+// (TRUE" is balanced inside the parentheses that gorm puts around it, and gorm puts
+// none around an OR between tabs. Both would cancel the conditions next to it, such
+// as the one on deleted_at.
+func conditions(stmt *gorm.Statement, exprs []clause.Expression, having bool) ([]clause.Expression, error) {
+	groups := make([]clause.Expression, len(exprs)) // exprs can belong to a query that is used again
+	for i, e := range exprs {
+		var err error
 		switch e := e.(type) {
 		case clause.AndConditions:
-			inner = e.Exprs
+			e.Exprs, err = conditions(stmt, e.Exprs, having)
+			groups[i] = e
 		case clause.OrConditions:
-			inner = e.Exprs
+			e.Exprs, err = conditions(stmt, e.Exprs, having)
+			groups[i] = e
 		case clause.NotConditions:
-			inner = e.Exprs
+			e.Exprs, err = conditions(stmt, e.Exprs, having)
+			groups[i] = e
 		default:
 			alone := scratch(stmt)
-			tokens, err := scan(alone, "", "", func() { e.Build(alone) })
-			if err == nil {
+			var tokens []word
+			if tokens, err = scan(alone, "", "", func() { e.Build(alone) }); err == nil {
 				err = condition(alone, tokens, having)
 			}
-			if err != nil {
-				return err
+			groups[i] = e
+			if joined(tokens) {
+				groups[i] = group{e}
 			}
 		}
-		if err := conditions(stmt, inner, having); err != nil {
-			return err
+		if err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return groups, nil
+}
+
+// joined reports whether an AND or OR stands outside parentheses.
+func joined(tokens []word) bool {
+	depth := 0
+	for _, t := range tokens {
+		switch strings.ToUpper(t.text) {
+		case "(":
+			depth++
+		case ")":
+			depth--
+		case "AND", "OR":
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type group struct{ clause.Expression }
+
+func (g group) Build(b clause.Builder) {
+	b.WriteByte('(')
+	g.Expression.Build(b)
+	b.WriteByte(')')
 }
 
 func scratch(stmt *gorm.Statement) *gorm.Statement {
@@ -209,15 +244,18 @@ func scratch(stmt *gorm.Statement) *gorm.Statement {
 
 // buildGroup checks the columns and the conditions of HAVING apart from each other.
 func buildGroup(c clause.Clause, stmt *gorm.Statement, next clause.ClauseBuilder) error {
-	group, ok := c.Expression.(clause.GroupBy)
+	by, ok := c.Expression.(clause.GroupBy)
 	if !ok || c.Builder != nil || c.BeforeExpression != nil || c.AfterNameExpression != nil || c.AfterExpression != nil {
 		return errors.New("only columns and conditions are allowed")
 	}
-	if err := conditions(stmt, group.Having, true); err != nil {
+	having, err := conditions(stmt, by.Having, true)
+	if err != nil {
 		return err
 	}
+	by.Having = having
+	c.Expression = by
 	alone := scratch(stmt)
-	tokens, err := scan(alone, "", "", func() { clause.GroupBy{Columns: group.Columns}.Build(alone) })
+	tokens, err := scan(alone, "", "", func() { clause.GroupBy{Columns: by.Columns}.Build(alone) })
 	if err := errors.Join(err, noClause(tokens)); err != nil {
 		return err
 	}

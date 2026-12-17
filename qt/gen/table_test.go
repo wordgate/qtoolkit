@@ -274,7 +274,7 @@ func TestMake_FromTable(t *testing.T) {
 		created_at datetime NOT NULL DEFAULT current_timestamp(),
 		updated_at datetime NOT NULL DEFAULT current_timestamp(),
 		deleted_at datetime NULL,
-		KEY idx_level (level))`)
+		KEY idx_level (level), KEY idx_created (created_at))`)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
@@ -394,7 +394,7 @@ func TestMake_FromTable_AutoMigrateLeavesTheTableAlone(t *testing.T) {
 		UNIQUE KEY uniq_slug (slug),
 		KEY grp_slug (grp, slug),
 		UNIQUE KEY uniq_grp_c (grp, c),
-		KEY idx_deleted (deleted_at))`)
+		KEY idx_deleted (deleted_at), KEY idx_created (created_at))`)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
@@ -513,7 +513,7 @@ func TestMake_FromTable_TenantTable(t *testing.T) {
 		updated_at datetime NOT NULL DEFAULT current_timestamp(),
 		UNIQUE KEY uniq_tenant_slug (tenant_id, slug),
 		UNIQUE KEY uniq_code (code),
-		KEY idx_tenant (tenant_id))`)
+		KEY idx_created (tenant_id, created_at))`)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Exec("DROP TABLE " + table) })
 
@@ -558,4 +558,29 @@ func TestMake_FromTable_TenantIsKnownOnTheSecondRunToo(t *testing.T) {
 			assert.True(t, f.Tenant, f.Path)
 		}
 	}
+}
+
+func TestFromTable_MissingIndexesAreListed(t *testing.T) {
+	m, err := fromTable(t, "Course", "courses", courses)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CREATE INDEX idx_courses_created_at ON courses (created_at)"}, m.MissingIndexes)
+	files, err := render("internal", m)
+	require.NoError(t, err)
+	assert.Contains(t, files[0].Content, "//\tCREATE INDEX idx_courses_created_at ON courses (created_at)")
+
+	m, err = fromTable(t, "Course", "courses", courses, index{Name: "c", Cols: []string{"created_at", "id"}})
+	require.NoError(t, err)
+	assert.Empty(t, m.MissingIndexes, "an index that starts with the column is enough")
+
+	m, err = fromTable(t, "Course", "courses", tenantCols2(), index{Name: "t", Cols: []string{"tenant_id"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CREATE INDEX idx_courses_created_at ON courses (tenant_id, created_at)"}, m.MissingIndexes, "tenant_id alone is not enough")
+
+	m, err = fromTable(t, "Course", "courses", tenantCols2(), index{Name: "t", Cols: []string{"tenant_id", "created_at"}})
+	require.NoError(t, err)
+	assert.Empty(t, m.MissingIndexes)
+}
+
+func tenantCols2() []column {
+	return append(slices.Clone(courses), column{Name: "tenant_id", DataType: "bigint", ColumnType: "bigint(20) unsigned"})
 }

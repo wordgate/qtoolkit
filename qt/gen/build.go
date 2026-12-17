@@ -12,17 +12,18 @@ import (
 
 // model is everything the templates need.
 type model struct {
-	Name         string // Go type name
-	Pkg          string
-	Path         string // URL path, for the doc comment
-	TableName    string // set only when GORM would not derive it
-	Fields       []Field
-	Filters      []string // columns
-	Actions      []string
-	Tenant       bool
-	HasCreatedAt bool
-	Warnings     []string // columns that AutoMigrate would change
-	TenantType   string   // Go type of TenantID, when there is one
+	Name           string // Go type name
+	Pkg            string
+	Path           string // URL path, for the doc comment
+	TableName      string // set only when GORM would not derive it
+	Fields         []Field
+	Filters        []string // columns
+	Actions        []string
+	Tenant         bool
+	HasCreatedAt   bool
+	Warnings       []string // columns that AutoMigrate would change
+	TenantType     string   // Go type of TenantID, when there is one
+	MissingIndexes []string // statements for the indexes the list needs
 	// Unique indexes of a tenant table that do not start with tenant_id.
 	TenantWarnings []string
 }
@@ -91,6 +92,7 @@ func buildFrom(o Options, read func(dsn, table string) (*tableInfo, error)) (*mo
 	if o.Tenant {
 		perTenant(m)
 	}
+	indexes(m)
 	return withActions(m, o.Actions)
 }
 
@@ -107,6 +109,43 @@ func perTenant(m *model) {
 		name := "uni_" + m.Path + "_" + f.Column
 		f.Gorm[at] = "uniqueIndex:" + name + ",priority:2"
 		m.Fields[tenantID].Gorm = append(m.Fields[tenantID].Gorm, "uniqueIndex:"+name+",priority:1")
+	}
+}
+
+// indexes gives the list the indexes its queries use: it sorts by created_at
+// within a tenant, and a filter column narrows first. InnoDB appends the
+// primary key to each, so ORDER BY created_at DESC, id DESC reads one backwards.
+// A filter field that is unique already has an index that starts with it.
+func indexes(m *model) {
+	at := func(name string) *Field {
+		return &m.Fields[slices.IndexFunc(m.Fields, func(f Field) bool { return f.Name == name })]
+	}
+	created, tenantID := at("CreatedAt"), (*Field)(nil)
+	if m.Tenant {
+		tenantID = at("TenantID")
+	}
+	tag := func(f *Field, name string, priority int) {
+		f.Gorm = append(f.Gorm, fmt.Sprintf("index:%s,priority:%d", name, priority))
+	}
+	lead := func(name string) int { // the priority of the field after the tenant
+		if tenantID == nil {
+			return 1
+		}
+		tag(tenantID, name, 1)
+		return 2
+	}
+	name := "idx_" + m.Path + "_created_at"
+	tag(created, name, lead(name))
+	for i := range m.Fields {
+		f := &m.Fields[i]
+		if !f.Filter || f.Unique {
+			continue
+		}
+		f.Gorm = slices.DeleteFunc(f.Gorm, func(g string) bool { return g == "index" })
+		name := "idx_" + m.Path + "_" + f.Column
+		n := lead(name)
+		tag(f, name, n)
+		tag(created, name, n+1)
 	}
 }
 
@@ -137,7 +176,7 @@ func standardFields(tenant bool) []Field {
 		{Name: "DeletedAt", Column: "deleted_at", JSON: "deletedAt", GoType: "gorm.DeletedAt", Gorm: []string{"index"}, Hidden: true},
 	}
 	if tenant {
-		fs = append(fs, Field{Name: "TenantID", Column: "tenant_id", JSON: "tenantId", GoType: "uint64", Gorm: []string{"not null", "index"}, Hidden: true})
+		fs = append(fs, Field{Name: "TenantID", Column: "tenant_id", JSON: "tenantId", GoType: "uint64", Gorm: []string{"not null"}, Hidden: true})
 	}
 	return fs
 }
