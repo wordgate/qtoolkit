@@ -224,8 +224,11 @@ func TestRemote_PicksUpNewKey(t *testing.T) {
 	mu.Lock()
 	served = append(served, b)
 	mu.Unlock()
-	_, err = v.Verify(context.Background(), tokB)
-	require.NoError(t, err)
+	// go-oidc reports a fetch as done before it clears it, so this may still get the old keys.
+	require.Eventually(t, func() bool {
+		_, err := v.Verify(context.Background(), tokB)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
 }
 
 func TestJWKS_ListsPublicKeysOnly(t *testing.T) {

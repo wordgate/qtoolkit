@@ -17,6 +17,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/wordgate/qtoolkit/auth"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -58,7 +59,8 @@ func (s *Store) Migrate() error { return s.db.AutoMigrate(&sessionRow{}, &tokenR
 // locks the places where a refresh stores its next token, also for live
 // sessions next to a deleted one, and the refresh fails with a deadlock.
 // A token that a refresh stores meanwhile for a deleted session may stay
-// behind; LockByToken treats it as unknown.
+// behind; LockByToken treats it as unknown. The server's binlog_format must not
+// be STATEMENT, which refuses writes at this isolation level.
 func (s *Store) Purge(ctx context.Context, before time.Time) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`DELETE t FROM auth_refresh_tokens t
@@ -85,12 +87,27 @@ func (s *Store) Session(ctx context.Context, id string) (*auth.Session, error) {
 	return r.session(), nil
 }
 
+const (
+	revokeTries = 5
+	errDeadlock = 1213 // ER_LOCK_DEADLOCK
+)
+
 // RevokeUser updates the user's sessions that are not revoked yet. The update
 // takes the same row locks as LockByToken, so it waits for a transaction that
 // holds a session.
+//
+// It can deadlock with Purge, which locks a session row before its entry in the
+// index on user_id. The database then rolls the whole update back and no session
+// is revoked, so a deadlock is tried again. After an error the sessions live on.
 func (s *Store) RevokeUser(ctx context.Context, userID string, at time.Time) error {
-	return s.db.WithContext(ctx).Model(&sessionRow{}).
-		Where("user_id = ? AND revoked_at IS NULL", userID).Update("revoked_at", at.UTC()).Error
+	for try := 1; ; try++ {
+		err := s.db.WithContext(ctx).Model(&sessionRow{}).
+			Where("user_id = ? AND revoked_at IS NULL", userID).Update("revoked_at", at.UTC()).Error
+		var e *mysql.MySQLError
+		if !errors.As(err, &e) || e.Number != errDeadlock || try == revokeTries || ctx.Err() != nil {
+			return err
+		}
+	}
 }
 
 type storeTx struct{ tx *gorm.DB }
