@@ -44,3 +44,15 @@ func TestMakeAPI_PrintsFilesAndNextSteps(t *testing.T) {
 	assert.Contains(t, out.String(), "next: Migrate with the shared handle db, serve from the guarded one: s, err := tenant.Guard(db)")
 	assert.Contains(t, out.String(), "next: Run: go test ./internal/course/")
 }
+
+func TestTS_WritesTheCalls(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	want, err := os.ReadFile("ts/testdata/svc/want.ts")
+	require.NoError(t, err)
+	t.Chdir("ts/testdata/svc")
+	var out bytes.Buffer
+	cmd := root(&out)
+	cmd.SetArgs([]string{"ts", "."})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, string(want), out.String())
+}

@@ -1,4 +1,5 @@
-// Command qt generates crud resources: qt make api, and qt mcp for editors.
+// Command qt generates crud resources (qt make api, and qt mcp for editors) and
+// the TypeScript calls of a service (qt ts).
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/wordgate/qtoolkit/qt/gen"
+	"github.com/wordgate/qtoolkit/qt/ts"
 )
 
 func main() {
@@ -26,6 +28,7 @@ func root(out io.Writer) *cobra.Command {
 	cmd.SetOut(out)
 	cmd.AddCommand(makeCmd(out))
 	cmd.AddCommand(mcpCmd())
+	cmd.AddCommand(tsCmd(out))
 	return cmd
 }
 
@@ -41,6 +44,25 @@ func mcpCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&config, "config", "config.yml", "viper config file that holds database.dsn, read only for a table")
 	return cmd
+}
+
+func tsCmd(out io.Writer) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ts [packages]",
+		Short: "Write the TypeScript types and calls of the gin routes to stdout",
+		Long: `Write the TypeScript types and calls of the gin routes to stdout.
+
+Run it in the module root. The packages (default ./...) must include the code
+that builds the router. The file imports request(method, path, body?) from
+./client. Nothing is written when a route cannot be read.`,
+		Example: "  qt ts ./internal/... > web/packages/api/src/gen.ts",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				args = []string{"./..."}
+			}
+			return ts.Write(out, ".", args...)
+		},
+	}
 }
 
 func makeCmd(out io.Writer) *cobra.Command {
