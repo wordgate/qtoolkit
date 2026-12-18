@@ -439,3 +439,25 @@ func TestRemote_OtherAlgorithmRejected(t *testing.T) {
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, http.StatusUnauthorized, e.Code)
 }
+
+// The signature is checked before the expiry (go-oidc v3.22): an expired token of a
+// removed key makes the verifier fetch the JWKS once, and is a 401 when the JWKS
+// comes back without that key. Only an unreachable JWKS is a 503.
+func TestRemote_ExpiredTokenOfRemovedKeyIs401(t *testing.T) {
+	a := keySpec{"a", newECKey(t)}
+	var fetched atomic.Int32
+	url := jwksServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fetched.Add(1)
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: &a.key.PublicKey, KeyID: "a", Algorithm: "ES256", Use: "sig"}}})
+	})
+	gone := mustKeys(t, issuerConfig(t, "gone", keySpec{"gone", newECKey(t)})).
+		mustSign(t, principal(), time.Now().Add(-time.Hour))
+	expired := mustKeys(t, issuerConfig(t, "a", a)).mustSign(t, principal(), time.Now().Add(-time.Hour))
+	v := remoteVerifier(t, url)
+	for name, raw := range map[string]string{"removed key": gone, "current key": expired} {
+		_, err := v.Verify(context.Background(), raw)
+		assert.Equal(t, errInvalidToken, err, name)
+	}
+	assert.Positive(t, fetched.Load())
+}

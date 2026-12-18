@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -279,4 +281,24 @@ func TestToken_ParameterNames(t *testing.T) {
 	code := e.browser().login("u1", 0).code("cli")
 	w := e.redeem("cli", code, "Client_id", "laptop", "Code", "x", "Redirect_uri", "https://evil.example/")
 	tokensOf(t, w)
+}
+
+// A person who signed in longer than access_ttl ago comes back to the sign-in page by
+// a link: the auth kit's Optional renews the access cookie, and they are not asked
+// for their password again.
+func TestRequest_ExpiredAccessCookieIsRenewed(t *testing.T) {
+	e := newEnv(t, func(*env) { viper.Set("auth.access_ttl", "1s") })
+	tokens, err := e.kit.Login(context.Background(), "u1")
+	require.NoError(t, err)
+	b := e.browser()
+	b.cookies["__Host-auth_access"], b.cookies["__Host-auth_refresh"] = tokens.AccessToken, tokens.RefreshToken
+	id := b.authorize("cli")
+	time.Sleep(2100 * time.Millisecond)
+	_, err = e.kit.Verify(context.Background(), tokens.AccessToken)
+	require.Error(t, err, "the access token has expired")
+
+	req, code := b.request(id)
+	require.Equal(t, 200, code)
+	assert.False(t, req.SignIn)
+	assert.NotEqual(t, tokens.AccessToken, b.cookies["__Host-auth_access"], "the cookie was renewed")
 }

@@ -276,3 +276,26 @@ func TestRequireMFA(t *testing.T) {
 		})
 	}
 }
+
+// A verifier knows no sessions and cannot renew: an expired token, also one whose
+// key has since been removed, is a 401 on Optional as on Required, so that the
+// client renews it. Without a token, Optional sees a guest.
+func TestVerifier_ExpiredTokenIs401(t *testing.T) {
+	removed := mustKeys(t, issuerConfig(t, "old", keySpec{"old", newECKey(t)})).
+		mustSign(t, principal(), time.Now().Add(-time.Hour))
+	v, k := mwSetup(t, nil)
+	expired := k.mustSign(t, principal(), time.Now().Add(-time.Hour))
+	_, refresh := cookieNames("")
+	for name, mw := range map[string]gin.HandlerFunc{"Required": v.Required(), "Optional": v.Optional()} {
+		h := engine(mw)
+		for tname, tok := range map[string]string{"expired": expired, "removed key": removed} {
+			w := call{cookies: map[string]string{accessCookie(): tok, refresh: "r"}}.do(h)
+			assert.Equal(t, 401, w.Code, name+" cookie "+tname)
+			assert.Empty(t, w.Result().Cookies(), "a verifier does not renew")
+			assert.Equal(t, 401, call{bearer: tok}.do(h).Code, name+" bearer "+tname)
+		}
+	}
+	assert.Equal(t, 200, call{}.do(engine(v.Optional())).Code)
+	assert.Equal(t, 200, call{cookies: map[string]string{refresh: "r"}}.do(engine(v.Optional())).Code,
+		"a verifier ignores the refresh cookie")
+}

@@ -6,7 +6,8 @@ auth:
   issuer: "https://accounts.example.com"
   audience: "example"
 
-  # Access token lifetime (default: 10m)
+  # Access token lifetime (default: 10m). The access cookie lives as long as the session:
+  # kit.Required() and kit.Optional() renew an expired token in it.
   access_ttl: "10m"
   # Absolute session lifetime (default: 720h)
   session_ttl: "720h"

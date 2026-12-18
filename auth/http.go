@@ -19,7 +19,8 @@ var errCrossOrigin = api.NewError(http.StatusForbidden, "cross-origin request re
 var errSessionStore = api.NewError(http.StatusServiceUnavailable, "session store unavailable")
 
 // SetCookies puts the tokens in cookies for a browser: HttpOnly, Secure,
-// SameSite=Lax, Path=/. Without auth.cookie_domain the names carry the __Host-
+// SameSite=Lax, Path=/. Both live as long as the session; the access token in
+// its cookie expires after access_ttl, and the Kit's Required and Optional renew it. Without auth.cookie_domain the names carry the __Host-
 // prefix and the cookies have no Domain, as the browser demands for that prefix.
 //
 // It refuses a request from another site (http.CrossOriginProtection, with
@@ -50,8 +51,9 @@ func RefuseCrossSite(c *gin.Context) error {
 func (k *Kit) setCookies(c *gin.Context, t Tokens) {
 	domain := viper.GetString("auth.cookie_domain")
 	access, refresh := cookieNames(domain)
-	setCookie(c, access, t.AccessToken, t.ExpiresIn, domain)
-	setCookie(c, refresh, t.RefreshToken, int(k.sessionTTL.Seconds()), domain)
+	maxAge := int(k.sessionTTL.Seconds())
+	setCookie(c, access, t.AccessToken, maxAge, domain)
+	setCookie(c, refresh, t.RefreshToken, maxAge, domain)
 }
 
 func clearCookies(c *gin.Context) {

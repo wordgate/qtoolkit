@@ -15,10 +15,11 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
 
-var (
-	errInvalidToken = api.NewError(http.StatusUnauthorized, "invalid token")
-	errNoStore      = api.NewError(http.StatusServiceUnavailable, "session store unavailable")
-)
+// ErrInvalidToken is Verify's error for a request without a live access token of
+// this provider for the audience. api.Fail answers it with 401.
+var ErrInvalidToken = api.NewError(http.StatusUnauthorized, "invalid token")
+
+var errNoStore = api.NewError(http.StatusServiceUnavailable, "session store unavailable")
 
 type grantKey struct{}
 
@@ -37,21 +38,32 @@ func From(ctx context.Context) (Grant, bool) {
 // whose middleware refuses these tokens as this one refuses the kit's.
 func (p *Provider) Required(audience string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		g, aud, err := p.bearer(c.Request.Context(), bearerToken(c.Request))
-		if err == nil && !slices.Contains(aud, audience) {
-			err = errInvalidToken
-		}
+		g, err := p.Verify(c.Request, audience)
 		if err != nil {
-			if !errors.Is(err, errInvalidToken) {
+			if !errors.Is(err, ErrInvalidToken) {
 				_ = c.Error(err)
 				err = errNoStore
 			}
 			api.Fail(c, err)
 			return
 		}
-		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), grantKey{}, *g))
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), grantKey{}, g))
 		c.Next()
 	}
+}
+
+// Verify does what Required does and answers nothing: for a service whose protocol
+// has its own error format. It returns the grant, ErrInvalidToken, or another error
+// when the sessions cannot be read, after which the grant may be fine.
+func (p *Provider) Verify(r *http.Request, audience string) (Grant, error) {
+	g, aud, err := p.bearer(r.Context(), bearerToken(r))
+	if err == nil && !slices.Contains(aud, audience) {
+		err = ErrInvalidToken
+	}
+	if err != nil {
+		return Grant{}, err
+	}
+	return *g, nil
 }
 
 // bearerToken is empty unless the request has a well-formed one.
@@ -68,18 +80,18 @@ func bearerToken(r *http.Request) string {
 func (p *Provider) bearer(ctx context.Context, token string) (*Grant, []string, error) {
 	claims, err := p.verify(ctx, token)
 	if err != nil {
-		return nil, nil, errInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	id, ok := grantOf(claims.JWTID)
 	if !ok {
-		return nil, nil, errInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	g, err := p.liveGrant(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
 	if g == nil {
-		return nil, nil, errInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	return g, claims.Audience, nil
 }
@@ -105,7 +117,7 @@ func (p *Provider) userinfo(c *gin.Context) {
 		err = fmt.Errorf("oidc: Users.UserInfo returned %q, a claim of the kit", "sub")
 	}
 	switch {
-	case errors.Is(err, errInvalidToken), errors.Is(err, ErrDenied):
+	case errors.Is(err, ErrInvalidToken), errors.Is(err, ErrDenied):
 		c.Header("WWW-Authenticate", `Bearer error="invalid_token"`)
 		refuse(c, http.StatusUnauthorized, "invalid_token", "")
 	case err != nil:

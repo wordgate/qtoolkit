@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -47,11 +48,19 @@ func (v *Verifier) Optional() gin.HandlerFunc { return v.handler(false, nil) }
 // Required is the Verifier's Required and also reads the session, on every request:
 // one that was revoked or has ended is a 401 at once. If the store fails the answer is
 // 503, not 401: the session may be fine. kit.Verifier.Required() leaves the read out.
-func (k *Kit) Required() gin.HandlerFunc { return k.handler(true, k.live) }
+//
+// A browser keeps the access cookie as long as the session, its token expires after
+// access_ttl. When the token in the cookie is refused, or the cookie is missing, and
+// the refresh cookie is there, Required and Optional renew both cookies, as
+// POST /auth/refresh does, and go on with the new token: a page that is opened by a
+// link has no script that could refresh. If the session has ended they clear the
+// cookies; Optional then sees a guest. A bearer token is never renewed.
+func (k *Kit) Required() gin.HandlerFunc { return k.handler(true, k) }
 
 // Optional lets a request without any token through as a guest. A token that is
-// present needs a live session, as in Required.
-func (k *Kit) Optional() gin.HandlerFunc { return k.handler(false, k.live) }
+// present needs a live session, as in Required, which also says how the cookies
+// are renewed.
+func (k *Kit) Optional() gin.HandlerFunc { return k.handler(false, k) }
 
 // live refuses a principal whose session is revoked, over or gone.
 func (k *Kit) live(c *gin.Context, p Principal) error {
@@ -66,15 +75,33 @@ func (k *Kit) live(c *gin.Context, p Principal) error {
 	return nil
 }
 
+// renew exchanges the refresh cookie for new cookies and returns the new access
+// token. An error is for api.Fail; a 401 has cleared the cookies.
+func (k *Kit) renew(c *gin.Context, refresh string) (string, error) {
+	tokens, err := k.Refresh(c.Request.Context(), refresh)
+	switch {
+	case errors.Is(err, errInvalidToken):
+		clearCookies(c)
+		return "", err
+	case err != nil:
+		_ = c.Error(err)
+		return "", errSessionStore
+	}
+	c.Header("Cache-Control", "no-store")
+	k.setCookies(c, tokens)
+	return tokens.AccessToken, nil
+}
+
 // handler reads the token from Authorization: Bearer or, when that header is
-// absent, from the access cookie. A request that authenticates with the cookie
+// absent, from the access cookie. A request that authenticates with a cookie
 // must pass http.CrossOriginProtection (auth.trusted_origins are exempt); a
 // bearer token cannot be sent by another site on its own, so it needs no check.
-// live, unless nil, has the last word on a token that verified.
+// k, unless nil, reads the session of a token that verified and renews the
+// cookies of a browser.
 // It panics at setup when auth.trusted_origins holds a bad origin.
-func (v *Verifier) handler(required bool, live func(*gin.Context, Principal) error) gin.HandlerFunc {
+func (v *Verifier) handler(required bool, k *Kit) gin.HandlerFunc {
 	cop := newCrossOrigin()
-	cookie, _ := cookieNames(viper.GetString("auth.cookie_domain"))
+	cookie, refreshCookie := cookieNames(viper.GetString("auth.cookie_domain"))
 
 	return func(c *gin.Context) {
 		raw, viaCookie, ok := token(c.Request, cookie)
@@ -82,13 +109,19 @@ func (v *Verifier) handler(required bool, live func(*gin.Context, Principal) err
 			api.Fail(c, errInvalidToken)
 			return
 		}
-		if viaCookie {
+		refresh := ""
+		if k != nil && c.GetHeader("Authorization") == "" {
+			if ck, err := c.Request.Cookie(refreshCookie); err == nil {
+				refresh = ck.Value
+			}
+		}
+		if viaCookie || refresh != "" {
 			if err := cop.Check(c.Request); err != nil {
 				api.Fail(c, api.NewError(http.StatusForbidden, "cross-origin request rejected"))
 				return
 			}
 		}
-		if raw == "" {
+		if raw == "" && refresh == "" {
 			if required {
 				api.Fail(c, errInvalidToken)
 				return
@@ -96,9 +129,14 @@ func (v *Verifier) handler(required bool, live func(*gin.Context, Principal) err
 			c.Next()
 			return
 		}
-		p, err := v.Verify(c.Request.Context(), raw)
-		if err == nil && live != nil {
-			err = live(c, p)
+		p, err := v.check(c, raw, k)
+		if errors.Is(err, errInvalidToken) && refresh != "" {
+			if raw, err = k.renew(c, refresh); err == nil {
+				p, err = v.Verify(c.Request.Context(), raw)
+			} else if errors.Is(err, errInvalidToken) && !required {
+				c.Next() // the session has ended: a guest
+				return
+			}
 		}
 		if err != nil {
 			api.Fail(c, err)
@@ -107,6 +145,18 @@ func (v *Verifier) handler(required bool, live func(*gin.Context, Principal) err
 		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), principalKey{}, p))
 		c.Next()
 	}
+}
+
+// check verifies raw and, with k, that its session is live. No token is a 401.
+func (v *Verifier) check(c *gin.Context, raw string, k *Kit) (Principal, error) {
+	if raw == "" {
+		return Principal{}, errInvalidToken
+	}
+	p, err := v.Verify(c.Request.Context(), raw)
+	if err == nil && k != nil {
+		err = k.live(c, p)
+	}
+	return p, err
 }
 
 // newCrossOrigin is the check for requests that authenticate with a cookie:

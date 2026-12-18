@@ -64,6 +64,9 @@ RFC 8176) and become the claim `amr`.
 
 **Your own API** for programs: `router.GET("/api/me", op.Required("api"), h)`, where `api` is the `audience` of the
 client, and `oidc.From(ctx)` is the grant. `kit.Required()` refuses these tokens, and this refuses the kit's.
+An API whose protocol has its own error format calls `op.Verify(r, "api")` instead: it answers nothing and returns
+the grant, `oidc.ErrInvalidToken` (where `Required` answers 401), or another error when the sessions cannot be read
+(where `Required` answers 503).
 
 ## What the service must do itself
 

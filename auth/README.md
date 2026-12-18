@@ -308,7 +308,8 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 
 - A verifying service has no sessions: it accepts the access token of a revoked session until the token expires, at most
   `access_ttl`.
-- `Required`: 401 without a valid token. `Optional`: no token is a guest, a bad token is still 401.
+- `Required`: 401 without a valid token. `Optional`: no token is a guest, a bad or expired token is still 401, also in a
+  cookie: a verifying service cannot renew it, the client calls `POST /auth/refresh` at the issuer and tries again.
 - `RequireMFA(maxAge)` after one of them: 403 unless the session has MFA and it was proven within `maxAge`.
 - If the keys cannot be fetched the answer is 503, not 401: the token may be fine.
 - The principal is in the request context, so services, GORM hooks and `tenant.Bind` can read it with `auth.From`.
@@ -322,6 +323,12 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
   it requires `Path=/` and no `Domain`. With `auth.cookie_domain` set (to share the login between subdomains) the names
   are `auth_access` and `auth_refresh` and the cookies carry that domain. `POST /auth/refresh` with the cookie returns
   new cookies and nothing else: the tokens are not in the body.
+- Both cookies live as long as the session (`session_ttl`); the access token in its cookie expires after `access_ttl`.
+  `kit.Required()` and `kit.Optional()` renew it themselves: when the access cookie is missing or its token is refused
+  and the refresh cookie is there, they refresh, set both cookies again with `Cache-Control: no-store`, and go on with
+  the new token. A page that is opened by a link, with no script to call `/auth/refresh`, works too. If the session has
+  ended they clear both cookies: `Optional` then sees a guest, `Required` answers 401. A failing store is a 503 and keeps
+  the cookies. A bearer token is never renewed.
 - With an `Authorization` header the cookie is ignored. A request that authenticates with a cookie passes
   `http.CrossOriginProtection`: a state-changing request from another site gets 403, unless its origin is in
   `auth.trusted_origins`. Bearer requests need no such check.
@@ -342,7 +349,8 @@ r.GET("/api/x", v.Required(), func(c *gin.Context) {
 ## Refresh tokens
 
 A refresh token works once. A retry within 10 seconds after its first use (the response was lost, two tabs) gets a new
-token; used later, it revokes the whole session.
+token; used later, it revokes the whole session. The requests of one page that renew their cookies at the same time
+are such retries.
 
 Sessions are never deleted by themselves: run `gormstore`'s `Purge(ctx, before)` from a daily job. It deletes the
 sessions that expired before `before`. Each refresh adds a token row, which goes with its session: one that is always

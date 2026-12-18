@@ -224,3 +224,41 @@ func TestEndings_ClientHangsUp(t *testing.T) {
 		})
 	}
 }
+
+// Verify is Required without the answer, for a service whose protocol has its own
+// error format.
+func TestVerify(t *testing.T) {
+	f := &faulty{}
+	e := newEnv(t, withFaults(f))
+	got := e.signIn()
+	verify := func(token string) (Grant, error) {
+		r := httptest.NewRequest("GET", "/api/x", nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		return e.op.Verify(r, "cli")
+	}
+	g, err := verify(got.Access)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", g.UserID)
+	assert.Equal(t, "cli", g.ClientID)
+
+	b := e.browser().login("u1", 0)
+	invalid := map[string]string{
+		"ID token": got.ID, "nothing": "", "refresh token": got.Refresh, "token of the auth kit": b.access,
+		"token for another audience": tokensOf(t, e.redeem("web", b.code("web"))).Access,
+	}
+	e.clock.move(-tokenTTL - time.Minute)
+	invalid["expired"] = tokensOf(t, e.redeem("cli", b.code("cli"))).Access
+	e.clock.move(tokenTTL + time.Minute)
+	for name, token := range invalid {
+		g, err := verify(token)
+		assert.ErrorIs(t, err, ErrInvalidToken, name)
+		assert.Zero(t, g, name)
+	}
+
+	f.set(func(f *faulty) { f.down = true })
+	_, err = verify(got.Access)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrInvalidToken, "the grant may be fine")
+}

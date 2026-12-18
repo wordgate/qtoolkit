@@ -16,7 +16,7 @@ import (
 )
 
 // httpKit is newKit plus routes: POST /login (SetCookies), the kit's own, GET /me
-// behind the kit's Required, GET /guest behind its Optional, and GET /token behind
+// behind the kit's Required, GET and POST /guest behind its Optional, and GET /token behind
 // the verifier's Required, which reads no session.
 func httpKit(t *testing.T, extra map[string]any) (*Kit, *memStore, *testClock, *gin.Engine) {
 	t.Helper()
@@ -48,10 +48,12 @@ func httpKit(t *testing.T, extra map[string]any) (*Kit, *memStore, *testClock, *
 	})
 	k.Mount(r)
 	r.GET("/me", k.Required(), func(c *gin.Context) { c.String(200, "ok") })
-	r.GET("/guest", k.Optional(), func(c *gin.Context) {
+	guest := func(c *gin.Context) {
 		p, _ := From(c.Request.Context())
 		c.String(200, "ok "+p.UserID)
-	})
+	}
+	r.GET("/guest", k.Optional(), guest)
+	r.POST("/guest", k.Optional(), guest)
 	r.GET("/token", k.Verifier.Required(), func(c *gin.Context) { c.String(200, "ok") })
 	return k, store, clock, r
 }
@@ -125,7 +127,7 @@ func TestCookies_Attributes(t *testing.T) {
 			assert.Equal(t, domain == "", strings.HasPrefix(a, "__Host-"))
 			got := setCookies(w)
 			require.Len(t, got, 2)
-			for cname, maxAge := range map[string]int{a: 600, r: 3600} {
+			for cname, maxAge := range map[string]int{a: 3600, r: 3600} { // both live as long as the session
 				c := got[cname]
 				require.NotNil(t, c, cname)
 				assert.NotEmpty(t, c.Value)
@@ -524,4 +526,140 @@ func TestCrossSite_BasicAuthorizationIsNotAnApp(t *testing.T) {
 		}
 	}
 	assert.False(t, revoked(t, k, p.SessionID))
+}
+
+// expiredLogin signs in 11 minutes ago: the access token has expired by the real
+// clock, which the verifier reads, while the session (1h) is live.
+func expiredLogin(t *testing.T, k *Kit, clock *testClock) Tokens {
+	t.Helper()
+	clock.add(-11 * time.Minute)
+	tokens, err := k.Login(context.Background(), "u1")
+	require.NoError(t, err)
+	clock.add(11 * time.Minute)
+	_, err = k.Verify(context.Background(), tokens.AccessToken)
+	require.Error(t, err, "the access token has expired")
+	return tokens
+}
+
+// A browser keeps the access cookie as long as the session. When its token has
+// expired, or the cookie is missing, the kit's Optional and Required renew both
+// cookies with the refresh cookie and let the person in: a page reached by a link
+// has no script that could call /auth/refresh.
+func TestKit_RenewsCookiesInPlace(t *testing.T) {
+	a, r := cookieNames("")
+	for name, cookies := range map[string]func(Tokens) map[string]string{
+		"expired access token": cookiesOf,
+		"no access cookie":     func(t Tokens) map[string]string { return map[string]string{r: t.RefreshToken} },
+	} {
+		for _, path := range []string{"/guest", "/me"} {
+			t.Run(name+" "+path, func(t *testing.T) {
+				k, _, clock, h := httpKit(t, nil)
+				tokens := expiredLogin(t, k, clock)
+				w := req{method: "GET", path: path, cookies: cookies(tokens)}.do(h)
+				require.Equal(t, 200, w.Code, w.Body.String())
+				if path == "/guest" {
+					assert.Equal(t, "ok u1", w.Body.String(), "a signed-in person is not a guest")
+				}
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"), "the response carries tokens")
+				got := setCookies(w)
+				require.NotNil(t, got[a])
+				require.NotNil(t, got[r])
+				assert.Equal(t, 3600, got[a].MaxAge)
+				assert.NotEqual(t, tokens.RefreshToken, got[r].Value, "the refresh token is rotated")
+
+				// The other requests of the same page carry the same old cookies.
+				assert.Equal(t, 200, req{method: "GET", path: path, cookies: cookies(tokens)}.do(h).Code)
+
+				// The new cookies work, and are not renewed again.
+				w = req{method: "GET", path: path, cookies: map[string]string{a: got[a].Value, r: got[r].Value}}.do(h)
+				assert.Equal(t, 200, w.Code)
+				assert.Empty(t, setCookies(w))
+			})
+		}
+	}
+}
+
+// When the session has ended the cookies are cleared: Optional sees a guest,
+// Required answers 401, and the browser stops sending them.
+func TestKit_DeadSessionClearsCookies(t *testing.T) {
+	for name, tokensOf := range map[string]func(*Kit, *testClock) Tokens{
+		"expired access token": func(k *Kit, clock *testClock) Tokens { return expiredLogin(t, k, clock) },
+		"valid access token":   func(k *Kit, _ *testClock) Tokens { tokens, _ := login(t, k); return tokens },
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, _, clock, h := httpKit(t, nil)
+			tokens := tokensOf(k, clock)
+			require.NoError(t, k.RevokeUser(context.Background(), "u1"))
+
+			w := req{method: "GET", path: "/guest", cookies: cookiesOf(tokens)}.do(h)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			assert.Equal(t, "ok ", w.Body.String())
+			assertCleared(t, w, "")
+
+			w = req{method: "GET", path: "/me", cookies: cookiesOf(tokens)}.do(h)
+			assert.Equal(t, 401, w.Code)
+			assertCleared(t, w, "")
+		})
+	}
+}
+
+// If the store fails the renewal the answer is 503 and the cookies stay: the
+// session may be fine.
+func TestKit_RenewStoreDownIs503(t *testing.T) {
+	k, store, clock, h := httpKit(t, nil)
+	tokens := expiredLogin(t, k, clock)
+	store.commitErr = errors.New("database is down: secret detail")
+	for _, path := range []string{"/guest", "/me"} {
+		w := req{method: "GET", path: path, cookies: cookiesOf(tokens)}.do(h)
+		assert.Equal(t, 503, w.Code, path)
+		assert.Empty(t, setCookies(w), path)
+		assert.NotContains(t, w.Body.String(), "ok", "the handler must not run")
+		assert.NotContains(t, w.Body.String(), "secret detail")
+	}
+	store.commitErr = nil
+	assert.Equal(t, 200, req{method: "GET", path: "/me", cookies: cookiesOf(tokens)}.do(h).Code)
+}
+
+// A form on another site is refused before the refresh token is used, also when
+// only the refresh cookie is left.
+func TestKit_RenewRefusesCrossSite(t *testing.T) {
+	k, store, clock, h := httpKit(t, nil)
+	tokens := expiredLogin(t, k, clock)
+	_, r := cookieNames("")
+	for name, cookies := range map[string]map[string]string{
+		"both cookies":   cookiesOf(tokens),
+		"refresh cookie": {r: tokens.RefreshToken},
+	} {
+		w := req{path: "/guest", cookies: cookies, header: map[string]string{"Sec-Fetch-Site": "cross-site"}}.do(h)
+		assert.Equal(t, 403, w.Code, name)
+		assert.Empty(t, setCookies(w), name)
+	}
+	assert.Zero(t, store.marked, "the refresh token was not used")
+}
+
+// An app sends a bearer token: an expired one is a 401, whatever cookies there are.
+// The app refreshes its tokens itself.
+func TestKit_ExpiredBearerIs401(t *testing.T) {
+	k, store, clock, h := httpKit(t, nil)
+	tokens := expiredLogin(t, k, clock)
+	for _, path := range []string{"/guest", "/me"} {
+		w := req{method: "GET", path: path, cookies: cookiesOf(tokens),
+			header: map[string]string{"Authorization": "Bearer " + tokens.AccessToken}}.do(h)
+		assert.Equal(t, 401, w.Code, path)
+		assert.Empty(t, setCookies(w), path)
+	}
+	assert.Zero(t, store.marked)
+}
+
+// After a key rotation an access cookie signed by the removed key is renewed too.
+func TestKit_RenewsTokenOfRemovedKey(t *testing.T) {
+	removed := mustKeys(t, issuerConfig(t, "old", keySpec{"old", newECKey(t)})).
+		mustSign(t, Principal{UserID: "u1", SessionID: "s1", AuthTime: time.Now()}, time.Now().Add(-time.Hour))
+	k, _, _, h := httpKit(t, nil)
+	tokens, _ := login(t, k)
+	a, r := cookieNames("")
+	w := req{method: "GET", path: "/guest", cookies: map[string]string{a: removed, r: tokens.RefreshToken}}.do(h)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Equal(t, "ok u1", w.Body.String())
+	assert.NotNil(t, setCookies(w)[a])
 }
