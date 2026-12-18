@@ -82,8 +82,10 @@ func isOrigin(s string) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())
 }
 
+// isLoopback reports whether host is this computer: a loopback address, localhost or a
+// name under it, which resolves only here (RFC 6761, 6.3), as browsers take it.
 func isLoopback(host string) bool {
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback()
 }
 
 func checkPage(path, s string) error {

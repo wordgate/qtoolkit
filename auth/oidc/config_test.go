@@ -69,11 +69,23 @@ func TestNew_ConfigErrors(t *testing.T) {
 }
 
 func TestNew_LoopbackIssuer(t *testing.T) {
-	for _, issuer := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+	for _, issuer := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "http://accounts.localhost:8080"} {
 		setConfig(t)
 		viper.Set("auth.issuer", issuer)
 		_, err := New(nil, nil, Users{})
 		assert.NoError(t, err, issuer)
+	}
+}
+
+func TestNew_RedirectUnderLocalhost(t *testing.T) {
+	setConfig(t)
+	viper.Set("auth.oidc.clients", change(2, "redirect_uris", []string{"http://console.localhost:8300/oidc/callback"}))
+	_, err := New(nil, nil, Users{})
+	assert.NoError(t, err)
+	for _, host := range []string{"localhost.example.com", "evil-localhost", "localhost.evil.example"} {
+		viper.Set("auth.oidc.clients", change(2, "redirect_uris", []string{"http://" + host + "/cb"}))
+		_, err := New(nil, nil, Users{})
+		assert.Error(t, err, host)
 	}
 }
 
@@ -119,6 +131,7 @@ func TestRedirects_Match(t *testing.T) {
 		"http://127.0.0.1:5555/%63allback":       false,
 		"http://127.0.0.1:x/callback":            false,
 		"http://127.0.0.1.evil.example/callback": false,
+		"http://a.localhost.evil.example/cb":     false,
 		"":                                       false,
 	} {
 		assert.Equal(t, want, c.clients["cli"].redirects(uri), uri)

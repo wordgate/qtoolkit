@@ -2,7 +2,7 @@
 # Add this to your main config.yml file. auth.issuer and auth.session_ttl are shared with the auth kit.
 
 auth:
-  # The public https origin of this service, without a path (required). http only on a loopback host.
+  # The public https origin of this service, without a path (required). http only on a loopback host (an address, localhost or a name under it).
   issuer: "https://accounts.example.com"
   # How long a program with offline_access stays signed in, counted from the sign-in (default: 720h)
   session_ttl: "720h"
