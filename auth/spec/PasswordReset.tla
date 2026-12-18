@@ -2,9 +2,9 @@
 (* A new password set with an e-mail code, while other requests for the same code,
    logins and a change of the address are in progress.
 
-   Source: auth/login.go, SetPassword, checkCode, CodeLogin, PasswordLogin, start and
-   stillSame; auth/emailcode.go, slot; auth/session.go, RevokeUser. Source read at
-   6fda6a2.
+   Source: auth/login.go, SetPassword, checkCode, CodeLogin, PasswordLogin, start,
+   stillOpens and replaceOldHash; auth/emailcode.go, slot; auth/session.go, RevokeUser.
+   Source read at 3b43ca0.
 
    An account is its address and its password hash. One code was issued for the account
    as it was at the start, <<0, 0>>, and mailed to address 0; whoever reads that mailbox
@@ -16,17 +16,24 @@
    RevokeUser. Store may commit and still return an error (a lost connection), and
    RevokeUser may fail; the answer is then an error. Steps of a login: Read1 is find
    with the check of the old password or of the code, Create is Kit.Login, Read2 and
-   Decide are stillSame. The change of the address is the service's own: store the new
-   one, then RevokeUser. Each step is one statement or transaction of the database.
+   Decide are the second look of start: a login with a code wants the same account, one
+   with the password the same account or one that the password still opens. Replace is
+   replaceOldHash: a login with the password stores an argon2id hash of it, in the same
+   conditional UPDATE, if the account has a hash of an old format. The change of the
+   address is the service's own: store the new one, then RevokeUser. Each step is one
+   statement or transaction of the database.
 
    Assumptions: find reads the primary database; StorePassword compares the whole
    account in the UPDATE that stores, as its comment asks; two hashes are never equal
-   (argon2id salts them). Not modelled: how often a code is accepted (EmailCode has it;
+   (argon2id salts them). Replace may store nothing, whatever the reason. A reset sets
+   another password than the old one: after one to the same password a login in progress
+   with it may stay, as a new one would pass. The change of the address is unconditional
+   here and compares the account in the README, which allows less. Not modelled: how often a code is accepted (EmailCode has it;
    here it is accepted any number of times, which allows more), the limits, the ID and
    the login name, which are compared like the address, a server that dies between
    Store and RevokeUser, which leaves the old sessions like a failed RevokeUser does, and
    the second reset with a new code that ends them; a missing account and one without an
-   address, which are refused after the check; a failing Revoke in stillSame, which
+   address, which are refused after the check; a failing Revoke in start, which
    leaves a session whose tokens nobody has got. *)
 EXTENDS Naturals
 
@@ -34,7 +41,8 @@ CONSTANTS Resets,      \* requests that present the code for a new password: 1..
           PwLogins,    \* logins with the old password
           CodeLogins,  \* logins with the code
           AddressMoves, \* whether the service changes the address
-          Faults       \* whether Store and RevokeUser may fail
+          Faults,      \* whether Store and RevokeUser may fail
+          OldFormat    \* whether the account starts with a hash of an old format
 
 VARIABLES acct,     \* the stored account, <<address, hash>>
           rpc, rwas, rerr, \* per reset: next step, what Find returned, an error so far
@@ -50,10 +58,14 @@ vars == <<acct, reset, apc, login, unrevoked>>
 
 Logins == PwLogins \cup CodeLogins
 Issued == <<0, 0>>            \* the account the code was issued for
+Replaced == 9                 \* the argon2id hash that replaced hash 0; 1..n are the resets
+Opens(h) == h \in {0, Replaced} \* CheckPassword with the old password
+Person(a) == <<a[1], IF Opens(a[2]) THEN 0 ELSE a[2]>> \* the account without the format
 Slot(a) == a                  \* what the name of the record is made of
 Accepted(a) == Slot(a) = Slot(Issued)
 Same(a, b) == a = b           \* the comparison of the UPDATE
-Unchanged(a, b) == a = b      \* the comparison of stillSame
+Unchanged(a, b) == a = b      \* the second look of a login with a code
+StillOpens(a, b) == a = b \/ (a[1] = b[1] /\ Opens(b[2])) \* and of one with the password
 
 RAfter == [check |-> "store", store |-> "revoke", revoke |-> "done"]
 RError == "revoke"            \* the step after a Store that returned an error
@@ -134,7 +146,7 @@ EndSessionsOfAddress ==
 Read1(l) ==
   /\ lpc[l] = "read1"
   /\ l1' = [l1 EXCEPT ![l] = acct]
-  /\ IF IF l \in CodeLogins THEN Accepted(acct) ELSE acct[2] = 0
+  /\ IF IF l \in CodeLogins THEN Accepted(acct) ELSE Opens(acct[2])
      THEN /\ lpc' = [lpc EXCEPT ![l] = "create"]
           /\ UNCHANGED lanswer
      ELSE /\ lpc' = [lpc EXCEPT ![l] = "done"]
@@ -155,13 +167,25 @@ Read2(l) ==
 
 Decide(l) ==
   /\ lpc[l] = "decide"
-  /\ lpc' = [lpc EXCEPT ![l] = "done"]
-  /\ IF Unchanged(l1[l], l2[l])
-     THEN /\ lanswer' = [lanswer EXCEPT ![l] = "sent"]
+  /\ IF IF l \in CodeLogins THEN Unchanged(l1[l], l2[l]) ELSE StillOpens(l1[l], l2[l])
+     THEN /\ IF l \in PwLogins /\ OldFormat /\ l1[l][2] = 0
+             THEN /\ lpc' = [lpc EXCEPT ![l] = "replace"]
+                  /\ UNCHANGED lanswer
+             ELSE /\ lpc' = [lpc EXCEPT ![l] = "done"]
+                  /\ lanswer' = [lanswer EXCEPT ![l] = "sent"]
           /\ UNCHANGED sess
-     ELSE /\ sess' = [sess EXCEPT ![l] = "revoked"]
+     ELSE /\ lpc' = [lpc EXCEPT ![l] = "done"]
+          /\ sess' = [sess EXCEPT ![l] = "revoked"]
           /\ lanswer' = [lanswer EXCEPT ![l] = "refused"]
   /\ UNCHANGED <<acct, reset, apc, l1, l2, unrevoked>>
+
+Replace(l) ==
+  /\ lpc[l] = "replace"
+  /\ lpc' = [lpc EXCEPT ![l] = "done"]
+  /\ lanswer' = [lanswer EXCEPT ![l] = "sent"]
+  /\ \/ acct' = IF Same(acct, l1[l]) THEN <<acct[1], Replaced>> ELSE acct
+     \/ UNCHANGED acct
+  /\ UNCHANGED <<reset, apc, l1, l2, sess, unrevoked>>
 
 AllDone == /\ apc = "done"
            /\ \A r \in Resets : rpc[r] = "done"
@@ -180,11 +204,12 @@ Next == \/ \E r \in Resets : Find(r)
         \/ \E l \in Logins : Create(l)
         \/ \E l \in Logins : Read2(l)
         \/ \E l \in Logins : Decide(l)
+        \/ \E l \in Logins : Replace(l)
         \/ Finished
 
 Spec == Init /\ [][Next]_vars
 
-Accounts == {0, 1} \X ({0} \cup Resets)
+Accounts == {0, 1} \X ({0, Replaced} \cup Resets)
 
 TypeOK == /\ acct \in Accounts
           /\ rpc \in [Resets -> {"find", "check", "store", "revoke", "done"}]
@@ -193,7 +218,7 @@ TypeOK == /\ acct \in Accounts
           /\ ranswer \in [Resets -> {"none", "ok", "invalid", "error"}]
           /\ wrong \subseteq Resets
           /\ apc \in {"store", "revoke", "done"}
-          /\ lpc \in [Logins -> {"read1", "create", "read2", "decide", "done"}]
+          /\ lpc \in [Logins -> {"read1", "create", "read2", "decide", "replace", "done"}]
           /\ l1 \in [Logins -> Accounts]
           /\ l2 \in [Logins -> Accounts]
           /\ sess \in [Logins -> {"none", "live", "revoked"}]
@@ -206,20 +231,33 @@ OnlyForItsAccount == wrong = {}
 
 \* Once everything is over, whoever signed in to the account as it was before a change
 \* is out, unless ending the sessions failed, and then no success was reported.
-NoOldSession == AllDone /\ ~unrevoked => \A l \in Logins : sess[l] = "live" => l1[l] = acct
+NoOldSession == AllDone /\ ~unrevoked => \A l \in Logins : sess[l] = "live" => Person(l1[l]) = Person(acct)
 
 \* A login passes only with the code of the account as it is, or with its password.
 LoginUsesCurrentCredentials ==
-  \A l \in Logins : lpc[l] \in {"create", "read2", "decide"} \/ lanswer[l] = "sent"
-    => IF l \in CodeLogins THEN l1[l] = Issued ELSE l1[l][2] = 0
+  \A l \in Logins : lpc[l] \in {"create", "read2", "decide", "replace"} \/ lanswer[l] = "sent"
+    => IF l \in CodeLogins THEN l1[l] = Issued ELSE Opens(l1[l][2])
 
-\* A success means that the password was stored and that no step failed.
-OkMeansDone == \A r \in Resets : ranswer[r] = "ok" => ~rerr[r] /\ acct[2] # 0
+\* A login is refused only because something changed. Another hash of the same password is
+\* no reason to refuse the password; it is one to refuse the code.
+RefusedOnlyByAChange ==
+  \A l \in Logins : lanswer[l] = "refused"
+    => IF l \in CodeLogins THEN acct # Issued ELSE Person(acct) # Issued
+
+\* A new password stays, also one whose request ended with an error: no step brings the
+\* old one back.
+NewPasswordStays == [][~Opens(acct[2]) => ~Opens(acct'[2])]_vars
+
+\* A success means that the new password was stored, and stays, and that no step failed.
+OkMeansDone == \A r \in Resets : ranswer[r] = "ok" => ~rerr[r] /\ ~Opens(acct[2])
 
 \* If RevokeUser fails in a request, that request does not report success.
 FailureIsReported == AllDone /\ unrevoked => \E r \in Resets : ranswer[r] = "error"
 
 RefusedByStore == \E r \in Resets : ranswer[r] = "invalid" /\ rwas[r] = Issued
 LoginEnded == \E l \in Logins : lanswer[l] = "refused" /\ sess[l] = "revoked"
+\* The price of replacing a hash: a code that was sent before it is dead.
+ResetRefusedByReplace == \E r \in Resets : ranswer[r] = "invalid" /\ rwas[r] = Issued /\ acct[2] = Replaced
+CodeLoginEndedByReplace == \E l \in CodeLogins : sess[l] = "revoked" /\ lanswer[l] = "refused" /\ acct = <<0, Replaced>>
 LostCommit == \E r \in Resets : rerr[r] /\ ranswer[r] = "error" /\ ~unrevoked
 ====

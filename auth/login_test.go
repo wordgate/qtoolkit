@@ -95,7 +95,7 @@ func newLoginEnv(t *testing.T, e redisEnv) *loginEnv {
 		return l.storePassword(ctx, was, hash)
 	}
 	passwordCodes := l.codes.WithPrefix("password:")
-	r.POST("/auth/login", kit.PasswordLogin(l.limiter, find))
+	r.POST("/auth/login", kit.PasswordLogin(l.limiter, find, storePassword))
 	r.POST("/auth/code", SendCode(l.codes, find, mail))
 	r.POST("/auth/code/login", kit.CodeLogin(l.codes, find))
 	r.POST("/auth/password/code", SendCode(passwordCodes, find, mail))
@@ -570,6 +570,7 @@ func TestRedact(t *testing.T) {
 	assert.Equal(t, "550 [redacted]: user unknown, code [redacted]",
 		redact("550 Ann@Example.COM: user unknown, code 123456", "ann@example.com", "123456"))
 	assert.Equal(t, "[redacted] [redacted]", redact("ann@x.com ANN@X.COM", "ann@x.com"))
+	assert.Equal(t, "code [redacted]", redact("code 123456", "34", "123456"), "the longest secret first")
 	assert.Equal(t, "nothing", redact("nothing", "ann@x.com", ""))
 }
 
@@ -600,20 +601,19 @@ func TestSendCode_ErrorAndPanicTextHoldNeitherAddressNorCode(t *testing.T) {
 	})
 }
 
-// A hash that is not argon2id (an old service's bcrypt) can never match. The client
-// reads the same 401, so the log has to say why nobody gets in, without the hash.
+// A hash of an unknown kind can never match. The client reads the same 401, so the log
+// has to say why nobody gets in, without the hash.
 func TestPasswordLogin_UnreadableHashIsLogged(t *testing.T) {
-	const bcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
 		out := logs(t)
-		l.account.PasswordHash = bcryptHash
+		l.account.PasswordHash = unreadableHash
 		w := l.password(l.email, "the right one")
 		assert.Equal(t, 401, w.Code)
 		assert.Contains(t, w.Body.String(), "wrong login or password")
-		assert.Contains(t, out.String(), "not an argon2id hash")
+		assert.Contains(t, out.String(), "password hash cannot be read")
 		assert.Contains(t, out.String(), "account=7")
-		assert.NotContains(t, out.String(), bcryptHash)
+		assert.NotContains(t, out.String(), unreadableHash)
 		assert.NotContains(t, out.String(), "the right one")
 	})
 }

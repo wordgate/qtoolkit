@@ -22,6 +22,7 @@ import (
 	"github.com/wordgate/qtoolkit/example/internal/course"
 	"github.com/wordgate/qtoolkit/mail/mailtest"
 	"github.com/wordgate/qtoolkit/tenant"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -256,4 +257,31 @@ func TestStorePassword(t *testing.T) {
 	stored, err = storePassword(g)(ctx, *was, "newer")
 	require.NoError(t, err)
 	assert.False(t, stored, "the same request twice")
+}
+
+// A user who comes from an older service, with the hash that service stored.
+func TestOldPasswordHash(t *testing.T) {
+	a := start(t)
+	a.member("ann@old-hash.test", 72, "member")
+	users := func() *gorm.DB { return db.MustGet().Model(&access.User{}).Where("email = ?", "ann@old-hash.test") }
+	old, err := bcrypt.GenerateFromPassword([]byte("abc12"), bcrypt.MinCost)
+	require.NoError(t, err)
+	require.NoError(t, users().Update("password_hash", string(old)).Error)
+	login := func(password string) int {
+		status, _ := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"login":"ann@old-hash.test","password":%q}`, password))
+		return status
+	}
+	stored := func() (hash string) {
+		require.NoError(t, users().Pluck("password_hash", &hash).Error)
+		return hash
+	}
+
+	assert.Equal(t, 401, login("abc13"))
+	assert.Equal(t, string(old), stored())
+	assert.Equal(t, 200, login("abc12"))
+	replaced := stored()
+	assert.True(t, strings.HasPrefix(replaced, "$argon2id$"), replaced)
+	assert.Equal(t, 200, login("abc12"))
+	assert.Equal(t, 401, login("abc13"))
+	assert.Equal(t, replaced, stored())
 }

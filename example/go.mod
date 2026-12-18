@@ -15,6 +15,7 @@ require (
 	github.com/wordgate/qtoolkit/mail v1.5.65
 	github.com/wordgate/qtoolkit/redis v1.5.65
 	github.com/wordgate/qtoolkit/tenant v1.5.65
+	golang.org/x/crypto v0.58.0
 	gorm.io/gorm v1.31.2
 )
 
@@ -79,7 +80,6 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/arch v0.32.0 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

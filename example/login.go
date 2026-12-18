@@ -39,7 +39,7 @@ func signIn(r *gin.Engine, g *gorm.DB) (*auth.Kit, error) {
 
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
 	find, limiter := findAccount(g), auth.NewLimiter(redis.Client())
-	r.POST("/auth/login", kit.PasswordLogin(limiter, find))
+	r.POST("/auth/login", kit.PasswordLogin(limiter, find, storePassword(g)))
 	r.POST("/auth/code", auth.SendCode(codes, find, mailCode("Your login code")))
 	r.POST("/auth/code/login", kit.CodeLogin(codes, find))
 	resets := codes.WithPrefix("password:") // a login code sets no password

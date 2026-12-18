@@ -11,6 +11,8 @@ import (
 	"github.com/wordgate/qtoolkit/api"
 )
 
+const unreadableHash = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CbdRSCdEBsjjJxD+iCs5E"
+
 func TestCheckPassword_RoundTrip(t *testing.T) {
 	h, err := HashPassword("correct horse")
 	require.NoError(t, err)
@@ -72,7 +74,7 @@ func TestCheckPassword_MalformedHashTakesAsLong(t *testing.T) {
 		return ok, err
 	}
 	t.Cleanup(func() { comparePasswordAndHash = orig })
-	_, err := CheckPassword("whatever1", "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+	_, err := CheckPassword("whatever1", unreadableHash)
 	require.Error(t, err)
 	assert.Equal(t, 1, ran)
 }

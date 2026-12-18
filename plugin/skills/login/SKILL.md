@@ -50,6 +50,8 @@ A web app on another origin also needs `auth.trusted_origins: ["https://app.exam
 
 It is the service's own. It needs an ID, the login name (unique), the address, and `PasswordHash string` with `gorm:"size:255;not null"`. Every hash comes from `auth.HashPassword` (8 to 256 characters, otherwise an error for `api.Fail`). On the handle of `db`, a name that is taken fails with `gorm.ErrDuplicatedKey`.
 
+**Users of an older service** keep their passwords: copy their hashes into `PasswordHash` as they are. The kit reads bcrypt (`$2a$`, `$2b$`, `$2y$`) and `$pbkdf2-sha256$...` (go-crypt, passlib), and the first login with the password replaces the hash by an argon2id one through `storePassword`. Do not write code for it, and do not hash or check passwords anywhere else: an old hook that hashes the column on save would hash it twice. The column needs 97 characters or more. A code that was sent before that first login is dead. For a hash of any other kind the user sets a new password by code.
+
 ## 4. login.go
 
 Copy it and change `access.User` to your model.
@@ -96,7 +98,7 @@ func signIn(r *gin.Engine, g *gorm.DB) (*auth.Kit, error) {
 
 	kit.Mount(r) // POST /auth/refresh, POST /auth/logout, GET /.well-known/jwks.json
 	find, limiter := findAccount(g), auth.NewLimiter(redis.Client())
-	r.POST("/auth/login", kit.PasswordLogin(limiter, find))
+	r.POST("/auth/login", kit.PasswordLogin(limiter, find, storePassword(g)))
 	r.POST("/auth/code", auth.SendCode(codes, find, mailCode("Your login code")))
 	r.POST("/auth/code/login", kit.CodeLogin(codes, find))
 	resets := codes.WithPrefix("password:") // a login code sets no password

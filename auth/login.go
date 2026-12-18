@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/alexedwards/argon2id"
 	"github.com/gin-gonic/gin"
 	"github.com/wordgate/qtoolkit/api"
 )
@@ -16,7 +18,8 @@ import (
 // Account is what a service tells the handlers about a user. ID is what goes into the
 // session. Login is the name the user signs in with, as it is stored: limits count on
 // it. It may be an e-mail address or not. Email is where codes are mailed to; without
-// one the account gets no codes. PasswordHash is an argon2id hash, empty for no password.
+// one the account gets no codes. PasswordHash is what HashPassword returned, or a hash of
+// an older service that CheckPassword can read, empty for no password.
 type Account struct{ ID, Login, Email, PasswordHash string }
 
 // FindAccount looks a user up by the login that was typed, as the service's database
@@ -58,9 +61,10 @@ func begin(c *gin.Context, in any) bool {
 // read the body; look the account up; count the attempt on the stored login (the
 // typed one when there is no account); check the password, against an empty hash
 // for a missing account so that it takes as long; clear the account+IP counter;
-// start the session. A browser asks for cookies with ?cookies=1, an app gets the
-// tokens in the body. See the README for what each step is for.
-func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc {
+// start the session; replace a hash of an older service by an argon2id hash, with
+// store. A browser asks for cookies with ?cookies=1, an app gets the tokens in the
+// body. See the README for what each step is for.
+func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount, store StorePassword) gin.HandlerFunc {
 	refused := api.NewError(http.StatusUnauthorized, "wrong login or password")
 	return func(c *gin.Context) {
 		var in struct {
@@ -82,42 +86,70 @@ func (k *Kit) PasswordLogin(limiter *Limiter, find FindAccount) gin.HandlerFunc 
 		}
 		ok, err := CheckPassword(in.Password, a.PasswordHash)
 		if err != nil { // the account has a hash of another kind: say so here, not to the client
-			slog.ErrorContext(ctx, "auth: the stored password hash is not an argon2id hash", "account", a.ID)
+			slog.ErrorContext(ctx, "auth: the stored password hash cannot be read", "account", a.ID)
 		}
 		if err != nil || !ok {
 			api.Fail(c, refused)
 			return
 		}
 		_ = limiter.Succeeded(ctx, a.Login, ip)
-		k.start(c, find, in.Login, a, refused)
+		tokens, err := k.start(ctx, find, in.Login, a, refused, func(now Account) bool { return stillOpens(in.Password, a, now) })
+		if err != nil {
+			api.Fail(c, err)
+			return
+		}
+		if outdated(in.Password, a.PasswordHash) {
+			replaceOldHash(ctx, store, a, in.Password)
+		}
+		k.answer(c, tokens)
 	}
 }
 
-// start starts the session and answers: cookies for ?cookies=1, else the tokens in
-// the body. The password or the address may have changed while it was being checked. A
-// change stores the new value and then ends the sessions: a session of the old one that
-// was started before RevokeUser is ended by it, and one started after it sees the new
-// value in stillSame, before anything leaves the server. The answer is then refused.
-func (k *Kit) start(c *gin.Context, find FindAccount, login string, a Account, refused error) {
-	ctx := c.Request.Context()
-	tokens, err := k.Login(ctx, a.ID)
+// stillOpens reports whether pw, which opened the account as it was, opens it now. The
+// hash may have changed all the same: another login of the user replaced an old one.
+// That the format is a new one says nothing, it is so after a change of the password too.
+func stillOpens(pw string, was, now Account) bool {
+	hash := now.PasswordHash
+	now.PasswordHash = was.PasswordHash
+	if now != was {
+		return false
+	}
+	if hash == was.PasswordHash {
+		return true
+	}
+	ok, _ := CheckPassword(pw, hash)
+	return ok
+}
+
+// replaceOldHash stores an argon2id hash of pw, which opened the account as it was. It
+// keeps a password of less than 8 characters: that rule is for choosing one. store
+// refuses when the password changed meanwhile. If it fails the login is good all the
+// same, and the next one tries again.
+func replaceOldHash(ctx context.Context, store StorePassword, was Account, pw string) {
+	hash, err := argon2id.CreateHash(pw, passwordParams)
 	if err == nil {
-		err = k.stillSame(ctx, find, login, a, tokens, refused)
+		_, err = store(ctx, was, hash)
 	}
 	if err != nil {
-		api.Fail(c, err)
-		return
+		slog.ErrorContext(ctx, "auth: replacing an old password hash failed", "account", was.ID,
+			"err", redact(err.Error(), was.Email, was.Login, was.PasswordHash, hash))
 	}
-	k.answer(c, tokens)
 }
 
-// stillSame reads the account again after Login and ends the new session unless
-// everything about it is the same. It returns refused when it is not and the error of
-// find, or of ending the session, when that fails.
-func (k *Kit) stillSame(ctx context.Context, find FindAccount, login string, was Account, tokens Tokens, refused error) error {
+// start starts the session. The password or the address may have changed while it was
+// being checked. A change stores the new value and then ends the sessions: a session of
+// the old one that was started before RevokeUser is ended by it, and one started after it
+// sees the new value here, before anything leaves the server. So start reads the account
+// again after Login and ends the new session unless same accepts what it finds. It
+// returns refused then, and the error of find, or of ending the session, when that fails.
+func (k *Kit) start(ctx context.Context, find FindAccount, login string, a Account, refused error, same func(now Account) bool) (Tokens, error) {
+	tokens, err := k.Login(ctx, a.ID)
+	if err != nil {
+		return Tokens{}, err
+	}
 	now, ok, err := find.find(ctx, login)
-	if err == nil && ok && now == was {
-		return nil
+	if err == nil && ok && same(now) {
+		return tokens, nil
 	}
 	p, verr := k.Verify(ctx, tokens.AccessToken)
 	if verr == nil {
@@ -125,11 +157,11 @@ func (k *Kit) stillSame(ctx context.Context, find FindAccount, login string, was
 	}
 	switch {
 	case verr != nil:
-		return verr
+		return Tokens{}, verr
 	case err != nil:
-		return err
+		return Tokens{}, err
 	}
-	return refused
+	return Tokens{}, refused
 }
 
 // checkCode looks the account up and checks the code for it. A missing account, or one
@@ -168,12 +200,17 @@ func (k *Kit) CodeLogin(codes *Codes, find FindAccount) gin.HandlerFunc {
 			api.Fail(c, err)
 			return
 		}
-		k.start(c, find, in.Login, a, errInvalidCode())
+		tokens, err := k.start(c.Request.Context(), find, in.Login, a, errInvalidCode(), func(now Account) bool { return now == a })
+		if err != nil {
+			api.Fail(c, err)
+			return
+		}
+		k.answer(c, tokens)
 	}
 }
 
-// StorePassword stores the hash of a new password, but only if the account is still
-// what it was, in one statement:
+// StorePassword stores a password hash, of a new password or instead of an old hash, but
+// only if the account is still what it was, in one statement:
 //
 //	UPDATE users SET password_hash = ? WHERE id = ? AND login = ? AND email = ? AND password_hash = ?
 //
@@ -293,9 +330,12 @@ func SendInBackground(ctx context.Context, send func(ctx context.Context) error,
 }
 
 // redact replaces each secret in s, whatever the ASCII case, with "[redacted]". Mail
-// servers repeat the address in their errors, and a template error may hold the code.
+// servers repeat the address in their errors, and a template error may hold the code. The
+// longest goes first: a short login inside a hash would break it up, and the rest of the
+// hash would stay.
 func redact(s string, secrets ...string) string {
-	for _, secret := range secrets {
+	byLength := slices.SortedFunc(slices.Values(secrets), func(a, b string) int { return len(b) - len(a) })
+	for _, secret := range byLength {
 		if secret == "" {
 			continue
 		}

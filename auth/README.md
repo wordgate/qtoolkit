@@ -53,7 +53,7 @@ store := func(ctx context.Context, was auth.Account, hash string) (bool, error) 
 }
 
 limiter, codes := auth.NewLimiter(rdb), mustCodes(auth.NewCodes(rdb)) // codes needs auth.code_secret; mustCodes: your own error handling
-r.POST("/auth/login", kit.PasswordLogin(limiter, find))                // {"login", "password"}
+r.POST("/auth/login", kit.PasswordLogin(limiter, find, store))         // {"login", "password"}
 r.POST("/auth/code", auth.SendCode(codes, find, mailCode))             // {"login"}
 r.POST("/auth/code/login", kit.CodeLogin(codes, find))                 // {"login", "code"}
 
@@ -62,6 +62,8 @@ r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode))   // {"logi
 r.POST("/auth/password", kit.SetPassword(resets, find, store))         // {"login", "code", "password"}
 r.SetTrustedProxies(nil)                                               // see below
 ```
+
+`store` is also what `PasswordLogin` replaces a hash of an older service with: see "Users of an older service".
 
 `Login` is the name that the user signs in with, as it is stored: an e-mail address (then set `Login` and `Email` to
 the same), a user name, a phone number. Limits count on it, so it must be unique. `Email` is where codes go; several
@@ -116,10 +118,12 @@ then all users share one counter: check what it returns first.
    missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
    `CodeLogin` checks and then answers 422 even when the code is right (a sign-up code may exist for that address).
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
-   password; the same 401 or 422 either way.
+   password; the same 401 or 422 either way. Every refusal of `CheckPassword` takes at least 250 ms.
 5. `Limiter.Succeeded` clears only the account+IP counter, so a stolen password cannot reset the others.
 6. `Login`, then **look the account up again**: if it is gone, or anything about it differs, or the lookup
-   fails, end the new session and answer 401 or 422 (500 for the failed lookup), with no token or cookie sent. A change of
+   fails, end the new session and answer 401 or 422 (500 for the failed lookup), with no token or cookie sent. One
+   difference is allowed after a password: another hash that the typed password matches too, because another login of
+   the user may have replaced an old one. A change of
    the password or the address between the first lookup and `Login` would otherwise leave a session of the old one, as
    long as the change ends the sessions after it stored the new value (see "Changing a password";
    `spec/PasswordChange.tla`). So `find` must read the primary database, not a replica. Then `SetCookies` or the body,
@@ -176,6 +180,40 @@ func changePassword(ctx context.Context, userID, newPassword string) error {
 
 An error from `RevokeUser` means that the old sessions are still alive, so never ignore it: report it or try again.
 Call `kit.Login` afterwards if the user should stay signed in on this device.
+
+**Users of an older service** sign in with the password they have. `CheckPassword`, and so `PasswordLogin`, also reads
+
+- bcrypt: `$2a$`, `$2b$`, `$2y$`, any cost;
+- PBKDF2 with SHA-256 as go-crypt and passlib write it: `$pbkdf2-sha256$<rounds>$<salt>$<key>`.
+
+`find` returns such a hash as it is stored. After a login that succeeded, `PasswordLogin` stores an argon2id hash of the
+same password in its place, with `store`. There is nothing to switch on and nothing to migrate beforehand.
+
+- The column must hold 97 characters; `varchar(255)` is a good size. Check that first: a database that cuts off what does
+  not fit would lock the user out.
+- Only `PasswordLogin` replaces hashes. A route of your own that calls `CheckPassword` lets these users in, but they keep the
+  old hash.
+- If storing fails, the login succeeds all the same, the error is logged, and the next login tries again.
+- A password set meanwhile is never overwritten, because `store` compares the old hash in its `UPDATE`
+  (`spec/PasswordChange.tla`).
+- A password shorter than 8 characters goes on working and gets its new hash too. The length is a rule for choosing one.
+- bcrypt reads 72 bytes and ignores the rest. With 72 bytes or more nobody can tell whether the whole password was typed
+  right, so such a hash stays as it is, and goes on working. The same goes for a login with a NUL character in the
+  password: both old formats take "abc12" and some longer spellings with a NUL for one password.
+- **The codes sent before it are dead.** A code is for one password hash, so the one login that replaces the hash ends every
+  code the account has been sent, for signing in, for a new password and for a new address (below), also one that is being
+  used at that moment: a 422, and the user asks for another. This happens once per account.
+- Whoever does not sign in with the password keeps the old hash. Count what is left with
+  `password_hash <> '' AND password_hash NOT LIKE '$argon2id$%'`.
+- A hash of any other kind is a 401 for the user and an error in the log. A new password by code replaces that one too.
+
+**What the time tells.** bcrypt and PBKDF2 take longer than argon2id: 53 and 50 ms against 20 ms on our test server
+(cost 10; 310,000 rounds). A quick refusal would mean "no account" and a slow one "an account with an old hash". So every
+refusal waits until 250 ms have passed, without using the processor, and then all of them take 250 to 251 ms. A login that
+succeeds does not wait. The difference shows again where one check takes longer than that: on a busy server (with 16
+checks at once on 4 cores, half of those of a PBKDF2 hash took 299 ms or more, and half of those without an account 253) or
+with a bcrypt cost of 13 or more. The limits (100 attempts from an IP in 15 minutes) keep that slow to use, and an account
+with an argon2id hash and no account at all take the same work in any case.
 
 **Changing the e-mail address.** There is no handler for it, because services differ in what else has to change with it.
 These rules hold for all of them. `u` is the user of the session, read from the primary database in both steps:
@@ -313,10 +351,10 @@ leaves out. Change the model with the code, then run both commands.
 | Model | What it checks |
 |---|---|
 | `spec/RefreshSession` | No refresh succeeds after a revoke. A used token that arrives later than the window ends the session; one that arrives in time gets a working token, even if it waits for the lock. A token is used for the first time once. |
-| `spec/PasswordReset` | A code sets a password only while the account is the one it was mailed for: not after its address or password changed, so once. Afterwards no session of the old account is live, also one whose login was still running, unless ending the sessions failed, and then the answer is an error. |
+| `spec/PasswordReset` | A code sets a password only while the account is the one it was mailed for: not after its address or password changed, so once. Afterwards no session of the old account is live, also one whose login was still running, unless ending the sessions failed, and then the answer is an error. A login that replaces an old hash never overwrites the new password. |
 | `spec/CodeLimits` | Whatever one address does, the daily limit of an account never refuses a check of its user from another address. |
 | `spec/EmailCode` | A code gets at most 5 wrong answers, however often it is issued again. An expired, killed, replaced or used-up code is never accepted, and a live one is never refused. `Issue` never returns a dead code. |
-| `spec/PasswordChange` | Once a password change and a login that overlapped it are both over, no session of the old password is live. Tokens leave only if the account was the same before and after `Login`. |
+| `spec/PasswordChange` | Once a password change and the logins that overlapped it are over, no session of the old password is live. Tokens leave only if the password still opens the account after `Login`. A login that replaces an old hash never overwrites a new password, and neither it nor a failure to store it makes a right password fail, for itself or for another login at the same time. |
 | `spec/KeyRotation` | During the three deployments of a key rotation, a token that has not expired verifies on every instance. |
 
 ```sh
