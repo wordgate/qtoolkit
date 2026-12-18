@@ -44,9 +44,3 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	google.golang.org/protobuf v1.36.10 // indirect
 )
-
-replace (
-	github.com/wordgate/qtoolkit/api => ../../../../api
-	github.com/wordgate/qtoolkit/crud => ../../../../crud
-	github.com/wordgate/qtoolkit/tenant => ../../../../tenant
-)

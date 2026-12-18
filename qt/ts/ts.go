@@ -76,6 +76,9 @@ func Write(w io.Writer, dir string, patterns ...string) error {
 	if err != nil {
 		return err
 	}
+	if len(pkgs) == 0 { // go list failed before it found a package, as when go.mod needs an update
+		return fmt.Errorf("no package: run go list %s in %s", strings.Join(patterns, " "), dir)
+	}
 	var errs []error
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
 		for _, e := range p.Errors {

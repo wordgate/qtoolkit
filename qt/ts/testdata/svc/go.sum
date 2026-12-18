@@ -77,6 +77,12 @@ github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS
 github.com/twitchyliquid64/golang-asm v0.15.1/go.mod h1:a1lVb/DtPvCB8fslRZhAngC2+aY1QWCk3Cedj/Gdt08=
 github.com/ugorji/go/codec v1.3.1 h1:waO7eEiFDwidsBN6agj1vJQ4AG7lh2yqXyOXqhgQuyY=
 github.com/ugorji/go/codec v1.3.1/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
+github.com/wordgate/qtoolkit/api v1.5.66 h1:VLzk3Ql4nAYE77Ypbf510Xi9qzJJzGB8P3ncVDJZQfU=
+github.com/wordgate/qtoolkit/api v1.5.66/go.mod h1:TZDCTXt0VY0oguy7/69bLavOTkfCFPtV4XdS3QrYyEk=
+github.com/wordgate/qtoolkit/crud v1.5.66 h1:Z/6tBzc3JDuq/qMWENfzAx4kTOtRIu/jUwuifTX63OE=
+github.com/wordgate/qtoolkit/crud v1.5.66/go.mod h1:WXjWy3PuPh5Y6ku0gWwUmIAglQQcQBIHPR/d12NT8jE=
+github.com/wordgate/qtoolkit/tenant v1.5.60 h1:TfMb6z6aBbAwuL6GTZopp6NrT71gnoiDJKMKEqypWdI=
+github.com/wordgate/qtoolkit/tenant v1.5.60/go.mod h1:hBe+d2cuZHGr5DGDQTiwQEfMzZJ4CYl1fzxAh5HWVBo=
 go.mongodb.org/mongo-driver/v2 v2.5.0 h1:yXUhImUjjAInNcpTcAlPHiT7bIXhshCTL3jVBkF3xaE=
 go.mongodb.org/mongo-driver/v2 v2.5.0/go.mod h1:yOI9kBsufol30iFsl1slpdq1I0eHPzybRWdyYUs8K/0=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=

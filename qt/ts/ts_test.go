@@ -42,6 +42,15 @@ func TestWrite_Refuses(t *testing.T) {
 	}
 }
 
+// go list prints only "updates to go.mod needed" and no package: that is an
+// error, not an empty file.
+func TestWrite_GoModNeedsUpdate(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	var out bytes.Buffer
+	assert.ErrorContains(t, ts.Write(&out, "testdata/untidy", "."), "no package: run go list . in testdata/untidy")
+	assert.Empty(t, out.String())
+}
+
 func TestWrite_DoesNotCompile(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	assert.ErrorContains(t, ts.Write(&bytes.Buffer{}, "testdata/svc", "./missing"), "missing")
