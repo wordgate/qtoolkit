@@ -16,13 +16,13 @@ import (
 // passwordCode mails ann a code for a new password and returns it.
 func (l *loginEnv) passwordCode(t *testing.T) string {
 	t.Helper()
-	w := l.post("/auth/password/code", `{"login":"ann@example.com"}`)
+	w := l.post("/auth/password/code", `{"email":"ann@example.com"}`)
 	require.Equal(t, 200, w.Code, w.Body.String())
 	return l.mailed(t).code
 }
 
 func (l *loginEnv) setPassword(code, pw string, header ...string) *httptest.ResponseRecorder {
-	return l.post("/auth/password", fmt.Sprintf(`{"login":"ann@example.com","code":%q,"password":%q}`, code, pw), header...)
+	return l.post("/auth/password", fmt.Sprintf(`{"email":"ann@example.com","code":%q,"password":%q}`, code, pw), header...)
 }
 
 func TestSetPassword(t *testing.T) {
@@ -82,7 +82,7 @@ func TestSetPassword_RefusalsLookAlike(t *testing.T) {
 		was := l.account
 		code := l.passwordCode(t)
 		wrong := l.setPassword(wrongCode(code), "the new one")
-		none := l.post("/auth/password", `{"login":"nobody@example.com","code":"123456","password":"the new one"}`)
+		none := l.post("/auth/password", `{"email":"nobody@example.com","code":"123456","password":"the new one"}`)
 		assert.Equal(t, 422, wrong.Code)
 		assert.Equal(t, wrong.Code, none.Code)
 		assert.Equal(t, wrong.Body.String(), none.Body.String())
@@ -96,23 +96,21 @@ func TestSetPassword_RefusalsLookAlike(t *testing.T) {
 func TestCodesOfAnAccountDieWhenItChanges(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		for name, change := range map[string]func(a *Account){
-			"address":  func(a *Account) { a.Email = "new@example.com" },
+			"address":  func(a *Account) { a.Identity.Value = "new@example.com" },
 			"password": func(a *Account) { a.PasswordHash += "x" },
 			// argon2id hashes are base64: two that differ in case are two passwords
 			"case of the hash": func(a *Account) { a.PasswordHash = strings.ToUpper(a.PasswordHash) },
 			"user":             func(a *Account) { a.ID = "8" },
-			"login":            func(a *Account) { a.Login = "ann.renamed" },
-			"no address":       func(a *Account) { a.Email = "" },
 		} {
 			t.Run(name, func(t *testing.T) {
 				l := newLoginEnv(t, e)
-				require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+				require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 				login, password := l.mailed(t).code, l.passwordCode(t)
 				was := l.account
 				change(&l.account)
 				changed := l.account
 
-				w := l.post("/auth/code/login", `{"login":"ann@example.com","code":"`+login+`"}`)
+				w := l.post("/auth/code/login", `{"email":"ann@example.com","code":"`+login+`"}`)
 				assert.Equal(t, 422, w.Code, w.Body.String())
 				assert.Equal(t, 0, l.live())
 				w = l.setPassword(password, "the new one")
@@ -131,7 +129,7 @@ func TestCodesOfAnAccountDieWhenItChanges(t *testing.T) {
 func TestSetPassword_ALoginCodeSetsNoPassword(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		assert.Equal(t, 422, l.setPassword(l.mailed(t).code, "the new one").Code)
 	})
 }
@@ -143,7 +141,7 @@ func TestSetPassword_AChangeMeanwhileWins(t *testing.T) {
 		code := l.passwordCode(t)
 		l.storeFn = func(next StorePassword) StorePassword {
 			return func(ctx context.Context, was Account, hash string) (bool, error) {
-				l.account.Email = "new@example.com"
+				l.account.Identity.Value = "new@example.com"
 				return next(ctx, was, hash)
 			}
 		}
@@ -206,7 +204,7 @@ func TestSetPassword_FinishesWithoutTheClient(t *testing.T) {
 		}
 		l.kit.store = ctxStore{l.store}
 		q := httptest.NewRequest("POST", "http://example.com/auth/password",
-			strings.NewReader(fmt.Sprintf(`{"login":%q,"code":%q,"password":"the new one"}`, l.email, code))).WithContext(ctx)
+			strings.NewReader(fmt.Sprintf(`{"email":%q,"code":%q,"password":"the new one"}`, l.email, code))).WithContext(ctx)
 		q.RemoteAddr = l.ip + ":1234"
 		w := httptest.NewRecorder()
 		l.r.ServeHTTP(w, q)
@@ -262,50 +260,6 @@ func TestSetPassword_FailuresAreNoSuccess(t *testing.T) {
 			assert.Equal(t, 503, w.Code)
 			assert.NotContains(t, w.Body.String(), "secret detail")
 		})
-	})
-}
-
-// The login name need not be an address. Limits count on it, mail goes to the address.
-func TestLoginNameThatIsNoAddress(t *testing.T) {
-	forEachRedis(t, func(t *testing.T, e redisEnv) {
-		l := newLoginEnv(t, e)
-		l.account.Login = uniq("ann.smith")
-		l.account.Email = "shared@example.com"
-		require.Equal(t, 200, l.password("ann@example.com", "the right one").Code)
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
-		m := l.mailed(t)
-		assert.Equal(t, "shared@example.com", m.to)
-		assert.Equal(t, 200, l.post("/auth/code/login", `{"login":"ann@example.com","code":"`+m.code+`"}`).Code)
-		assert.Equal(t, 200, l.setPassword(l.passwordCode(t), "the new one").Code)
-		// nine more of the ten: the first login above cleared the counter
-		for range limitAccountIP {
-			require.NoError(t, l.limiter.Attempt(context.Background(), l.account.Login, l.ip))
-		}
-		assert.Equal(t, 429, l.password("ann@example.com", "the new one").Code, "counted on the stored login")
-	})
-}
-
-// An account without an address signs in with its password and gets no codes; asking
-// for one does not tell.
-func TestAccountWithoutAnAddress(t *testing.T) {
-	forEachRedis(t, func(t *testing.T, e redisEnv) {
-		l := newLoginEnv(t, e)
-		l.account.Email = ""
-		require.Equal(t, 200, l.password("ann@example.com", "the right one").Code)
-		have := l.post("/auth/code", `{"login":"ann@example.com"}`)
-		none := l.post("/auth/code", `{"login":"nobody@example.com"}`)
-		assert.Equal(t, 200, have.Code)
-		assert.Equal(t, none.Body.String(), have.Body.String())
-		time.Sleep(50 * time.Millisecond)
-		assert.Empty(t, l.mails)
-
-		// even the code that was made up for it opens nothing
-		_, rec := l.codes.slot(l.account)
-		nonce, err := l.codes.read(context.Background(), rec)
-		require.NoError(t, err)
-		require.NotEmpty(t, nonce)
-		w := l.post("/auth/code/login", `{"login":"ann@example.com","code":"`+l.codes.code(rec, nonce)+`"}`)
-		assert.Equal(t, 422, w.Code, w.Body.String())
 	})
 }
 

@@ -39,7 +39,7 @@ func TestReview_CustomLoginRouteAcceptsAnotherSite(t *testing.T) {
 		}
 	})
 
-	form := url.Values{"login": {"attacker@evil.example"}, "password": {"attacker's own"}}
+	form := url.Values{"email": {"attacker@evil.example"}, "password": {"attacker's own"}}
 	q := httptest.NewRequest("POST", "http://example.com/login/password", strings.NewReader(form.Encode()))
 	q.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	q.Header.Set("Origin", "https://evil.example")

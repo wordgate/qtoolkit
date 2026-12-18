@@ -5,7 +5,7 @@
    Source: auth/login.go, PasswordLogin, CodeLogin, start, stillOpens, replaceOldHash;
    auth/password.go, CheckPassword and outdated; the order that auth/README.md asks of a
    password change: store the new hash, then Kit.RevokeUser (auth/session.go,
-   RevokeUser). Source read at 3b43ca0. SetPassword itself is in PasswordReset.tla.
+   RevokeUser). Source read at bba6a3d, with the identities change of the commit after it. SetPassword itself is in PasswordReset.tla.
 
    The login reads the hash (find) and checks the password, starts the session
    (Kit.Login), then reads the account again (find). When the hash is another one, it

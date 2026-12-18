@@ -19,8 +19,8 @@ func TestReview_ALoginAtOneBrandClearsTheLimitOfAnother(t *testing.T) {
 		require.NoError(t, r.SetTrustedProxies(nil))
 		hash, err := HashPassword("the attacker's")
 		require.NoError(t, err)
-		r.POST("/auth/login", kit.PasswordLogin(NewLimiter(e.rdb).WithPrefix("brand-b:"), func(context.Context, string) (*Account, error) {
-			return &Account{ID: "99", Login: a.email, Email: a.email, PasswordHash: hash}, nil
+		r.POST("/auth/login", kit.PasswordLogin(NewLimiter(e.rdb).WithPrefix("brand-b:"), func(context.Context, Identity) (*Account, error) {
+			return &Account{ID: "99", Identity: Identity{Email, a.email}, PasswordHash: hash}, nil
 		}, nil))
 		b := &loginEnv{r: r, ip: a.ip, local: a.local, email: a.email}
 

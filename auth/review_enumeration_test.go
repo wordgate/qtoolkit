@@ -21,18 +21,18 @@ func TestReview_OneRequestTellsWhetherAnAccountExists(t *testing.T) {
 		r := gin.New()
 		require.NoError(t, r.SetTrustedProxies(nil))
 		mails := make(chan mailed, 100)
-		r.POST("/auth/code", SendCode(l.codes, func(_ context.Context, login string) (*Account, error) {
-			if login == own || login == l.email {
-				return &Account{ID: login, Login: login, Email: login}, nil
+		r.POST("/auth/code", SendCode(l.codes, func(_ context.Context, id Identity) (*Account, error) {
+			if id.Value == own || id.Value == l.email {
+				return &Account{ID: id.Value, Identity: id}, nil
 			}
 			return nil, nil
-		}, func(_ context.Context, to Account, code string) error { mails <- mailed{to.Email, code}; return nil }))
+		}, func(_ context.Context, to Account, code string) error { mails <- mailed{to.Identity.Value, code}; return nil }))
 		l.r = r
 		for range issuePerIP {
-			l.post("/auth/code", `{"login":"`+own+`"}`)
+			l.post("/auth/code", `{"email":"`+own+`"}`)
 		}
-		have := l.post("/auth/code", `{"login":"ann@example.com"}`)
-		none := l.post("/auth/code", `{"login":"`+uniq("nobody")+`@example.com"}`)
+		have := l.post("/auth/code", `{"email":"ann@example.com"}`)
+		none := l.post("/auth/code", `{"email":"`+uniq("nobody")+`@example.com"}`)
 		assert.Equal(t, none.Code, have.Code, "the first request for ann and the first for nobody")
 		assert.Equal(t, none.Body.String(), have.Body.String())
 	})
@@ -48,8 +48,8 @@ func TestReview_RedisDownTellsWhetherAnAccountExists(t *testing.T) {
 		l := newLoginEnv(t, e)
 		e.kill()
 		for _, path := range []string{"/auth/login", "/auth/code", "/auth/code/login", "/auth/password"} {
-			have := l.post(path, `{"login":"ann@example.com","password":"long enough","code":"123456"}`)
-			none := l.post(path, `{"login":"nobody@example.com","password":"long enough","code":"123456"}`)
+			have := l.post(path, `{"email":"ann@example.com","password":"long enough","code":"123456"}`)
+			none := l.post(path, `{"email":"nobody@example.com","password":"long enough","code":"123456"}`)
 			assert.Equal(t, none.Code, have.Code, path)
 		}
 	})

@@ -35,51 +35,56 @@ ways, and one for setting a new password with a code, so that a service does not
 supplies one function that finds an account, and, for codes, one that mails:
 
 ```go
-find := func(ctx context.Context, login string) (*auth.Account, error) {
-	u, err := users.ByLogin(ctx, login) // as your database matches it; nil, nil when there is none
+find := func(ctx context.Context, id auth.Identity) (*auth.Account, error) {
+	u, stored, err := users.ByIdentity(ctx, id) // as your database matches it; nil, nil when nobody holds it
 	if err != nil || u == nil {
 		return nil, err
 	}
-	return &auth.Account{ID: u.ID, Login: u.Login, Email: u.Email, PasswordHash: u.PasswordHash}, nil // ID and Login are required
+	return &auth.Account{ID: u.ID, Identity: stored, PasswordHash: u.PasswordHash}, nil // the identity as stored
 }
 mailCode := func(ctx context.Context, to auth.Account, code string) error {
-	return mail.Send(ctx, &mail.Message{To: to.Email, Subject: "Your code", Body: code})
+	return mail.Send(ctx, &mail.Message{To: to.Identity.Value, Subject: "Your code", Body: code})
 }
 store := func(ctx context.Context, was auth.Account, hash string) (bool, error) { // only if the account is still the same
-	res := db.WithContext(ctx).Model(&User{}).
-		Where("id = ? AND login = ? AND email = ? AND password_hash = ?", was.ID, was.Login, was.Email, was.PasswordHash).
-		Update("password_hash", hash)
+	res := db.WithContext(ctx).Exec(`UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?
+		AND EXISTS (SELECT 1 FROM identities WHERE account_id = users.id AND type = ? AND value = ?)`,
+		hash, was.ID, was.PasswordHash, was.Identity.Type, was.Identity.Value)
 	return res.RowsAffected == 1, res.Error
 }
 
 limiter, codes := auth.NewLimiter(rdb), mustCodes(auth.NewCodes(rdb)) // codes needs auth.code_secret; mustCodes: your own error handling
-r.POST("/auth/login", kit.PasswordLogin(limiter, find, store))         // {"login", "password"}
-r.POST("/auth/code", auth.SendCode(codes, find, mailCode))             // {"login"}
-r.POST("/auth/code/login", kit.CodeLogin(codes, find))                 // {"login", "code"}
+r.POST("/auth/login", kit.PasswordLogin(limiter, find, store))         // {"email", "password"}
+r.POST("/auth/code", auth.SendCode(codes, find, mailCode))             // {"email"}
+r.POST("/auth/code/login", kit.CodeLogin(codes, find))                 // {"email", "code"}
 
 resets := codes.WithPrefix("password:")                                // a login code sets no password
-r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode))   // {"login"}
-r.POST("/auth/password", kit.SetPassword(resets, find, store))         // {"login", "code", "password"}
+r.POST("/auth/password/code", auth.SendCode(resets, find, mailCode))   // {"email"}
+r.POST("/auth/password", kit.SetPassword(resets, find, store))         // {"email", "code", "password"}
 r.SetTrustedProxies(nil)                                               // see below
 ```
 
 `store` is also what `PasswordLogin` replaces a hash of an older service with: see "Users of an older service".
 
-`Login` is the name that the user signs in with, as it is stored: an e-mail address (then set `Login` and `Email` to
-the same), a user name, a phone number. Limits count on it, so it must be unique. `Email` is where codes go; several
-accounts may share one, and an account without one gets no codes and cannot use any.
+**Identities.** A person signs in by an `Identity{Type, Value}`: an e-mail address (`auth.Email`) or the subject a
+provider gives (`"google"`, `"microsoft"`, `"github"`, any other). An account holds any number of them, and each one
+belongs to one account only: keep them in a table of their own with a unique key on `(type, value)`. A school's
+address is then one identity among others, and the account stays with the person when the school takes the address
+back. The handlers sign in by e-mail: they ask `find` for `Identity{auth.Email, <what was typed>}` and mail codes to
+the address that `find` returns, as it is stored. The limits count on the account's ID, so that another address of the
+same account gives no more guesses. See "Adding and removing an identity" and "Signing in with a provider".
 
 Nothing is mounted for you and there is no user store: sign-up, changing a password and a second factor stay with
 the service. A browser asks for cookies with `?cookies=1`, an app gets `{accessToken, refreshToken, expiresIn}` in
-the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account
-with an empty `ID` or `Login` is a 500, never a login. Several brands: give each its own `codes.WithPrefix("brand:")`
-and `limiter.WithPrefix("brand:")` and the same login gets separate codes and separate limits per account. The limits
+the body. A body is JSON, at most 1 MiB, validated by `api.Bind`. Answers carry `Cache-Control: no-store`. An account with an empty `ID`, or with another identity than an address, is a 500, never a login. Several brands: give
+each its own `codes.WithPrefix("brand:")` and `limiter.WithPrefix("brand:")` and the same account gets separate codes and
+separate limits per brand. The limits
 per IP stay shared by all brands. A prefix counts exactly as given (`"Brand:"` and `"brand:"` are two brands); the
 typed account is folded first, so no prefix and account together can make the key of another pair. A purpose, such as
 setting a password, is a prefix too.
 
-**A code is for the account as it was when the code was sent.** When the address, the password hash, the login or the
-ID changes, every code sent before is dead, for signing in and for a new password. `SetPassword` ends all sessions of the
+**A code is for the account and the address as they were when the code was sent.** When the account no longer holds the
+address (it was removed, or another account holds it now) or the password hash changes, every code sent before is dead,
+for signing in and for a new password. A code sent to one address of an account opens nothing by another. `SetPassword` ends all sessions of the
 user and starts none. It answers a password that is too short or too long before it looks at the code, so the code is
 not spent on it. `store` must compare and write in one statement: two requests with the same code, or a change of the
 address in between, then store one password or none. After a 500 or 503 the password may be stored and
@@ -87,7 +92,7 @@ old sessions may be alive: the user has to set it once more, with a new code.
 
 `SendCode` answers at once and mails with `SendInBackground`: a context that outlives the request and a 30 second
 limit, which the function that mails must respect. An error or a panic is logged with `slog`, so set up your handler;
-where the address, the login or the code appears literally in the text, in any ASCII case, it becomes `[redacted]`. Use
+where the address or the code appears literally in the text, in any ASCII case, it becomes `[redacted]`. Use
 it for the mails that the service sends itself, such as an invitation, with whatever must not reach the log:
 
 ```go
@@ -112,10 +117,10 @@ then all users share one counter: check what it returns first.
    up the visitor's limits through their own browser, and, with the right credentials, sign them in to the attacker's
    account. `SetCookies` makes the same check at the end, as a safety net.
 2. Read a size-limited JSON body (Gin's `ShouldBindJSON` has no limit and does not insist on a JSON content type).
-3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **stored** login and mail to the **stored**
-   address, not to what was typed. The kit folds only ASCII case and spaces; a database collation folds more (`é` =
-   `e`), and with the typed address someone who owns a look-alike domain would get a code by mail for the real user. A
-   missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
+3. Look the user up, then count (`Limiter.Attempt`, `Codes`) on the **account**, whichever of its addresses was typed,
+   and mail to the address as **stored**, not as typed. A database collation folds more than case (`é` = `e`), and with
+   the typed address someone who owns a look-alike domain would get a code by mail for the real user. A code is good
+   only with the address it went to. A missing account takes the same path, counted by what was typed: `SendCode` issues a code and throws it away, and
    `CodeLogin` checks and then answers 422 even when the code is right (a sign-up code may exist for that address).
 4. Check before answering: `CheckPassword` against an empty hash for a missing account, so that it takes as long as a wrong
    password; the same 401 or 422 either way. Every refusal of `CheckPassword` takes at least 250 ms.
@@ -124,7 +129,7 @@ then all users share one counter: check what it returns first.
    fails, end the new session and answer 401 or 422 (500 for the failed lookup), with no token or cookie sent. One
    difference is allowed after a password: another hash that the typed password matches too, because another login of
    the user may have replaced an old one. A change of
-   the password or the address between the first lookup and `Login` would otherwise leave a session of the old one, as
+   the password, or an address removed, between the first lookup and `Login` would otherwise leave a session of the old one, as
    long as the change ends the sessions after it stored the new value (see "Changing a password";
    `spec/PasswordChange.tla`). So `find` must read the primary database, not a replica. Then `SetCookies` or the body,
    with `Cache-Control: no-store`.
@@ -147,8 +152,10 @@ other flows. These codes belong to the name they were issued for, not to an acco
   a random nonce, not the code, so a redis dump gives no codes.
 - **What a 429 tells.** An address with an account and one without answer the same: both count, with the same
   limits, in redis, and `SendCode`, `CodeLogin` and `SetPassword` give the same 200, 422, 429 or 503. The one
-  difference is that spellings your database treats as one account share a counter, and spellings of a missing account
-  do not.
+  difference is that the addresses of one account, and the spellings your database treats as one, share a counter,
+  while those of a missing account do not: whoever knows two addresses can find out that they are of one account by
+  using up the limits of one. Counting per address instead would give a password guesser as many tries as the account
+  has addresses.
 - Limits: 5 issues per account and 20 per IP an hour; 10 checks per account and IP a day, 60 per IP an hour, 30 per
   account a day.
 - Limits are counted in order and a request that one of them refuses is not counted by the ones after it: for codes
@@ -201,7 +208,7 @@ same password in its place, with `store`. There is nothing to switch on and noth
   right, so such a hash stays as it is, and goes on working. The same goes for a login with a NUL character in the
   password: both old formats take "abc12" and some longer spellings with a NUL for one password.
 - **The codes sent before it are dead.** A code is for one password hash, so the one login that replaces the hash ends every
-  code the account has been sent, for signing in, for a new password and for a new address (below), also one that is being
+  code the account has been sent, for signing in, for a new password and for a new identity (below), also one that is being
   used at that moment: a 422, and the user asks for another. This happens once per account.
 - Whoever does not sign in with the password keeps the old hash. Count what is left with
   `password_hash <> '' AND password_hash NOT LIKE '$argon2id$%'`.
@@ -215,49 +222,80 @@ checks at once on 4 cores, half of those of a PBKDF2 hash took 299 ms or more, a
 with a bcrypt cost of 13 or more. The limits (100 attempts from an IP in 15 minutes) keep that slow to use, and an account
 with an argon2id hash and no account at all take the same work in any case.
 
-**Changing the e-mail address.** There is no handler for it, because services differ in what else has to change with it.
+**Adding and removing an identity.** There is no handler for it, because services differ in what else changes with it.
 These rules hold for all of them. `u` is the user of the session, read from the primary database in both steps:
 
 ```go
-emailCodes := codes.WithPrefix("email:") // a login or password code changes no address, nor the other way round
+idCodes := codes.WithPrefix("identity:") // a login or password code adds no address, nor the other way round
 key := func(u User, address string) string { // what a code is good for
-	return strings.Join([]string{u.ID, u.PasswordHash, u.Email, address}, " ")
+	return strings.Join([]string{u.ID, u.PasswordHash, address}, " ")
 }
 
-// POST {"password", "email"}, behind kit.Required(), after the password was checked
-err := limiter.Allow(ctx, "email:"+u.ID, 5, time.Hour)
-code, err := emailCodes.Issue(ctx, key(u, in.Email), c.ClientIP())
+// POST {"email"}, behind kit.Required(), within 10 minutes of signing in
+err := limiter.Allow(ctx, "identity:"+u.ID, 5, time.Hour)
+code, err := idCodes.Issue(ctx, key(u, in.Email), c.ClientIP())
 auth.SendInBackground(ctx, mailTo(in.Email, code), in.Email, code) // to the new address
 
-// POST {"email", "code"}, behind kit.Required()
-err := emailCodes.Check(ctx, key(u, in.Email), c.ClientIP(), in.Code)
-res := db.WithContext(ctx).Model(&User{}).
-	Where("id = ? AND email = ? AND password_hash = ?", u.ID, u.Email, u.PasswordHash).Update("email", in.Email)
-err = kit.RevokeUser(ctx, u.ID)
+// POST {"email", "code"}, behind kit.Required(), within 10 minutes of signing in
+err := idCodes.Check(ctx, key(u, in.Email), c.ClientIP(), in.Code)
+res := db.WithContext(ctx).Exec(`INSERT INTO identities (account_id, type, value)
+	SELECT id, 'email', ? FROM users WHERE id = ? AND password_hash = ?`, in.Email, u.ID, u.PasswordHash)
 ```
 
-1. **Ask for the password again**, and count it like a login: `limiter.Attempt` on the stored login, `CheckPassword`,
-   `limiter.Succeeded`. Whoever has only the session, from a stolen token or an open laptop, could otherwise move the
-   account to an address of their own and then set a password with a code.
-2. **The code belongs to the user, the password hash, the old address and the new one.** It proves that the user reads the
-   new mailbox, so it is good for that address only, and the one to store is the one it was checked with. After a new
-   password or another change of the address the key is another one and the code was never issued: somebody who knew the
-   old password cannot finish what they started. Clean the address up (spaces, case) in the same way in both steps.
-3. **Mail it to the new address**, with `SendInBackground`. Do not say in the first step that another account has the
-   address; the unique index says so in the second, to somebody who reads that mailbox.
-4. **Limit the mails with `Allow`.** `Issue` counts per key, and here that is per new address: without `Allow` only the 20 per IP
-   an hour stop a user from mailing codes to strangers.
-5. **Compare and write in one statement.** Between `Check` and the `UPDATE` the password or the address can change, and a
-   code is accepted twice within 10 seconds. No row changed means a 422, as for a wrong code. An account whose login is its address
-   changes both columns in this statement.
-6. **End the sessions after the new address is stored**, also when the `UPDATE` returned an error (it may be stored all the
-   same), and do not ignore an error of `RevokeUser`. It finishes also when the client has hung up. In the other order a
-   login with a code from the old mailbox could start a session in between and keep it. In this order the handlers notice
-   the change (`AddressMoves` in `spec/PasswordReset.tla`), and every login and password code that went to the old address
-   is dead, as long as `find` returns `Email` and `store` compares it.
+1. **Ask the user to sign in again first**, in any way they have, and refuse unless `auth.From(ctx).AuthTime` is within
+   the last 10 minutes. Whoever has only the session, from a stolen token or an open laptop, could otherwise add an
+   address of their own and then set a password with a code. An account that signs in only with a provider has no
+   password to ask for; signing in again works for every account.
+2. **The code belongs to the user, the password hash and the new address.** It proves that the user reads that mailbox,
+   so it is good for that address only, and the one to store is the one it was checked with. After a new password the
+   key is another one and the code was never issued. Clean the address up (spaces, case) in the same way in both steps.
+3. **Mail it to the new address**, with `SendInBackground`. Do not say in the first step that another account holds the
+   address; the unique key on `(type, value)` says so in the second, to somebody who reads that mailbox.
+4. **Limit the mails with `Allow`.** `Issue` counts per key, and here that is per new address: without `Allow` only the
+   20 per IP an hour stop a user from mailing codes to strangers.
+5. **Compare and write in one statement.** Between `Check` and the `INSERT` the password can change, and a code is
+   accepted twice within 10 seconds. No row inserted means a 422, as for a wrong code.
 
-Whoever knows the password can still sign in afterwards. If the change is meant to shut somebody out, set a new password in
-the same `UPDATE`.
+To remove one, after the same new sign-in:
+
+```go
+err := db.Transaction(func(tx *gorm.DB) error {
+	var held []Identity // all of the account's, locked: two removals at once wait for each other
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("account_id = ?", u.ID).Find(&held).Error; err != nil {
+		return err
+	}
+	if len(held) < 2 {
+		return errLastIdentity // a 409: nobody could sign in any more
+	}
+	return tx.Where("account_id = ? AND type = ? AND value = ?", u.ID, id.Type, id.Value).Delete(&Identity{}).Error
+})
+revoked := kit.RevokeUser(context.WithoutCancel(ctx), u.ID) // also after an error: it may be removed all the same
+```
+
+6. **The last identity stays**, and the check and the removal are one transaction that locks the account's identities.
+7. **End the sessions after the identity is removed**, also when the removal returned an error, and do not ignore an error
+   of `RevokeUser`. In the other order a login with a code from that mailbox could start a session in between and keep
+   it (`AddressMoves` in `spec/PasswordReset.tla`). In this order every code that went to the address is dead, because
+   `find` no longer returns the account for it, until the address comes back to the account within the 10 minutes of
+   the code.
+8. Whoever could read that mailbox, a school for its own domain, could also have set a password with a code. When the
+   removal is meant to shut them out, ask for a new password in the same step.
+
+**Signing in with a provider.** `auth/social` gives the provider's name and subject; the subject is the identity, never
+the address the provider reports:
+
+```go
+social.Mount(r, func(c *gin.Context, id social.Identity, returnTo string) {
+	ident := auth.Identity{Type: id.Provider, Value: id.Subject}
+	// signed in, within 10 minutes: add ident to that account (the unique key refuses it if another holds it)
+	// otherwise: the account that holds ident signs in with kit.Login and kit.SetCookies
+	// nobody holds it: sign up, with id.Email as a second identity only if EmailVerified and nobody holds that address
+})
+```
+
+Never sign in to an account because the provider reports one of its addresses: the provider checked the address once,
+which does not say the person still owns it (`auth/social/README.md`). The user who wants to use a provider with an
+existing account signs in first and adds it.
 
 ## Verifying service
 

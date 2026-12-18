@@ -125,13 +125,14 @@ func (c *Codes) code(a, nonce string) string {
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[:4])&0x7fffffff)%1_000_000)
 }
 
-// slot is where the handlers keep the code of an account. It counts on the login, so
-// nothing about the account resets its limits. The record is another one as soon as
-// anything about the account changes: a code that was mailed to an old address, or
-// before the password changed, is then a code that was never issued.
-func (c *Codes) slot(a Account) (acct, rec string) {
-	acct = accountKey(c.prefix, a.Login)
-	return acct, hashOf(acct, a.ID, a.Login, a.Email, a.PasswordHash)
+// slot is where the handlers keep the code of an account. It counts on the account, so
+// all its identities share the limits and nothing about it resets them. The record is
+// another one as soon as anything about the account changes: a code that was mailed to
+// an identity the account no longer holds, or before the password changed, is then a
+// code that was never issued.
+func (c *Codes) slot(a Account, ok bool) (acct, rec string) {
+	acct = accountKey(c.prefix, counted(a, ok))
+	return acct, hashOf(acct, a.ID, a.Identity.Type, a.Identity.Value, a.PasswordHash)
 }
 
 // Issue returns the code to mail. The account should be the canonical value the

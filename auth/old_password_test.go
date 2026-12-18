@@ -165,7 +165,7 @@ func TestPasswordLogin_ReplacingFailsButTheLoginDoesNot(t *testing.T) {
 						if stores {
 							_, _ = next(ctx, was, hash)
 						}
-						return false, fmt.Errorf("connection lost: %s %s %s", was.Login, was.PasswordHash, hash)
+						return false, fmt.Errorf("connection lost: %s %s %s", was.Identity.Value, was.PasswordHash, hash)
 					}
 				}
 				w := l.password("ann@example.com", "the right one")
@@ -275,8 +275,7 @@ func TestPasswordLogin_SecondReadForgivesAnotherHash(t *testing.T) {
 		}{
 			"another hash of it":          {func(a *Account) {}, 200},
 			"and another user":            {func(a *Account) { a.ID = "8" }, 401},
-			"and another address":         {func(a *Account) { a.Email = "new@example.com" }, 401},
-			"and another login":           {func(a *Account) { a.Login = "new" }, 401},
+			"and another address":         {func(a *Account) { a.Identity.Value = "new@example.com" }, 401},
 			"a hash that cannot be read":  {func(a *Account) { a.PasswordHash = unreadableHash }, 401},
 			"no password any more":        {func(a *Account) { a.PasswordHash = "" }, 401},
 			"a bcrypt hash of another":    {func(a *Account) { a.PasswordHash = bcryptHash(t, "the new one") }, 401},

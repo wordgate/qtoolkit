@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +20,8 @@ import (
 )
 
 // loginEnv is the handlers on a router, with one account, ann@example.com, whose
-// password is "the right one". find knows ann by any spelling that differs only in
-// non-ASCII letters, as a database collation does.
+// password is "the right one". find knows ann by any spelling of one of her addresses
+// that differs only in non-ASCII letters, as a database collation does.
 type loginEnv struct {
 	kit     *Kit
 	r       *gin.Engine
@@ -36,7 +37,9 @@ type loginEnv struct {
 	mails   chan mailed
 	mailFn  func(ctx context.Context, to, code string) error // nil: send to mails
 	local   string                                           // ann's address is local@example.com, unique per test: redis may be shared
-	email   string                                           // what find knows ann by, and by default her stored login
+	email   string                                           // ann's first address, as stored
+	others  []string                                         // ann's other addresses, as stored
+	broken  func(a *Account)                                 // what find breaks in ann's account before it returns it
 	ip      string
 	storeFn func(next StorePassword) StorePassword // around storing a new password
 }
@@ -55,8 +58,8 @@ func newLoginEnv(t *testing.T, e redisEnv) *loginEnv {
 	local := uniq("ann")
 	l := &loginEnv{local: local, email: local + "@example.com", ip: fmt.Sprintf("10.%d.%d.%d", time.Now().UnixNano()>>8&255, n/250, n%250+1),
 		kit: kit, r: r, limiter: NewLimiter(e.rdb), codes: newCodes(t, e), mails: make(chan mailed, 100), store: store}
-	l.account = Account{ID: "7", Login: l.email, Email: l.email, PasswordHash: hash}
-	find := func(ctx context.Context, login string) (*Account, error) {
+	l.account = Account{ID: uniq("7"), Identity: Identity{Email, l.email}, PasswordHash: hash}
+	find := func(ctx context.Context, id Identity) (*Account, error) {
 		n := l.found.Add(1)
 		if n == 2 && l.second != nil {
 			return l.second()
@@ -69,23 +72,29 @@ func newLoginEnv(t *testing.T, e redisEnv) *loginEnv {
 				return -1
 			}
 			return r
-		}, strings.ToLower(login))
-		if folded != l.email {
-			if l.anyone {
-				return &Account{ID: login, Login: login, Email: login}, nil
-			}
-			return nil, nil
-		}
+		}, strings.ToLower(id.Value))
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		a := l.account
-		return &a, nil
+		for _, stored := range append([]string{l.account.Identity.Value}, l.others...) {
+			if id.Type == Email && folded == stored {
+				a.Identity.Value = stored
+				if l.broken != nil {
+					l.broken(&a)
+				}
+				return &a, nil
+			}
+		}
+		if l.anyone {
+			return &Account{ID: id.Value, Identity: id}, nil
+		}
+		return nil, nil
 	}
 	mail := func(ctx context.Context, to Account, code string) error {
 		if l.mailFn != nil {
-			return l.mailFn(ctx, to.Email, code)
+			return l.mailFn(ctx, to.Identity.Value, code)
 		}
-		l.mails <- mailed{to.Email, code}
+		l.mails <- mailed{to.Identity.Value, code}
 		return nil
 	}
 	storePassword := func(ctx context.Context, was Account, hash string) (bool, error) {
@@ -107,7 +116,8 @@ func newLoginEnv(t *testing.T, e redisEnv) *loginEnv {
 func (l *loginEnv) storePassword(_ context.Context, was Account, hash string) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.account != was {
+	holds := was.Identity == l.account.Identity || was.Identity.Type == Email && slices.Contains(l.others, was.Identity.Value)
+	if l.account.ID != was.ID || l.account.PasswordHash != was.PasswordHash || !holds {
 		return false, nil
 	}
 	l.account.PasswordHash = hash
@@ -130,7 +140,7 @@ func (l *loginEnv) post(path, body string, header ...string) *httptest.ResponseR
 }
 
 func (l *loginEnv) password(login, pw string, header ...string) *httptest.ResponseRecorder {
-	return l.post("/auth/login", fmt.Sprintf(`{"login":%q,"password":%q}`, login, pw), header...)
+	return l.post("/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, login, pw), header...)
 }
 
 var (
@@ -155,7 +165,7 @@ func TestPasswordLogin_BrowserGetsCookies(t *testing.T) {
 		l := newLoginEnv(t, e)
 		w := l.password("ann@example.com", "the right one", sameSite...)
 		require.Equal(t, 200, w.Code)
-		w = l.post("/auth/login?cookies=1", `{"login":"ann@example.com","password":"the right one"}`, "Sec-Fetch-Site", "same-origin")
+		w = l.post("/auth/login?cookies=1", `{"email":"ann@example.com","password":"the right one"}`, "Sec-Fetch-Site", "same-origin")
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 		assert.Len(t, setCookies(w), 2)
@@ -187,11 +197,11 @@ func TestPasswordLogin_BadBody(t *testing.T) {
 		l := newLoginEnv(t, e)
 		for name, body := range map[string]string{
 			"not json":         "login=ann@example.com",
-			"no password":      `{"login":"ann@example.com"}`,
+			"no password":      `{"email":"ann@example.com"}`,
 			"no login":         `{"password":"the right one"}`,
-			"too large":        `{"login":"` + strings.Repeat("a", 2<<20) + `","password":"x"}`,
-			"two documents":    `{"login":"ann@example.com","password":"x"}{}`,
-			"wrong field type": `{"login":1,"password":"x"}`,
+			"too large":        `{"email":"` + strings.Repeat("a", 2<<20) + `","password":"x"}`,
+			"two documents":    `{"email":"ann@example.com","password":"x"}{}`,
+			"wrong field type": `{"email":1,"password":"x"}`,
 		} {
 			w := l.post("/auth/login", body)
 			assert.Equal(t, 422, w.Code, name)
@@ -255,23 +265,24 @@ func TestPasswordLogin_TooManyIsNotALogin(t *testing.T) {
 	})
 }
 
-func TestPasswordLogin_AccountWithoutIDOrLoginIsAnError(t *testing.T) {
+func TestPasswordLogin_AccountWithoutIDOrWithAnotherIdentityIsAnError(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		for name, mutate := range map[string]func(a *Account){
-			"no id":    func(a *Account) { a.ID = "" },
-			"no login": func(a *Account) { a.Login = "" },
+			"no id":                func(a *Account) { a.ID = "" },
+			"no address":           func(a *Account) { a.Identity.Value = "" },
+			"another kind of one":  func(a *Account) { a.Identity.Type = "google" },
 		} {
 			t.Run(name, func(t *testing.T) {
 				l := newLoginEnv(t, e)
-				mutate(&l.account)
+				l.broken = mutate
 				w := l.password("ann@example.com", "the right one")
 				assert.Equal(t, 500, w.Code, w.Body.String())
 				assert.NotContains(t, w.Body.String(), "Token")
 				assert.Empty(t, setCookies(w))
-				code := l.post("/auth/code/login", `{"login":"ann@example.com","code":"123456"}`)
+				code := l.post("/auth/code/login", `{"email":"ann@example.com","code":"123456"}`)
 				assert.Equal(t, 500, code.Code, "also for a code login")
 				assert.Empty(t, l.mails)
-				l.post("/auth/code", `{"login":"ann@example.com"}`)
+				l.post("/auth/code", `{"email":"ann@example.com"}`)
 				time.Sleep(50 * time.Millisecond)
 				assert.Empty(t, l.mails, "no mail for a broken account")
 			})
@@ -284,7 +295,7 @@ func TestPasswordLogin_FindFailureIs500(t *testing.T) {
 		l := newLoginEnv(t, e)
 		l.findErr = errors.New("database down")
 		for _, path := range []string{"/auth/login", "/auth/code", "/auth/code/login"} {
-			w := l.post(path, `{"login":"ann@example.com","password":"x","code":"123456"}`)
+			w := l.post(path, `{"email":"ann@example.com","password":"x","code":"123456"}`)
 			assert.Equal(t, 500, w.Code, path)
 			assert.NotContains(t, w.Body.String(), "database down", path)
 		}
@@ -307,8 +318,8 @@ func (l *loginEnv) mailed(t *testing.T) mailed {
 func TestSendCode_MailsTheStoredAddressAndAnswersTheSame(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
-		have := l.post("/auth/code", `{"login":"anén@example.com"}`)
-		none := l.post("/auth/code", `{"login":"nobody@example.com"}`)
+		have := l.post("/auth/code", `{"email":"anén@example.com"}`)
+		none := l.post("/auth/code", `{"email":"nobody@example.com"}`)
 		require.Equal(t, 200, have.Code, have.Body.String())
 		assert.Equal(t, have.Code, none.Code)
 		assert.Equal(t, have.Body.String(), none.Body.String())
@@ -328,11 +339,11 @@ func TestSendCode_AnotherSiteIsRefusedFirst(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
 		for range issuePerIP + 10 {
-			w := l.post("/auth/code", `{"login":"ann@example.com"}`, otherSite...)
+			w := l.post("/auth/code", `{"email":"ann@example.com"}`, otherSite...)
 			require.Equal(t, 403, w.Code)
 		}
 		assert.EqualValues(t, 0, l.found.Load())
-		assert.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code, "the limits are untouched")
+		assert.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code, "the limits are untouched")
 		l.mailed(t)
 	})
 }
@@ -347,7 +358,7 @@ func TestSendCode_TheMailGetsAContextThatOutlivesTheRequest(t *testing.T) {
 			return nil
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		q := httptest.NewRequest("POST", "http://example.com/auth/code", strings.NewReader(`{"login":"`+l.email+`"}`)).WithContext(ctx)
+		q := httptest.NewRequest("POST", "http://example.com/auth/code", strings.NewReader(`{"email":"`+l.email+`"}`)).WithContext(ctx)
 		q.Header.Set("Content-Type", "application/json")
 		q.RemoteAddr = l.ip + ":1234"
 		w := httptest.NewRecorder()
@@ -396,7 +407,7 @@ func TestSendCode_MailFailureAndPanicAreLoggedNotFatal(t *testing.T) {
 				l := newLoginEnv(t, e)
 				out := logs(t)
 				l.mailFn = fn
-				w := l.post("/auth/code", `{"login":"ann@example.com"}`)
+				w := l.post("/auth/code", `{"email":"ann@example.com"}`)
 				assert.Equal(t, 200, w.Code)
 				want := map[string]string{"error": "smtp refused", "panic": "template broke"}[name]
 				require.Eventually(t, func() bool { return strings.Contains(out.String(), want) }, 3*time.Second, 10*time.Millisecond, out.String())
@@ -419,23 +430,23 @@ func TestSendCode_BadBody(t *testing.T) {
 func TestCodeLogin(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		m := l.mailed(t)
 
-		wrong := l.post("/auth/code/login", fmt.Sprintf(`{"login":"ann@example.com","code":%q}`, wrongCode(m.code)))
+		wrong := l.post("/auth/code/login", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, wrongCode(m.code)))
 		assert.Equal(t, 422, wrong.Code)
-		none := l.post("/auth/code/login", `{"login":"nobody@example.com","code":"123456"}`)
+		none := l.post("/auth/code/login", `{"email":"nobody@example.com","code":"123456"}`)
 		assert.Equal(t, wrong.Code, none.Code, "no account answers like a wrong code")
 		assert.Equal(t, wrong.Body.String(), none.Body.String())
 		assert.Equal(t, "no-store", none.Header().Get("Cache-Control"))
 
-		w := l.post("/auth/code/login", fmt.Sprintf(`{"login":"anén@example.com","code":%q}`, m.code))
+		w := l.post("/auth/code/login", fmt.Sprintf(`{"email":"anén@example.com","code":%q}`, m.code))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 		assert.Contains(t, w.Body.String(), `"refreshToken"`)
 		assert.Empty(t, setCookies(w))
 
-		w = l.post("/auth/code/login?cookies=1", fmt.Sprintf(`{"login":"ann@example.com","code":%q}`, m.code), "Sec-Fetch-Site", "same-origin")
+		w = l.post("/auth/code/login?cookies=1", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, m.code), "Sec-Fetch-Site", "same-origin")
 		require.Equal(t, 200, w.Code, "the code is still good for ten seconds: %s", w.Body.String())
 		assert.Len(t, setCookies(w), 2)
 		assert.NotContains(t, w.Body.String(), "refreshToken")
@@ -445,16 +456,16 @@ func TestCodeLogin(t *testing.T) {
 func TestCodeLogin_AnotherSiteIsRefusedFirst(t *testing.T) {
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		m := l.mailed(t)
 		before := l.found.Load()
 		for range checkPerAcctIP + 5 {
-			w := l.post("/auth/code/login", fmt.Sprintf(`{"login":"ann@example.com","code":%q}`, wrongCode(m.code)), otherSite...)
+			w := l.post("/auth/code/login", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, wrongCode(m.code)), otherSite...)
 			require.Equal(t, 403, w.Code)
 		}
 		assert.Equal(t, before, l.found.Load())
 		// nothing was counted and the code is not spent
-		assert.Equal(t, 200, l.post("/auth/code/login", fmt.Sprintf(`{"login":"ann@example.com","code":%q}`, m.code)).Code)
+		assert.Equal(t, 200, l.post("/auth/code/login", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, m.code)).Code)
 	})
 }
 
@@ -524,7 +535,7 @@ func TestCodeLogin_SecondReadDecides(t *testing.T) {
 			second func(l *loginEnv) (*Account, error)
 			want   int
 		}{
-			"address changed":  {func(l *loginEnv) (*Account, error) { a := l.account; a.Email = "new@example.com"; return &a, nil }, 422},
+			"address changed":  {func(l *loginEnv) (*Account, error) { a := l.account; a.Identity.Value = "new@example.com"; return &a, nil }, 422},
 			"password changed": {func(l *loginEnv) (*Account, error) { a := l.account; a.PasswordHash = "changed"; return &a, nil }, 422},
 			"another user":     {func(l *loginEnv) (*Account, error) { a := l.account; a.ID = "8"; return &a, nil }, 422},
 			"account gone":     {func(l *loginEnv) (*Account, error) { return nil, nil }, 422},
@@ -533,11 +544,11 @@ func TestCodeLogin_SecondReadDecides(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				l := newLoginEnv(t, e)
-				require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+				require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 				m := l.mailed(t)
 				l.found.Store(0)
 				l.second = func() (*Account, error) { return tc.second(l) }
-				w := l.post("/auth/code/login", fmt.Sprintf(`{"login":"ann@example.com","code":%q}`, m.code))
+				w := l.post("/auth/code/login", fmt.Sprintf(`{"email":"ann@example.com","code":%q}`, m.code))
 				assert.Equal(t, tc.want, w.Code, w.Body.String())
 				if tc.want == 200 {
 					assert.Equal(t, 1, l.live())
@@ -558,7 +569,7 @@ func TestCodeLogin_MissingAccountWithARightCodeGetsNoSession(t *testing.T) {
 		typed := uniq("newcomer") + "@example.com"
 		code, err := l.codes.Issue(context.Background(), typed, l.ip)
 		require.NoError(t, err)
-		w := l.post("/auth/code/login", fmt.Sprintf(`{"login":%q,"code":%q}`, typed, code))
+		w := l.post("/auth/code/login", fmt.Sprintf(`{"email":%q,"code":%q}`, typed, code))
 		assert.Equal(t, 422, w.Code, w.Body.String())
 		assert.NotContains(t, w.Body.String(), "Token")
 		assert.Empty(t, setCookies(w))
@@ -591,7 +602,7 @@ func TestSendCode_ErrorAndPanicTextHoldNeitherAddressNorCode(t *testing.T) {
 					defer func() { l.mails <- sent }()
 					return fn(ctx, to, code)
 				}
-				require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+				require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 				m := l.mailed(t)
 				require.Eventually(t, func() bool { return strings.Contains(out.String(), "[redacted]") }, 3*time.Second, 10*time.Millisecond, out.String())
 				assert.NotContains(t, strings.ToLower(out.String()), l.email)

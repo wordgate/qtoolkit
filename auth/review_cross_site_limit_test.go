@@ -15,10 +15,10 @@ func TestReview_AnotherSiteUsesUpTheIPLimit(t *testing.T) {
 		l := newLoginEnv(t, e)
 		for i := range limitIP + 20 {
 			l.password(uniq("x")+"@evil.example", "x", otherSite...)
-			l.post("/auth/code", `{"login":"`+uniq("y")+`@evil.example"}`, otherSite...)
+			l.post("/auth/code", `{"email":"`+uniq("y")+`@evil.example"}`, otherSite...)
 			_ = i
 		}
 		require.Equal(t, 200, l.password("ann@example.com", "the right one", sameSite...).Code, "the visitor's own login")
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`, sameSite...).Code, "the visitor's own code")
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`, sameSite...).Code, "the visitor's own code")
 	})
 }

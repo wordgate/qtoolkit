@@ -28,7 +28,7 @@ func TestReview_OldHashReplacedByAPasswordWithNUL(t *testing.T) {
 				l := newLoginEnv(t, e)
 				l.account.PasswordHash = tc.hash
 				// Refused or not, this must not change what the user's password does.
-				other := l.post("/auth/login", `{"login":"ann@example.com","password":"`+tc.typed+`"}`)
+				other := l.post("/auth/login", `{"email":"ann@example.com","password":"`+tc.typed+`"}`)
 				require.Contains(t, []int{200, 401, 422}, other.Code, other.Body.String())
 				w := l.password("ann@example.com", "abc12")
 				assert.Equal(t, 200, w.Code, "the user's own password, after a login with the other spelling answered %d", other.Code)
@@ -57,14 +57,14 @@ func TestReview_OldHashInTheLogOfAShortLogin(t *testing.T) {
 	const old = "$2y$05$DSkHxMldL1tIlfYmGAXkYOHitivMdDa6T1XLyPiBy1brYbE3fufLm" // of "correct horse"
 	forEachRedis(t, func(t *testing.T, e redisEnv) {
 		l := newLoginEnv(t, e)
-		l.account.Login, l.account.PasswordHash = "2y", old
+		l.account.Identity.Value, l.account.PasswordHash = "2y", old
 		out := logs(t)
 		l.storeFn = func(StorePassword) StorePassword {
 			return func(_ context.Context, was Account, hash string) (bool, error) {
 				return false, errors.New(fmt.Sprint("connection lost: ", was.PasswordHash))
 			}
 		}
-		require.Equal(t, 200, l.password("ann@example.com", "correct horse").Code)
+		require.Equal(t, 200, l.password("2y", "correct horse").Code)
 		require.Contains(t, out.String(), "connection lost")
 		assert.NotContains(t, out.String(), old[7:], "salt and key of the stored hash")
 	})

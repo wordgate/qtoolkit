@@ -50,7 +50,7 @@ func TestReview_AddressOfAFailedMailIsLogged(t *testing.T) {
 		l.mailFn = func(_ context.Context, to, code string) error {
 			return smtp.SendMail(server, nil, "login@example.com", []string{to}, []byte("Your code: "+code))
 		}
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		require.Eventually(t, func() bool { return strings.Contains(out.String(), "failed") }, 3*time.Second, 10*time.Millisecond)
 		assert.NotContains(t, out.String(), l.email)
 	})

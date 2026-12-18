@@ -76,7 +76,7 @@ func (a *app) do(token, method, path, body string, headers ...string) (int, map[
 func (a *app) member(email string, tenantID int, role string) (tokens map[string]any, accessToken string) {
 	password, err := access.Add(context.Background(), a.s, email, tenantID, role)
 	require.NoError(a.t, err)
-	status, tokens := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"login":%q,"password":%q}`, email, password))
+	status, tokens := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, password))
 	require.Equal(a.t, 200, status)
 	return tokens, tokens["accessToken"].(string)
 }
@@ -163,21 +163,21 @@ func TestLogin(t *testing.T) {
 	a := start(t)
 	password, err := access.Add(context.Background(), a.s, "ann@login.test", 41, "member")
 	require.NoError(t, err)
-	wrong := `{"login":"ANN@login.test","password":"wrong password"}`
+	wrong := `{"email":"ANN@login.test","password":"wrong password"}`
 
 	t.Run("cross-site", func(t *testing.T) {
 		// The right password: another site must still not get cookies for it.
-		status, _ := a.do("", "POST", "/auth/login?cookies=1", fmt.Sprintf(`{"login":"ann@login.test","password":%q}`, password),
+		status, _ := a.do("", "POST", "/auth/login?cookies=1", fmt.Sprintf(`{"email":"ann@login.test","password":%q}`, password),
 			"Sec-Fetch-Site", "cross-site", "Origin", "https://evil.example")
 		assert.Equal(t, 403, status)
 	})
 	t.Run("trusted origin", func(t *testing.T) {
-		status, _ := a.do("", "POST", "/auth/login?cookies=1", `{"login":"nobody@login.test","password":"wrong password"}`,
+		status, _ := a.do("", "POST", "/auth/login?cookies=1", `{"email":"nobody@login.test","password":"wrong password"}`,
 			"Sec-Fetch-Site", "same-site", "Origin", "https://app.example.com")
 		assert.Equal(t, 401, status) // past the check: the password is wrong
 	})
 	t.Run("unknown user", func(t *testing.T) {
-		status, _ := a.do("", "POST", "/auth/login", `{"login":"nobody@login.test","password":"wrong password"}`)
+		status, _ := a.do("", "POST", "/auth/login", `{"email":"nobody@login.test","password":"wrong password"}`)
 		assert.Equal(t, 401, status)
 	})
 	t.Run("a made-up address does not reset the limit", func(t *testing.T) {
@@ -192,7 +192,7 @@ func TestLogin(t *testing.T) {
 
 // code asks for a code at path and reads it from the mail.
 func (a *app) code(path, login string) string {
-	status, _ := a.do("", "POST", path, fmt.Sprintf(`{"login":%q}`, login))
+	status, _ := a.do("", "POST", path, fmt.Sprintf(`{"email":%q}`, login))
 	require.Equal(a.t, 200, status)
 	return mailtest.Next(a.t, login).Code()
 }
@@ -201,7 +201,7 @@ func TestLoginWithACode(t *testing.T) {
 	a := start(t)
 	a.member("ann@code.test", 51, "member")
 	code := a.code("/auth/code", "ann@code.test")
-	status, tokens := a.do("", "POST", "/auth/code/login", fmt.Sprintf(`{"login":"ann@code.test","code":%q}`, code))
+	status, tokens := a.do("", "POST", "/auth/code/login", fmt.Sprintf(`{"email":"ann@code.test","code":%q}`, code))
 	require.Equal(t, 200, status)
 	status, _ = a.do(tokens["accessToken"].(string), "GET", "/tenants/51/courses", "")
 	assert.Equal(t, 200, status)
@@ -211,7 +211,7 @@ func TestNewPasswordWithACode(t *testing.T) {
 	a := start(t)
 	tokens, token := a.member("ann@reset.test", 61, "member")
 	set := func(code, password string) int {
-		status, _ := a.do("", "POST", "/auth/password", fmt.Sprintf(`{"login":"ann@reset.test","code":%q,"password":%q}`, code, password))
+		status, _ := a.do("", "POST", "/auth/password", fmt.Sprintf(`{"email":"ann@reset.test","code":%q,"password":%q}`, code, password))
 		return status
 	}
 	code := a.code("/auth/password/code", "ann@reset.test")
@@ -221,7 +221,7 @@ func TestNewPasswordWithACode(t *testing.T) {
 	assert.Equal(t, 401, status, "the old access token")
 	status, _ = a.do("", "POST", "/auth/refresh", fmt.Sprintf(`{"refreshToken":%q}`, tokens["refreshToken"]), "Content-Type", "application/json")
 	assert.Equal(t, 401, status, "the old refresh token")
-	status, _ = a.do("", "POST", "/auth/login", `{"login":"ann@reset.test","password":"a new password"}`)
+	status, _ = a.do("", "POST", "/auth/login", `{"email":"ann@reset.test","password":"a new password"}`)
 	assert.Equal(t, 200, status)
 	assert.Equal(t, 422, set(code, "another password"), "the code was for the old password")
 
@@ -229,7 +229,7 @@ func TestNewPasswordWithACode(t *testing.T) {
 	code = a.code("/auth/password/code", "ann@reset.test")
 	users := db.MustGet().Model(&access.User{})
 	require.NoError(t, users.Where("email = ?", "ann@reset.test").Update("email", "ann@moved.test").Error)
-	status, _ = a.do("", "POST", "/auth/password", fmt.Sprintf(`{"login":"ann@moved.test","code":%q,"password":"another password"}`, code))
+	status, _ = a.do("", "POST", "/auth/password", fmt.Sprintf(`{"email":"ann@moved.test","code":%q,"password":"another password"}`, code))
 	assert.Equal(t, 422, status)
 }
 
@@ -238,10 +238,10 @@ func TestStorePassword(t *testing.T) {
 	a := start(t)
 	a.member("ann@store-password.test", 71, "member")
 	g, ctx := db.MustGet(), context.Background()
-	was, err := findAccount(g)(ctx, "ann@store-password.test")
+	was, err := findAccount(g)(ctx, auth.Identity{Type: auth.Email, Value: "ann@store-password.test"})
 	require.NoError(t, err)
 	for name, change := range map[string]func(a *auth.Account){
-		"another address":  func(a *auth.Account) { a.Email = "old@store-password.test" },
+		"another address":  func(a *auth.Account) { a.Identity.Value = "old@store-password.test" },
 		"another password": func(a *auth.Account) { a.PasswordHash = "old" },
 		"another user":     func(a *auth.Account) { a.ID = "0" },
 	} {
@@ -268,7 +268,7 @@ func TestOldPasswordHash(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, users().Update("password_hash", string(old)).Error)
 	login := func(password string) int {
-		status, _ := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"login":"ann@old-hash.test","password":%q}`, password))
+		status, _ := a.do("", "POST", "/auth/login", fmt.Sprintf(`{"email":"ann@old-hash.test","password":%q}`, password))
 		return status
 	}
 	stored := func() (hash string) {

@@ -38,13 +38,13 @@ func TestReview_ARefusedAddressUsesUpTheCodesOfOthers(t *testing.T) {
 		user := l.ip
 		l.ip = "[2001:db8:" + strconv.FormatInt(time.Now().UnixNano()>>10&0xffff, 16) + "::1]" // the attacker
 		for range issuePerIP {
-			l.post("/auth/code", `{"login":"`+uniq("own")+`@example.net"}`)
+			l.post("/auth/code", `{"email":"`+uniq("own")+`@example.net"}`)
 		}
 		for range issuePerAcct {
-			require.Equal(t, 429, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+			require.Equal(t, 429, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		}
 		l.ip = user
-		assert.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code, "ann's first code, from another address")
+		assert.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code, "ann's first code, from another address")
 	})
 }
 
@@ -60,14 +60,14 @@ func TestReview_OneAddressUsesUpTheChecksOfAnother(t *testing.T) {
 		l.ip = "198.51.100.7" // the attacker
 		for range 4 {
 			for range 40 {
-				l.post("/auth/code/login", `{"login":"ann@example.com","code":"123456"}`)
+				l.post("/auth/code/login", `{"email":"ann@example.com","code":"123456"}`)
 			}
 			e.clock(16 * time.Minute)
 		}
 		l.ip = user
-		require.Equal(t, 200, l.post("/auth/code", `{"login":"ann@example.com"}`).Code)
+		require.Equal(t, 200, l.post("/auth/code", `{"email":"ann@example.com"}`).Code)
 		m := l.mailed(t)
-		w := l.post("/auth/code/login", `{"login":"ann@example.com","code":"`+m.code+`"}`)
+		w := l.post("/auth/code/login", `{"email":"ann@example.com","code":"`+m.code+`"}`)
 		assert.Equal(t, 200, w.Code, "ann, from another address: %s", w.Body.String())
 	})
 }
@@ -78,7 +78,7 @@ func TestReview_OneAddressGuessesAtManyAccounts(t *testing.T) {
 		l := newLoginEnv(t, e)
 		refused := 0
 		for range 200 {
-			if l.post("/auth/code/login", `{"login":"`+uniq("x")+`@example.com","code":"123456"}`).Code == 429 {
+			if l.post("/auth/code/login", `{"email":"`+uniq("x")+`@example.com","code":"123456"}`).Code == 429 {
 				refused++
 			}
 		}

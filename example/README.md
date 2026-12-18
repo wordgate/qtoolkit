@@ -7,9 +7,9 @@ cp example_config.yml config.yml           # fill in the database, redis, the ma
 go run . add ann@example.com 1 admin       # tenant 1; prints the password of a new user
 go run .
 
-curl localhost:8080/auth/login -d '{"login":"ann@example.com","password":"..."}'
-curl localhost:8080/auth/password/code -d '{"login":"ann@example.com"}'    # mails a code
-curl localhost:8080/auth/password -d '{"login":"ann@example.com","code":"...","password":"..."}'
+curl localhost:8080/auth/login -d '{"email":"ann@example.com","password":"..."}'
+curl localhost:8080/auth/password/code -d '{"email":"ann@example.com"}'    # mails a code
+curl localhost:8080/auth/password -d '{"email":"ann@example.com","code":"...","password":"..."}'
 curl localhost:8080/tenants/1/courses -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 

@@ -1,12 +1,13 @@
 ---- MODULE PasswordReset ----
 (* A new password set with an e-mail code, while other requests for the same code,
-   logins and a change of the address are in progress.
+   logins and the removal of the address from the account are in progress.
 
    Source: auth/login.go, SetPassword, checkCode, CodeLogin, PasswordLogin, start,
    stillOpens and replaceOldHash; auth/emailcode.go, slot; auth/session.go, RevokeUser.
-   Source read at 3b43ca0.
+   Source read at bba6a3d, with the identities change of the commit after it.
 
-   An account is its address and its password hash. One code was issued for the account
+   An account is the address it was found by (find is asked for the e-mail identity that
+   was typed and returns the one the account holds, as stored) and its password hash. One code was issued for the account
    as it was at the start, <<0, 0>>, and mailed to address 0; whoever reads that mailbox
    may use it at any time. A check accepts it when the record it looks for is the one the
    code was issued under (slot: everything about the account goes into its name).
@@ -19,8 +20,11 @@
    Decide are the second look of start: a login with a code wants the same account, one
    with the password the same account or one that the password still opens. Replace is
    replaceOldHash: a login with the password stores an argon2id hash of it, in the same
-   conditional UPDATE, if the account has a hash of an old format. The change of the
-   address is the service's own: store the new one, then RevokeUser. Each step is one
+   conditional UPDATE, if the account has a hash of an old format. The removal of the
+   address is the service's own (auth/README.md, "Adding and removing an identity"):
+   remove it, then RevokeUser. For find, an account that no longer holds the address, or
+   another account that holds it now, is an account with another address, so the model
+   has it as a change of the address. Each step is one
    statement or transaction of the database.
 
    Assumptions: find reads the primary database; StorePassword compares the whole
@@ -29,11 +33,11 @@
    another password than the old one: after one to the same password a login in progress
    with it may stay, as a new one would pass. The change of the address is unconditional
    here and compares the account in the README, which allows less. Not modelled: how often a code is accepted (EmailCode has it;
-   here it is accepted any number of times, which allows more), the limits, the ID and
-   the login name, which are compared like the address, a server that dies between
+   here it is accepted any number of times, which allows more), the limits, which
+   count on the account's ID, the ID, which is compared like the address, a server that dies between
    Store and RevokeUser, which leaves the old sessions like a failed RevokeUser does, and
-   the second reset with a new code that ends them; a missing account and one without an
-   address, which are refused after the check; a failing Revoke in start, which
+   the second reset with a new code that ends them; a missing account, which is refused after
+   the check; a failing Revoke in start, which
    leaves a session whose tokens nobody has got. *)
 EXTENDS Naturals
 
