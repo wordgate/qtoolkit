@@ -240,6 +240,31 @@ func googleFake(t *testing.T) (*fake, *provider) {
 	return f, newGoogle(clientID, clientSecret, f.endpoints())
 }
 
+func TestGoogle_HostedDomain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra map[string]any
+		want  string
+	}{
+		"workspace": {map[string]any{"hd": "school.org"}, "school.org"},
+		"personal":  {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			claims := map[string]any{"email": "a@x.com", "email_verified": true, "name": "Ann"}
+			for k, v := range tc.extra {
+				claims[k] = v
+			}
+			f, g := googleFake(t)
+			f.claims = f.idClaims(f.srv.URL, claims)
+			var res result
+			h := newRouter(t, []*provider{g}, &res)
+			loc, ck := begin(t, h, "google", "/")
+			w := do(h, "GET", callbackURL("google", f.approve(t, loc), loc.Query().Get("state")), ck)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			assert.Equal(t, tc.want, res.id.HostedDomain)
+		})
+	}
+}
+
 func TestFlow_Success(t *testing.T) {
 	f, g := googleFake(t)
 	var res result

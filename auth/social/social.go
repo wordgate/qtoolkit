@@ -30,14 +30,19 @@ import (
 )
 
 // Identity is what a provider says about the user who signed in. Subject is
-// the stable key; Email may be empty. EmailVerified does not prove that the person
-// still owns the address, so do not link an existing account by it alone.
+// the stable key; Email may be empty. Google is authoritative for the address,
+// so a service may sign the person in to the existing account of that address,
+// when EmailVerified and (the address is @gmail.com or HostedDomain is set).
+// Any other verified address (other Google ones, Microsoft, GitHub) does not
+// prove present ownership: link only after the person proved it.
 type Identity struct {
 	Provider      string
 	Subject       string
 	Email         string
 	EmailVerified bool
 	Name          string
+	// HostedDomain is the hd of Google's ID token: the Workspace or Cloud domain of the user, empty otherwise.
+	HostedDomain string
 }
 
 const (

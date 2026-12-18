@@ -31,12 +31,13 @@ func newGoogle(clientID, secret string, ep endpoints) *provider {
 				Email         string `json:"email"`
 				EmailVerified bool   `json:"email_verified"`
 				Name          string `json:"name"`
+				HostedDomain  string `json:"hd"`
 			}
 			if err := idt.Claims(&cl); err != nil {
 				return Identity{}, err
 			}
 			return Identity{Provider: "google", Subject: idt.Subject, Email: cl.Email,
-				EmailVerified: cl.Email != "" && cl.EmailVerified, Name: cl.Name}, nil
+				EmailVerified: cl.Email != "" && cl.EmailVerified, Name: cl.Name, HostedDomain: cl.HostedDomain}, nil
 		},
 	}
 }
