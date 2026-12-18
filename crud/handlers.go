@@ -187,7 +187,8 @@ func (m *mounted[T]) answer(c *gin.Context, data any, err error) {
 }
 
 // conflict turns duplicate key and foreign key errors into a 409, whether or
-// not the handle has TranslateError set.
+// not the handle has TranslateError set, and so error 1020: the transaction
+// locks a row that has changed since its first read (MariaDB 11.8).
 func conflict(err error) error {
 	var number uint16
 	if e := (*mysql.MySQLError)(nil); errors.As(err, &e) {
@@ -198,6 +199,8 @@ func conflict(err error) error {
 		return api.NewError(http.StatusConflict, "already exists")
 	case number == 1451 || number == 1452 || errors.Is(err, gorm.ErrForeignKeyViolated):
 		return api.NewError(http.StatusConflict, "conflicts with a related row")
+	case number == 1020:
+		return api.NewError(http.StatusConflict, "just changed by someone else: reload and try again")
 	}
 	return err
 }

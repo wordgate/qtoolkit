@@ -1,10 +1,11 @@
-# CI Workflow - Run tests on all branches
+# CI Workflow - Run tests on every branch but master, where release.yml runs them
 name: CI
 
 on:
   push:
     branches:
       - '**'
+      - '!master'
   pull_request:
     branches:
       - master
@@ -65,7 +66,7 @@ jobs:
           QTOOLKIT_TEST_REDIS: "127.0.0.1:6379"
         run: |
           # Test each module in the workspace
-          for dir in $(find . -name "go.mod" -type f -exec dirname {} \; | grep -v "^\.$" | sort); do
+          for dir in $(sed -n 's/^\t\.\///p' go.work); do
             echo "Testing $dir..."
             (cd "$dir" && go test ./...)
           done
@@ -73,7 +74,7 @@ jobs:
       - name: Build all modules
         run: |
           # Verify all modules compile
-          for dir in $(find . -name "go.mod" -type f -exec dirname {} \; | grep -v "^\.$" | sort); do
+          for dir in $(sed -n 's/^\t\.\///p' go.work); do
             echo "Building $dir..."
             (cd "$dir" && go build ./...)
           done

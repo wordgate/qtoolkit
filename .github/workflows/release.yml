@@ -58,10 +58,10 @@ jobs:
           QTOOLKIT_TEST_DSN: "root@tcp(127.0.0.1:3307)/kits?parseTime=true&charset=utf8mb4&loc=UTC"
           QTOOLKIT_TEST_REDIS: "127.0.0.1:6379"
         run: |
-          # Test each module in the workspace
-          for dir in $(find . -name "go.mod" -type f -exec dirname {} \; | grep -v "^\.$" | sort); do
+          # Build and test each module in the workspace: go test does not link a main package without tests
+          for dir in $(sed -n 's/^\t\.\///p' go.work); do
             echo "Testing $dir..."
-            (cd "$dir" && go test ./...)
+            (cd "$dir" && go build ./... && go test ./...)
           done
 
   release:
@@ -127,13 +127,13 @@ jobs:
           VERSION="${{ steps.version.outputs.next }}"
           echo "Tagging all modules with version: $VERSION"
 
-          # Discover all modules by finding go.mod files
+          # The modules are the ones go.work lists; a go.mod under testdata is not one
           MODULES=()
           while IFS= read -r dir; do
             if [ -n "$dir" ] && [ "$dir" != "." ]; then
               MODULES+=("$dir")
             fi
-          done < <(find . -name "go.mod" -type f -exec dirname {} \; | sed 's|^\./||' | sort)
+          done < <(sed -n 's/^\t\.\///p' go.work)
 
           echo "Found ${#MODULES[@]} modules:"
           printf '  %s\n' "${MODULES[@]}"

@@ -44,7 +44,7 @@ Views  int    `json:"views"`
 - `Use(crud.Create, mw)` and `Use("activate", mw)` run middleware before one endpoint. Permission checks go here.
 - `BeforeSave(ctx, tx, old, row)` runs in the transaction after the validation rules passed; `old` is nil on create. `Action(ctx, tx, row)` gets the locked row. Both may change `row`, and an error rolls back. Return an `*api.Error` for what the client should read; any other error is a plain 500.
 - Associations are never written.
-- A duplicate key or a foreign key violation is a 409. A value the column cannot hold is a 422 if the client may write the column.
+- A duplicate key, a foreign key violation or a row that someone else has just changed (see [Concurrent writes](#concurrent-writes)) is a 409. A value the column cannot hold is a 422 if the client may write the column.
 
 - A path with an `:id` above the resource, such as `/courses/:id/lessons`, panics in `Mount`: `:id` is the row. `crud` takes nothing else from the path either. Mount `/lessons` with `Filter("course_id")` and ask for `/lessons?courseId=7`.
 
@@ -61,7 +61,7 @@ Course   *Course `json:"course,omitempty" gorm:"-:migration"`
 
 A create, and an update that changes `courseId`, then looks the course up before `BeforeSave`. One that is missing, softly deleted or of another tenant (on the handle of `tenant.Guard`) is a 422 `courseId: not found`. Only columns the client may write are checked. `-:migration` keeps `AutoMigrate` from adding a foreign key; leave it out to get one.
 
-The course is not locked. If another request deletes it between the look-up and the insert, the lesson is stored without a course. A foreign key prevents that for rows that are really deleted: the create is then a 409. Where `innodb_snapshot_isolation` is on (MariaDB 11.8, not 10.6), it is a 500, also for a softly deleted course. Deleting a course leaves its lessons, unless a foreign key refuses it with a 409.
+The course is not locked. If another request deletes it between the look-up and the insert, the lesson is stored without a course. A foreign key prevents that for rows that are really deleted: the create is then a 409. Where `innodb_snapshot_isolation` is on (MariaDB 11.8, not 10.6), it is one also for a softly deleted course. Deleting a course leaves its lessons, unless a foreign key refuses it with a 409.
 
 **Show the related row** with one more statement for the whole page. The answers to create and update do not have it.
 
@@ -105,6 +105,12 @@ Scope(func(c *gin.Context, q *gorm.DB) *gorm.DB {
 ```
 
 Parse the value: MariaDB reads the text `abc` as 0. Both columns need an index, and `crudtest` does not check them.
+
+## Concurrent writes
+
+Update, delete and actions first lock the row, so two requests for one row wait for each other, and both succeed. If a `Scope` or a hook reads something and the transaction then locks or writes a row that has changed since, MariaDB 11.8 refuses with error 1020. That is a 409, nothing is stored, and the client reads the row again and retries; `crud` does not. MariaDB 10.6 goes on with the new row.
+
+If a rule covers several rows ("a course keeps one owner"), take one lock for all of them: lock the parent row, as the first statement of the transaction, in every endpoint that writes them. A service that locked the rows one by one got error 1020 and then deadlocks (1213) on MariaDB 11.8. An action of the parent starts with that lock. `BeforeSave` of a child is too late for it: leave those endpoints out with `Only` and write them by hand.
 
 ## Tests
 
