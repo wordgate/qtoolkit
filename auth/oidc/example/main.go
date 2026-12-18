@@ -156,7 +156,7 @@ func (s *service) signIn(c *gin.Context) {
 }
 
 func (s *service) approve(c *gin.Context) {
-	to, err := s.op.Approve(c, c.Query("request"), "pwd")
+	to, err := s.op.Approve(c, c.Query("request"), nil, "pwd")
 	if err != nil {
 		failed(c, err)
 		return

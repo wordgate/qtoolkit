@@ -405,7 +405,7 @@ func (e *env) pages() {
 			api.OK(c, req)
 		}
 	})
-	signin.POST("/approve", redirect(func(c *gin.Context) (string, error) { return e.op.Approve(c, c.Query("request"), "pwd") }))
+	signin.POST("/approve", redirect(func(c *gin.Context) (string, error) { return e.op.Approve(c, c.Query("request"), c.QueryArray("add"), "pwd") }))
 	signin.POST("/deny", redirect(func(c *gin.Context) (string, error) { return e.op.Deny(c, c.Query("request")) }))
 }
 
@@ -447,8 +447,9 @@ func redirectOf(client string) string {
 }
 
 // approve posts the sign-in page's form.
-func (b *browser) approve(id string) *httptest.ResponseRecorder {
-	return b.do("POST", "/signin/approve?request="+id, url.Values{})
+func (b *browser) approve(id string, add ...string) *httptest.ResponseRecorder {
+	q := url.Values{"request": {id}, "add": add}
+	return b.do("POST", "/signin/approve?"+q.Encode(), url.Values{})
 }
 
 // code signs in as the browser's user and returns an authorization code.

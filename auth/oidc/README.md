@@ -51,10 +51,13 @@ router.GET("/signin", kit.Optional(), func(c *gin.Context) {
 		render(c, "continue", req)     // "Continue to <ClientName>?", posts /signin/approve
 	}
 })
-router.POST("/signin/approve", kit.Required(), approve) // op.Approve(c, id, "pwd"), then redirect to what it returns
+router.POST("/signin/approve", kit.Required(), approve) // op.Approve(c, id, nil, "pwd"), then redirect to what it returns
 ```
 
-`op.Deny` is for a cancel button. The last arguments of `Approve` say how the person signed in (`pwd`, `otp`, `mfa`;
+`op.Deny` is for a cancel button. The page can add scopes to the approval, for example `org:7` after the person picked
+that school: `op.Approve(c, id, []string{"org:7"}, "pwd")`. They join the scopes the program asked for, and each must be
+one the client is registered for, or `Approve` fails with a plain error (a server error, 500: the page is wrong, not the
+person) and the request stays open. The last arguments of `Approve` say how the person signed in (`pwd`, `otp`, `mfa`;
 RFC 8176) and become the claim `amr`.
 
 **The page for device codes** does the same with `op.Device`, `op.ApproveDevice` and `op.DenyDevice`.

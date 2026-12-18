@@ -118,7 +118,7 @@ router.GET("/signin", kit.Optional(), func(c *gin.Context) {
 router.POST("/signin/approve", kit.Required(), approve)
 
 func approve(c *gin.Context) {
-    to, err := op.Approve(c, c.Query("request"), "pwd")
+    to, err := op.Approve(c, c.Query("request"), nil, "pwd")
     if err != nil {
         api.Fail(c, err)
         return
@@ -166,7 +166,7 @@ type Request struct {
     Silent, SignIn                  bool
 }
 func (p *Provider) Request(c *gin.Context, id string) (Request, error)
-func (p *Provider) Approve(c *gin.Context, id string, amr ...string) (redirect string, err error)
+func (p *Provider) Approve(c *gin.Context, id string, scopes []string, amr ...string) (redirect string, err error)
 func (p *Provider) Deny(c *gin.Context, id string) (redirect string, err error)
 
 type Device struct {

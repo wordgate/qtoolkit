@@ -408,3 +408,33 @@ func TestApprove_KeepsMFA(t *testing.T) {
 	require.NoError(t, e.db.Table("auth_sessions").Where("mfa = 1").Count(&n).Error)
 	assert.EqualValues(t, 2, n)
 }
+
+func TestApprove_AddedScopes(t *testing.T) {
+	e := newEnv(t)
+	var seen []string
+	e.users.set(func(g Grant) (TokenClaims, error) { seen = g.Scopes; return TokenClaims{}, nil })
+	b := e.browser()
+	id := b.authorize("laptop", "scope", "openid email")
+	b.login("u1", 0)
+	to := location(t, b.approve(id, "org:7", "email"))
+	require.Equal(t, "/authorize/callback", to.Path)
+	back := location(t, b.do("GET", to.String(), nil))
+	got := tokensOf(t, e.redeem("laptop", back.Query().Get("code")))
+	assert.Equal(t, []string{"openid", "email", "org:7"}, seen, "requested first, each once")
+	assert.Equal(t, "openid email org:7", got.Scope)
+	assert.Equal(t, "openid email org:7", part(t, got.Access, 1)["scope"])
+}
+
+func TestApprove_AddedScopeNotRegistered(t *testing.T) {
+	e := newEnv(t)
+	b := e.browser()
+	id := b.authorize("laptop", "scope", "openid")
+	b.login("u1", 0)
+	assert.Equal(t, 500, b.approve(id, "org:7", "admin").Code)
+	var n int64
+	require.NoError(t, e.db.Table("oidc_grants").Count(&n).Error)
+	assert.Zero(t, n)
+	_, status := b.request(id)
+	assert.Equal(t, 200, status, "the request is still open")
+	assert.Equal(t, 303, b.approve(id, "org:7").Code)
+}

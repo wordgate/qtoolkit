@@ -43,16 +43,20 @@ func (p *Provider) claims(ctx context.Context, g Grant) (TokenClaims, error) {
 	return claims, nil
 }
 
-// Approve gives the program what it asked for, on behalf of the person whose
+// Approve gives the program what it asked for, and the scopes the page added, on behalf of the person whose
 // session of the auth kit came with c. amr says how they signed in, such as "pwd"
-// (RFC 8176). Send the browser to the returned address.
+// (RFC 8176). scopes are what the sign-in page adds to the request, such as the
+// school the person picked ("org:7"): they join the requested scopes, each once, and
+// each must be one the client is registered for. Otherwise the page is wrong and not
+// the person: the error is plain, api.Fail answers 500, no grant is made and the
+// request stays open. nil adds nothing. Send the browser to the returned address.
 //
 // Call it for a POST of the sign-in page, behind the auth kit's Optional or
 // Required: those refuse a form of another site. Call it at once for a Silent
 // request. Errors are for api.Fail: 401 if the person must sign in (again), 403 if
 // Users.Tokens denies it, 404, 409 and 410 as from Request. A Silent request gets
 // the address with which the program learns of a 401 or 403.
-func (p *Provider) Approve(c *gin.Context, id string, amr ...string) (redirect string, err error) {
+func (p *Provider) Approve(c *gin.Context, id string, scopes []string, amr ...string) (redirect string, err error) {
 	ctx := c.Request.Context()
 	row, err := p.loadRequest(c, id)
 	if err != nil {
@@ -61,12 +65,21 @@ func (p *Provider) Approve(c *gin.Context, id string, amr ...string) (redirect s
 	if row.answered() {
 		return "", errAnswered
 	}
+	granted := slices.Clone(row.Params.Scopes)
+	for _, add := range scopes {
+		if len(p.clients[row.ClientID].grant([]string{add})) == 0 {
+			return "", fmt.Errorf("oidc: Approve was given the scope %q, which client %q is not registered for", add, row.ClientID)
+		}
+		if !slices.Contains(granted, add) {
+			granted = append(granted, add)
+		}
+	}
 	s, err := p.session(c)
 	if err != nil {
 		return "", err
 	}
 	if p.recent(row, s) {
-		g := Grant{ClientID: row.ClientID, Scopes: row.Params.Scopes, AMR: amr}
+		g := Grant{ClientID: row.ClientID, Scopes: granted, AMR: amr}
 		err = p.createGrant(ctx, s, g, func(tx *gorm.DB, grantID string) (bool, error) {
 			done := p.open(tx, id).Update("grant_id", grantID)
 			return done.RowsAffected == 1, done.Error

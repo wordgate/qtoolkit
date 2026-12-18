@@ -65,7 +65,7 @@ func ExampleNew() {
 	op.Mount(router) // at the root of the issuer
 
 	approve := func(c *gin.Context) {
-		to, err := op.Approve(c, c.Query("request"), "pwd")
+		to, err := op.Approve(c, c.Query("request"), nil, "pwd")
 		if err != nil {
 			api.Fail(c, err)
 			return
