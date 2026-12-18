@@ -46,6 +46,8 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/gin-contrib/sse v1.1.2 // indirect
+	github.com/go-crypt/crypt v0.4.15 // indirect
+	github.com/go-crypt/x v0.4.17 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
@@ -88,4 +90,17 @@ require (
 	gopkg.in/alexcesaro/quotedprintable.v3 v3.0.0-20150716171945-2caba252f4dc // indirect
 	gopkg.in/gomail.v2 v2.0.0-20160411212932-81ebce5c23df // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
+)
+
+// The example builds against the code beside it, not the last release.
+replace (
+	github.com/wordgate/qtoolkit/api => ../api
+	github.com/wordgate/qtoolkit/auth => ../auth
+	github.com/wordgate/qtoolkit/auth/gormstore => ../auth/gormstore
+	github.com/wordgate/qtoolkit/aws/ses => ../aws/ses
+	github.com/wordgate/qtoolkit/crud => ../crud
+	github.com/wordgate/qtoolkit/db => ../db
+	github.com/wordgate/qtoolkit/mail => ../mail
+	github.com/wordgate/qtoolkit/redis => ../redis
+	github.com/wordgate/qtoolkit/tenant => ../tenant
 )

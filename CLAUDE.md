@@ -59,7 +59,8 @@ uncommitted changes included: `test_run(path=<worktree>, suites="...", args="...
 
 On the Mac, `go build ./<module>/...` and `go vet ./<module>/...` work, in workspace mode.
 After a change of dependencies run `go mod tidy` in the module. A module that needs an unpublished change of a
-sibling works in workspace mode only: publish the sibling first, then raise the version in its `go.mod`.
+sibling works in workspace mode only: publish the sibling first, then raise the version in its `go.mod`. `example` is
+the exception: it points at its siblings with `replace`, so it always builds against the code beside it.
 
 ## Design documents
 
