@@ -147,85 +147,83 @@
   const figure = (title, note, ...kids) => el('figure', {}, el('figcaption', {}, title, note ? el('small', {}, note) : ''), ...kids);
 
   class GrowthFunnel extends HTMLElement {
-    static observedAttributes = ['funnel', 'from', 'to', 'scope', 'filter', 'group', 'show'];
-    #root;
-    #out;
-    #pending = false;
-    #seq = 0;
-    #charts = [];
-    #last = null;
-    #resize = new ResizeObserver(() => this.#charts.forEach(c => c.resize()));
-    #redraw = () => this.#last && this.#draw(this.#last);
+    // No class fields or #private members: Chrome 80 must parse this file (they need ES2022).
+    static get observedAttributes() { return ['funnel', 'from', 'to', 'scope', 'filter', 'group', 'show']; }
 
     constructor() {
       super();
-      this.#root = this.attachShadow({ mode: 'open' });
-      this.#root.append(el('style', {}, css));
-      this.#out = el('div', { 'aria-live': 'polite' });
-      this.#root.append(this.#out);
+      this._pending = false;
+      this._seq = 0;
+      this._charts = [];
+      this._last = null;
+      this._resize = new ResizeObserver(() => this._charts.forEach(c => c.resize()));
+      this._redraw = () => this._last && this._draw(this._last);
+      const root = this.attachShadow({ mode: 'open' });
+      this._out = el('div', { 'aria-live': 'polite' });
+      root.append(el('style', {}, css), this._out);
     }
 
     connectedCallback() {
-      this.#resize.observe(this);
-      dark.addEventListener('change', this.#redraw);
-      this.#schedule();
+      this._resize.observe(this);
+      dark.addEventListener('change', this._redraw);
+      this._schedule();
     }
     disconnectedCallback() {
-      this.#resize.disconnect();
-      dark.removeEventListener('change', this.#redraw);
-      this.#dispose();
+      this._resize.disconnect();
+      dark.removeEventListener('change', this._redraw);
+      this._dispose();
     }
     attributeChangedCallback(name, oldVal, newVal) {
       if (oldVal === newVal) return;
-      if (name === 'show') this.#redraw(); // display only: redraw, no refetch
-      else this.#schedule();
+      if (name === 'show') this._redraw(); // display only: redraw, no refetch
+      else this._schedule();
     }
 
     // Batch several attribute changes into one request.
-    #schedule() {
-      if (this.#pending || !this.isConnected) return;
-      this.#pending = true;
-      queueMicrotask(() => { this.#pending = false; this.#load(); });
+    _schedule() {
+      if (this._pending || !this.isConnected) return;
+      this._pending = true;
+      queueMicrotask(() => { this._pending = false; this._load(); });
     }
 
-    async #load() {
+    async _load() {
       const key = this.getAttribute('funnel');
-      if (!key) return this.#show(el('p', { class: 'err' }, 'growth-funnel: missing funnel attribute'));
+      if (!key) return this._show(el('p', { class: 'err' }, 'growth-funnel: missing funnel attribute'));
       const url = new URL('funnels/' + encodeURIComponent(key), base);
       for (const a of ['from', 'to', 'scope', 'filter', 'group']) {
         const v = this.getAttribute(a);
         if (v) url.searchParams.set(a, v);
       }
-      const seq = ++this.#seq;
-      this.#out.setAttribute('aria-busy', 'true'); // the previous render stays, dimmed
+      const seq = ++this._seq;
+      this._out.setAttribute('aria-busy', 'true'); // the previous render stays, dimmed
       try {
         const [res, ec] = await Promise.all([
           fetch(url, { credentials: 'include', headers: growth.headers }),
           loadECharts().catch(() => null),
         ]);
         const data = await res.json().catch(() => ({}));
-        if (seq !== this.#seq) return;
+        if (seq !== this._seq) return;
         if (!res.ok) throw new Error(data.error || res.status + ' ' + res.statusText);
-        this.#last = { r: data, ec };
-        this.#draw(this.#last);
+        this._last = { r: data, ec };
+        this._draw(this._last);
       } catch (e) {
-        if (seq === this.#seq) this.#show(el('p', { class: 'err' }, 'Could not load funnel: ' + e.message));
+        if (seq === this._seq) this._show(el('p', { class: 'err' }, 'Could not load funnel: ' + e.message));
       } finally {
-        if (seq === this.#seq) this.#out.setAttribute('aria-busy', 'false');
+        if (seq === this._seq) this._out.setAttribute('aria-busy', 'false');
       }
     }
 
-    #dispose() { this.#charts.forEach(c => c.dispose()); this.#charts = []; }
-    #show(node) { this.#dispose(); this.#out.replaceChildren(node); }
+    _dispose() { this._charts.forEach(c => c.dispose()); this._charts = []; }
+    _show(node) { this._dispose(); this._out.textContent = ''; this._out.append(node); }
 
-    #draw({ r, ec }) {
+    _draw({ r, ec }) {
       const cs = getComputedStyle(this);
       const t = Object.fromEntries(VARS.map(k => [k, cs.getPropertyValue('--_' + k).trim()]));
       // show="totals funnel daily groups" (any subset, any order of words); absent = all.
       const shown = (this.getAttribute('show') || 'totals funnel daily groups').split(/\s+/);
       const on = part => shown.includes(part);
       const steps = r.steps || [], daily = r.daily || [], groups = r.groups || [];
-      const first = steps[0]?.count || 0, last = steps.at(-1);
+      const first = steps[0]?.count || 0, last = steps[steps.length - 1];
       const frag = el('div', { part: 'report' });
       const plots = []; // [container, option] pairs, initialised once in the DOM
 
@@ -268,7 +266,7 @@
 
       // Daily: entered vs completed by entry day.
       if (on('daily') && daily.length) {
-        const range = `${daily[0].date} – ${daily.at(-1).date}, UTC, by entry day`;
+        const range = `${daily[0].date} – ${daily[daily.length - 1].date}, UTC, by entry day`;
         const dots = daily.length <= 14;
         frag.append(figure('Per day', range, ec ? plot(240, {
           color: [t.c1, t.c2],
@@ -291,7 +289,7 @@
       // Groups: conversion per group, ranked; the table keeps every count.
       if (on('groups') && groups.length) {
         const name = this.getAttribute('group') || 'group';
-        const conv = g => g.steps[0] ? g.steps.at(-1) / g.steps[0] : 0;
+        const conv = g => g.steps[0] ? g.steps[g.steps.length - 1] / g.steps[0] : 0;
         const ranked = [...groups].sort((a, b) => conv(b) - conv(a) || b.steps[0] - a.steps[0]).slice(0, 15);
         frag.append(figure('Conversion by ' + name, groups.length > 15 ? 'top 15 by conversion' : '', ec ? plot(ranked.length * 34 + 16, {
           grid: { left: 8, right: 110, top: 8, bottom: 8, containLabel: true },
@@ -300,7 +298,7 @@
                    axisLabel: { color: t.text, width: 160, overflow: 'truncate' } },
           tooltip: { trigger: 'item', formatter: p => {
             const g = ranked[p.dataIndex];
-            return `<b>${pct(conv(g))}</b> ${esc(g.key)}<br>${num(g.steps.at(-1))} of ${num(g.steps[0])} completed`;
+            return `<b>${pct(conv(g))}</b> ${esc(g.key)}<br>${num(g.steps[g.steps.length - 1])} of ${num(g.steps[0])} completed`;
           } },
           series: [{ type: 'bar', data: ranked.map(conv), barWidth: 18, itemStyle: { color: t.c1, borderRadius: [0, 4, 4, 0] },
                      showBackground: true, backgroundStyle: { color: t.track, borderRadius: 4 },
@@ -311,11 +309,11 @@
       }
 
       if (!first) frag.append(el('p', { class: 'muted' }, 'Nobody entered this funnel in the range.'));
-      this.#show(frag);
+      this._show(frag);
       for (const [div, option] of plots) {
         const chart = ec.init(div, null, { renderer: 'canvas' });
         chart.setOption(option);
-        this.#charts.push(chart);
+        this._charts.push(chart);
       }
     }
   }
