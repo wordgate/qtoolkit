@@ -33,6 +33,10 @@ github.com/gin-contrib/sse v1.1.0 h1:n0w2GMuUpWDVp7qSpvze6fAu9iRxJY4Hmj6AmBOU05w
 github.com/gin-contrib/sse v1.1.0/go.mod h1:hxRZ5gVpWMT7Z0B0gSNYqqsSCNIJMjzvm6fqCz9vjwM=
 github.com/gin-gonic/gin v1.12.0 h1:b3YAbrZtnf8N//yjKeU2+MQsh2mY5htkZidOM7O0wG8=
 github.com/gin-gonic/gin v1.12.0/go.mod h1:VxccKfsSllpKshkBWgVgRniFFAzFb9csfngsqANjnLc=
+github.com/go-crypt/crypt v0.4.15 h1:D5GK4Az/Ql9xREM9iLoIOKTa/3AvyGONJKFGpwCacaI=
+github.com/go-crypt/crypt v0.4.15/go.mod h1:pgepySBM4uZl9tJCc75vQKXAAqTCHPdx03VqYUEkVGM=
+github.com/go-crypt/x v0.4.17 h1:SK642R97T/DyDRvm8FGu5Cr2z3rH5/mV+Axc7ve2PL0=
+github.com/go-crypt/x v0.4.17/go.mod h1:RtDB/Rvuknl8d0IvBtbRgi7UPQ+kt9mWLyIUNOBiep4=
 github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
 github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
 github.com/go-playground/assert/v2 v2.2.0 h1:JvknZsQTYeFEAhQwI4qEt9cyV5ONwRHC+lYKSsYSR8s=
@@ -121,8 +125,8 @@ github.com/ugorji/go/codec v1.3.1 h1:waO7eEiFDwidsBN6agj1vJQ4AG7lh2yqXyOXqhgQuyY
 github.com/ugorji/go/codec v1.3.1/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
 github.com/wordgate/qtoolkit/api v1.5.60 h1:YE+WwIL9pTUl9Z7Z/+jovcAk8fU3Nyp8y0RSIDBoEEc=
 github.com/wordgate/qtoolkit/api v1.5.60/go.mod h1:TZDCTXt0VY0oguy7/69bLavOTkfCFPtV4XdS3QrYyEk=
-github.com/wordgate/qtoolkit/auth v1.5.60 h1:KocYC82pjrZIhYkzTw4LWjAMwGeNU1qNtcSy6ieRrrY=
-github.com/wordgate/qtoolkit/auth v1.5.60/go.mod h1:LgMynh32bgMvwtezzDbwMMD5Cl/4f+CWQbFcjTfB/x4=
+github.com/wordgate/qtoolkit/auth v1.5.74 h1:FQU/rz7unv691D990XTgB9R1uqlMDEXm/Fpz5UcpOXE=
+github.com/wordgate/qtoolkit/auth v1.5.74/go.mod h1:yz2kreOxnk8nUlzfm1HX0O+SQJ12szUrS8BEpDUj3AE=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M=
 github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=

@@ -161,14 +161,22 @@ func TestRefresh_NotForTheKit(t *testing.T) {
 
 func TestRefresh_Parallel(t *testing.T) {
 	e := newEnv(t)
-	token := e.signIn().Refresh
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Add(1)
-		go func() { defer wg.Done(); tokensOf(t, e.refresh(token)) }()
+	for client, first := range map[string]tokens{"cli": e.signIn(), "desk": e.desk(0)} {
+		next := make(chan string, 20)
+		var wg sync.WaitGroup
+		for range cap(next) {
+			wg.Add(1)
+			go func() { defer wg.Done(); next <- tokensOf(t, e.refreshAs(client, first.Refresh)).Refresh }()
+		}
+		wg.Wait()
+		// Then each with a token of its own, which nothing but the grant makes wait.
+		for range cap(next) {
+			wg.Add(1)
+			go func() { defer wg.Done(); tokensOf(t, e.refreshAs(client, <-next)) }()
+		}
+		wg.Wait()
 	}
-	wg.Wait()
-	assert.EqualValues(t, 2, e.liveSessions("u1"))
+	assert.EqualValues(t, 4, e.liveSessions("u1"))
 }
 
 // No step waits for a second connection while it holds one.
@@ -198,16 +206,23 @@ func TestRefresh_SmallPool(t *testing.T) {
 
 func TestRefresh_AgainstRevokeUser(t *testing.T) {
 	e := newEnv(t)
-	for range 50 {
-		token := e.signIn().Refresh
+	for i := range 100 {
+		client, token := "cli", ""
+		if i%2 == 0 {
+			token = e.signIn().Refresh
+		} else {
+			client, token = "desk", e.desk(0).Refresh
+		}
 		var wg sync.WaitGroup
 		got := make(chan string, 3)
 		for range 3 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if w := e.refresh(token); w.Code == 200 {
+				if w := e.refreshAs(client, token); w.Code == 200 {
 					got <- tokensOf(t, w).Refresh
+				} else {
+					assert.Equal(t, "invalid_grant", errorOf(w), w.Body.String())
 				}
 			}()
 		}
@@ -216,8 +231,8 @@ func TestRefresh_AgainstRevokeUser(t *testing.T) {
 		wg.Wait()
 		close(got)
 		for next := range got {
-			assert.Equal(t, "invalid_grant", errorOf(e.refresh(next)))
+			assert.Equal(t, "invalid_grant", errorOf(e.refreshAs(client, next)))
 		}
-		require.Equal(t, "invalid_grant", errorOf(e.refresh(token)))
+		require.Equal(t, "invalid_grant", errorOf(e.refreshAs(client, token)))
 	}
 }

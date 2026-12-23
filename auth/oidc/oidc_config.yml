@@ -4,7 +4,8 @@
 auth:
   # The public https origin of this service, without a path (required). http only on a loopback host (an address, localhost or a name under it).
   issuer: "https://accounts.example.com"
-  # How long a program with offline_access stays signed in, counted from the sign-in (default: 720h)
+  # How long a program with offline_access stays signed in, counted from the sign-in (default: 720h).
+  # A client's idle_ttl replaces it.
   session_ttl: "720h"
 
   oidc:
@@ -40,6 +41,9 @@ auth:
         redirect_uris: ["http://127.0.0.1/callback"]
         # offline_access: the program gets refresh tokens
         scopes: ["openid", "email", "offline_access"]
+        # Signed in until it has not been used for this long, with no total limit, instead of auth.session_ttl
+        # after the sign-in. Each refresh starts it again. Needs offline_access.
+        idle_ttl: "2160h"
         # May use device codes
         device: true
         # A further audience of its access tokens: what Provider.Required checks

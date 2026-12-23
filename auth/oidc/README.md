@@ -7,7 +7,7 @@ programs, such as a desktop tool, a command line or a web application. The proto
 | A program gets | How |
 |---|---|
 | a sign-in | authorization code, with PKCE `S256` (required for programs on a person's computer) |
-| to stay signed in, 30 days from the sign-in | scope `offline_access`: refresh tokens, each good for one use |
+| to stay signed in, 30 days from the sign-in or as long as it is used | scope `offline_access`: refresh tokens, each good for one use |
 | a sign-in without a browser of its own | device code |
 | who the person is | ID token and `/userinfo` |
 | your API | an access token that `op.Required(audience)` accepts |
@@ -92,6 +92,12 @@ Every approval creates a session in the `auth.SessionStore`, and the grant has i
 - Refresh, code exchange, `/userinfo` and `op.Required` read the session each time and stop at once. A service that
   only checks the signature accepts an access token until it expires, at most 10 minutes.
 - With `offline_access` a grant lives until `auth.session_ttl` after the **sign-in**, otherwise 21 minutes.
+- For a client with `idle_ttl` it lives that long after its last refresh, and until the first one after the approval.
+  There is no total limit. Calling the API or `/userinfo` with an access token is no use in this sense. If the end
+  cannot be stored the refresh answers 503, and the program tries again with the same token; such a try can count as
+  a use. A refresh that arrives before the end succeeds, also if it is answered after it. A shorter `idle_ttl` does not
+  bring forward an end that is already stored.
+  Each refresh stores a row that `Purge` deletes only with its grant, so a grant in use keeps growing: up to 144 rows a day.
 - A code that is used twice, and a refresh token that is used again later than 10 seconds after its first use, end the
   grant: somebody has copied it. A retry within 10 seconds gets new tokens.
 
@@ -136,7 +142,7 @@ a description by hand, not the code: change it with the code, then run both comm
 | Model | What it checks |
 |---|---|
 | `spec/GrantApproval` | After `RevokeUser` no grant of an older sign-in is live, also one that was being approved. A request gets one grant. A code gives tokens once and only while the grant is live, and a second use ends the grant. |
-| `spec/GrantRefresh` | No refresh succeeds after the grant has ended. A use after the window ends the grant, a retry within it gets a working token, even if it waits for the lock. |
+| `spec/GrantRefresh` | No refresh succeeds after the grant has ended. A use after the window ends the grant, a retry within it gets a working token, even if it waits for the lock. With `idle_ttl`, a grant that is used in time is neither refused nor purged, an unused one ends, no end moves back, and that of a revoked session does not move, also when a refresh fails half-way or meets either `Purge`. |
 | `spec/DeviceCode` | A device code gives tokens at most once, never after a denial or the expiry. A poll that came too early, and no other, is told to slow down and changes nothing. |
 
 ```sh

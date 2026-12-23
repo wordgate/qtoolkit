@@ -140,6 +140,9 @@ func (p *Provider) createGrant(ctx context.Context, browser *auth.Session, g Gra
 	expires := now.Add(onlineTTL)
 	if slices.Contains(g.Scopes, oidc.ScopeOfflineAccess) {
 		expires = g.AuthTime.Add(p.sessionTTL)
+		if idle := p.idleTTL(g.ClientID); idle > 0 {
+			expires = now.Add(idle)
+		}
 	}
 	err := p.sessions.Tx(ctx, func(tx auth.SessionTx) error {
 		return tx.CreateSession(auth.Session{ID: g.ID, UserID: g.UserID, MFA: browser.MFA, AuthTime: g.AuthTime, ExpiresAt: expires})
@@ -155,6 +158,15 @@ func (p *Provider) createGrant(ctx context.Context, browser *auth.Session, g Gra
 		}
 	}
 	return err
+}
+
+// idleTTL is how long a grant of the client lives after its last refresh; 0 if a
+// refresh does not move its end.
+func (p *Provider) idleTTL(clientID string) time.Duration {
+	if cl := p.clients[clientID]; cl != nil {
+		return cl.idleTTL
+	}
+	return 0
 }
 
 func (p *Provider) attachGrant(ctx context.Context, browser *auth.Session, g Grant, expires time.Time, attach func(*gorm.DB, string) (bool, error)) error {

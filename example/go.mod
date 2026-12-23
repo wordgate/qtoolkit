@@ -8,7 +8,7 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
 	github.com/wordgate/qtoolkit/api v1.5.65
-	github.com/wordgate/qtoolkit/auth v1.5.65
+	github.com/wordgate/qtoolkit/auth v1.5.74
 	github.com/wordgate/qtoolkit/auth/gormstore v1.5.65
 	github.com/wordgate/qtoolkit/crud v1.5.65
 	github.com/wordgate/qtoolkit/db v1.5.65

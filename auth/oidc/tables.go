@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"gorm.io/gorm"
@@ -91,18 +92,42 @@ func (p *Provider) Migrate() error {
 // It runs at READ COMMITTED, which locks no gaps, like the Purge of auth/gormstore.
 // A refresh token that is stored meanwhile for a deleted grant stays behind, and is
 // refused like any other of a grant that has ended.
+//
+// A refresh of a client with idle_ttl moves expires_at: it locks the grant and then
+// its entry in the index. A delete by expires_at locks them the other way round, and
+// also those of the first grant that has not ended, so the two would deadlock. The
+// ended grants are therefore read without a lock and deleted by their ID.
 func (p *Provider) Purge(ctx context.Context, before time.Time) error {
-	return p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := tx.Exec(`DELETE t FROM oidc_refresh_tokens t
-			JOIN oidc_grants g ON g.id = t.grant_id WHERE g.expires_at < ?`, before).Error
-		if err != nil {
+	db, readCommitted := p.db.WithContext(ctx), &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	var ended []string
+	if err := db.Model(&grantRow{}).Where("expires_at < ?", before).Pluck("id", &ended).Error; err != nil {
+		return err
+	}
+	for _, id := range ended {
+		// Tokens first, as a refresh locks them.
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("grant_id = ?", id).Delete(&refreshRow{}).Error; err != nil {
+				return err
+			}
+			done := tx.Where("id = ? AND expires_at < ?", id, before).Delete(&grantRow{})
+			if done.Error == nil && done.RowsAffected == 0 {
+				return errMoved
+			}
+			return done.Error
+		}, readCommitted)
+		if err != nil && !errors.Is(err, errMoved) {
 			return err
 		}
-		for _, row := range []any{&grantRow{}, &requestRow{}, &deviceRow{}} {
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, row := range []any{&requestRow{}, &deviceRow{}} {
 			if err := tx.Where("expires_at < ?", before).Delete(row).Error; err != nil {
 				return err
 			}
 		}
 		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	}, readCommitted)
 }
+
+// errMoved rolls back: a refresh has moved the end of the grant, which keeps its tokens.
+var errMoved = errors.New("oidc: the grant has not ended")

@@ -9,8 +9,8 @@ require (
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
 	github.com/wordgate/qtoolkit/api v1.5.65
-	github.com/wordgate/qtoolkit/auth v1.5.65
-	github.com/wordgate/qtoolkit/auth/gormstore v1.5.65
+	github.com/wordgate/qtoolkit/auth v1.5.74
+	github.com/wordgate/qtoolkit/auth/gormstore v1.5.74
 	github.com/zitadel/oidc/v3 v3.55.1
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/gorm v1.31.2
@@ -30,6 +30,8 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.15 // indirect
 	github.com/gin-contrib/sse v1.1.0 // indirect
 	github.com/go-chi/chi/v5 v5.5.0 // indirect
+	github.com/go-crypt/crypt v0.4.15 // indirect
+	github.com/go-crypt/x v0.4.17 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-playground/locales v0.14.1 // indirect

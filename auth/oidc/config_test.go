@@ -54,6 +54,9 @@ func TestNew_ConfigErrors(t *testing.T) {
 		"secret":                {"auth.oidc.clients", change(2, "secret_sha256", "web-secret"), "auth.oidc.clients[2].secret_sha256 must be the SHA-256 of the secret as 64 hexadecimal digits"},
 		"no way to sign in":     {"auth.oidc.clients", change(0, "redirect_uris", nil), "auth.oidc.clients[0] needs redirect_uris or device"},
 		"device signs in again": {"auth.oidc.clients", change(1, "reauthenticate", true), "auth.oidc.clients[1]: reauthenticate does not work with device"},
+		"idle ttl":              {"auth.oidc.clients", change(1, "idle_ttl", "long"), `auth.oidc.clients[1].idle_ttl must be a positive duration such as "8760h"`},
+		"idle ttl zero":         {"auth.oidc.clients", change(1, "idle_ttl", "0s"), `auth.oidc.clients[1].idle_ttl must be a positive duration such as "8760h"`},
+		"idle ttl for nothing":  {"auth.oidc.clients", change(0, "idle_ttl", "8760h"), "auth.oidc.clients[0].idle_ttl needs the scope offline_access"},
 		"plain http redirect":   {"auth.oidc.clients", change(2, "redirect_uris", []string{"http://app.example.com/callback"}), `auth.oidc.clients[2].redirect_uris: "http://app.example.com/callback" must be https, or http on a loopback address, without fragment`},
 		"redirect fragment":     {"auth.oidc.clients", change(2, "redirect_uris", []string{"https://app.example.com/#x"}), `auth.oidc.clients[2].redirect_uris: "https://app.example.com/#x" must be https, or http on a loopback address, without fragment`},
 	} {

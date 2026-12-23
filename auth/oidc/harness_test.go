@@ -150,6 +150,8 @@ func testClients() []map[string]any {
 			"scopes": []string{"openid", "email", "offline_access"}, "device": true, "audience": "api"},
 		{"id": "web", "name": "Web application", "redirect_uris": []string{webURI},
 			"scopes": []string{"openid", "email", "offline_access"}, "secret_sha256": hex.EncodeToString(secret[:])},
+		{"id": "desk", "name": "Desktop program", "redirect_uris": []string{cliURI},
+			"scopes": []string{"openid", "email", "offline_access"}, "idle_ttl": "2160h"}, // 90 days
 	}
 }
 
@@ -329,7 +331,7 @@ func challenge() string {
 func authorizeURL(client string, change ...string) string {
 	q := url.Values{"response_type": {"code"}, "client_id": {client}, "state": {"st"}, "nonce": {"n"}, "scope": {"openid"},
 		"code_challenge": {challenge()}, "code_challenge_method": {"S256"}}
-	q.Set("redirect_uri", map[string]string{"laptop": laptopURI, "cli": "http://127.0.0.1:5555/callback", "web": webURI}[client])
+	q.Set("redirect_uri", map[string]string{"laptop": laptopURI, "cli": "http://127.0.0.1:5555/callback", "desk": "http://127.0.0.1:5556/callback", "web": webURI}[client])
 	for i := 0; i+1 < len(change); i += 2 {
 		if change[i+1] == "" {
 			q.Del(change[i])
@@ -405,7 +407,9 @@ func (e *env) pages() {
 			api.OK(c, req)
 		}
 	})
-	signin.POST("/approve", redirect(func(c *gin.Context) (string, error) { return e.op.Approve(c, c.Query("request"), c.QueryArray("add"), "pwd") }))
+	signin.POST("/approve", redirect(func(c *gin.Context) (string, error) {
+		return e.op.Approve(c, c.Query("request"), c.QueryArray("add"), "pwd")
+	}))
 	signin.POST("/deny", redirect(func(c *gin.Context) (string, error) { return e.op.Deny(c, c.Query("request")) }))
 }
 
@@ -487,8 +491,10 @@ func (e *env) signIn() tokens {
 	return tokensOf(e.t, e.redeem("cli", e.browser().login("u1", 0).code("cli", "scope", "openid offline_access")))
 }
 
-func (e *env) refresh(token string) *httptest.ResponseRecorder {
-	return e.post("/oauth/token", form("grant_type", "refresh_token", "client_id", "cli", "refresh_token", token))
+func (e *env) refresh(token string) *httptest.ResponseRecorder { return e.refreshAs("cli", token) }
+
+func (e *env) refreshAs(client, token string) *httptest.ResponseRecorder {
+	return e.post("/oauth/token", form("grant_type", "refresh_token", "client_id", client, "refresh_token", token))
 }
 
 func (e *env) userInfo(access string) *httptest.ResponseRecorder {

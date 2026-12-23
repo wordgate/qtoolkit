@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/wordgate/qtoolkit/auth"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"gorm.io/gorm"
@@ -56,10 +57,22 @@ func (s storage) TokenRequestByRefreshToken(ctx context.Context, token string) (
 // one that was presented, empty for a code. A token is good for one use and for
 // retries within reuseWindow after it; used later, somebody has copied it, and the
 // grant ends.
+//
+// With idle_ttl a refresh also moves the end of the grant, which is in two tables,
+// each with its own Purge. The session comes first: if that fails the token is
+// unused. If the transaction then fails, the next try moves both.
 func (s storage) CreateAccessAndRefreshTokens(ctx context.Context, _ op.TokenRequest, current string) (string, string, time.Time, error) {
 	p, call := s.p, callFrom(ctx)
 	next := rand.Text() + rand.Text()
 	late := false
+	idle := p.idleTTL(call.grant.ClientID)
+	moves, until := current != "" && idle > 0, p.time().Add(idle)
+	if moves {
+		err := p.sessions.Tx(ctx, func(tx auth.SessionTx) error { return tx.Extend(call.grant.ID, until) })
+		if err != nil {
+			return "", "", time.Time{}, p.fail(ctx, err)
+		}
+	}
 	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if current != "" {
 			var row refreshRow
@@ -79,7 +92,14 @@ func (s storage) CreateAccessAndRefreshTokens(ctx context.Context, _ op.TokenReq
 				return nil
 			}
 		}
-		return tx.Create(&refreshRow{TokenHash: hash(next), GrantID: call.grant.ID}).Error
+		if err := tx.Create(&refreshRow{TokenHash: hash(next), GrantID: call.grant.ID}).Error; err != nil {
+			return err
+		}
+		if !moves {
+			return nil
+		}
+		// A parallel refresh may have moved it further.
+		return tx.Model(&grantRow{}).Where("id = ? AND expires_at < ?", call.grant.ID, until).Update("expires_at", until).Error
 	})
 	if err != nil {
 		return "", "", time.Time{}, p.fail(ctx, err)

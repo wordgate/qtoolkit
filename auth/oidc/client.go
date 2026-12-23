@@ -24,7 +24,9 @@ type client struct {
 	Scopes         []string `mapstructure:"scopes"`
 	Reauthenticate bool     `mapstructure:"reauthenticate"`
 	Device         bool     `mapstructure:"device"`
+	IdleTTL        string   `mapstructure:"idle_ttl"`
 
+	idleTTL  time.Duration // 0: the grant's end is fixed
 	loginURL string
 }
 

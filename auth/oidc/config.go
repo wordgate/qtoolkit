@@ -211,6 +211,16 @@ func (c *client) check() error {
 	if !slices.Contains(c.Scopes, "openid") {
 		return errors.New(".scopes must contain openid")
 	}
+	if c.IdleTTL != "" {
+		d, err := time.ParseDuration(c.IdleTTL)
+		if err != nil || d <= 0 {
+			return errors.New(`.idle_ttl must be a positive duration such as "8760h"`)
+		}
+		if !slices.Contains(c.Scopes, "offline_access") {
+			return errors.New(".idle_ttl needs the scope offline_access")
+		}
+		c.idleTTL = d
+	}
 	if c.SecretSHA256 != "" {
 		if b, err := hex.DecodeString(c.SecretSHA256); err != nil || len(b) != 32 {
 			return errors.New(".secret_sha256 must be the SHA-256 of the secret as 64 hexadecimal digits")

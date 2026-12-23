@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wordgate/qtoolkit/auth"
+	"github.com/wordgate/qtoolkit/auth/gormstore"
+	"gorm.io/gorm"
 )
 
 func (e *env) rows(table string) int64 {
@@ -104,4 +108,94 @@ func TestPurge_AgainstTraffic(t *testing.T) {
 	var tokens int64
 	require.NoError(t, e.db.Raw("SELECT COUNT(*) FROM oidc_refresh_tokens t JOIN oidc_grants g ON g.id = t.grant_id").Scan(&tokens).Error)
 	assert.EqualValues(t, 200, tokens, "and theirs")
+}
+
+// Each refresh moves the end of a grant in both tables while a job deletes by it.
+// No other row ends sooner than the grants in use, so the job's scan reaches these.
+func TestPurge_AgainstIdleGrants(t *testing.T) {
+	for name, job := range map[string]func(*env) func(context.Context, time.Time) error{
+		"sessions": func(e *env) func(context.Context, time.Time) error { return gormstore.New(e.db).Purge },
+		"grants":   func(e *env) func(context.Context, time.Time) error { return e.op.Purge },
+	} {
+		t.Run(name, func(t *testing.T) { purgeAgainstIdleGrants(t, job) })
+	}
+}
+
+func purgeAgainstIdleGrants(t *testing.T, job func(*env) func(context.Context, time.Time) error) {
+	e := newEnv(t)
+	var last [10]string
+	for i := range last {
+		last[i] = e.desk(0).Refresh
+	}
+	require.NoError(t, e.db.Exec("DELETE FROM auth_sessions WHERE id NOT IN (SELECT id FROM oidc_grants)").Error)
+
+	ctx, stop := context.WithCancel(context.Background())
+	var purging, work sync.WaitGroup
+	purge, purges := job(e), 0
+	purging.Add(1)
+	go func() {
+		defer purging.Done()
+		for ctx.Err() == nil {
+			if assert.NoError(t, purge(context.Background(), time.Now().Add(-time.Minute))) {
+				purges++
+			}
+		}
+	}()
+	for i := range last {
+		work.Add(1)
+		go func() {
+			defer work.Done()
+			for range 40 {
+				w := e.refreshAs("desk", last[i])
+				if !assert.Equal(t, 200, w.Code, w.Body.String()) {
+					return
+				}
+				last[i] = tokensOf(t, w).Refresh
+				past := time.Now().UTC().Add(-time.Hour)
+				old := grantRow{ID: rand.Text(), UserID: "u1", ClientID: "desk", AuthTime: past, ExpiresAt: past}
+				assert.NoError(t, e.db.Create(&old).Error)
+				assert.NoError(t, e.db.Create(&refreshRow{TokenHash: hash(old.ID), GrantID: old.ID}).Error)
+				assert.NoError(t, e.store.Tx(context.Background(), func(tx auth.SessionTx) error {
+					if err := tx.CreateSession(auth.Session{ID: old.ID, UserID: "u1", AuthTime: past, ExpiresAt: past}); err != nil {
+						return err
+					}
+					return tx.AddToken(auth.RefreshToken{Hash: sha256.Sum256([]byte(old.ID)), SessionID: old.ID})
+				}))
+			}
+		}()
+	}
+	work.Wait()
+	stop()
+	purging.Wait()
+	assert.Greater(t, purges, 5)
+	for _, token := range last {
+		assert.Equal(t, 200, e.refreshAs("desk", token).Code)
+	}
+}
+
+// A refresh that arrived before the end of its grant moves it while Purge waits for
+// its token: the grant and its token stay.
+func TestPurge_KeepsAGrantMovedMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now().UTC()
+	g := grantRow{ID: rand.Text(), UserID: "u1", ClientID: "desk", AuthTime: now.Add(-day), ExpiresAt: now.Add(-time.Hour)}
+	require.NoError(t, e.db.Create(&g).Error)
+	require.NoError(t, e.db.Create(&refreshRow{TokenHash: hash(g.ID), GrantID: g.ID}).Error)
+
+	purge := make(chan error, 1)
+	require.NoError(t, e.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&refreshRow{}).Where("token_hash = ?", hash(g.ID)).Update("used_at", now).Error; err != nil {
+			return err
+		}
+		go func() { purge <- e.op.Purge(context.Background(), now) }()
+		select {
+		case err := <-purge:
+			t.Fatalf("Purge did not wait for the locked token: %v", err)
+		case <-time.After(500 * time.Millisecond):
+		}
+		return tx.Model(&grantRow{}).Where("id = ?", g.ID).Update("expires_at", now.Add(deskIdle)).Error
+	}))
+	require.NoError(t, <-purge)
+	assert.EqualValues(t, 1, e.rows("oidc_grants"))
+	assert.EqualValues(t, 1, e.rows("oidc_refresh_tokens"))
 }
