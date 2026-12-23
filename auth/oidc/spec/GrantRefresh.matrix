@@ -1,17 +1,36 @@
 # TLC matrix for GrantRefresh.tla. Time is in abstract steps: only the order of
-# arrivals, first uses and the end of the window matters.
+# arrivals, first uses, ends and cuts matters.
 spec GrantRefresh.tla
 symmetry Perms
 check INVARIANTS TypeOK NoRefreshAfterRevoke LateReuseEndsGrant HonestRetrySucceeds OneFirstUse AnswerWorks
+check INVARIANTS UsedGrantLives UnusedGrantEnds EndsOnlyGrow RevokedStays PurgeKeepsLive
 reach RetriedAfterLoss | requests=1
 reach LateReuse | requests=1
 reach WaitedPastWindow | requests=1
 reach IssuedWhileDead | requests=1
 reach BothReadUnused | requests=2
-run requests=1 | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=2
+reach SessionMovedUnderPurge | idle, session purge
+reach TokenForPurgedSession | idle, session purge
+reach UsedPastFirstEnd | idle, session purge
+reach GrantMovedUnderPurge | idle, grant purge
+reach OnlySessionMoved | idle, grant purge
+reach GrantPurgedSessionLives | idle, grant purge
+reach Overtaken | idle, two at once
+reach RevokedBeforeExtend | idle, two at once
+# A client without idle_ttl, whose end is out of sight.
+run requests=1 | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=2 End=9 Idle=0 Lag=0 Purges={}
 # Three answers for one token: a window that slides shows only at the third.
-run three answers | Requests={r1} Window=1 MaxTime=3 MaxToken=3 Failures=0
-run requests=2 | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=0
-run requests=2 failures | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=1
-run requests=2 no window | Requests={r1,r2} Window=0 MaxTime=2 MaxToken=2 Failures=0
-run requests=3 | Requests={r1,r2,r3} Window=1 MaxTime=2 MaxToken=2 Failures=0
+run three answers | Requests={r1} Window=1 MaxTime=3 MaxToken=3 Failures=0 End=9 Idle=0 Lag=0 Purges={}
+run requests=2 | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=0 End=9 Idle=0 Lag=0 Purges={}
+run requests=2 failures | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=1 End=9 Idle=0 Lag=0 Purges={}
+run requests=2 no window | Requests={r1,r2} Window=0 MaxTime=2 MaxToken=2 Failures=0 End=9 Idle=0 Lag=0 Purges={}
+run requests=3 | Requests={r1,r2,r3} Window=1 MaxTime=2 MaxToken=2 Failures=0 End=9 Idle=0 Lag=0 Purges={}
+run fixed end | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=1 End=2 Idle=0 Lag=0 Purges={"session","grant"}
+run idle, session purge | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=0 End=2 Idle=2 Lag=0 Purges={"session"}
+run idle, grant purge | Requests={r1} Window=1 MaxTime=4 MaxToken=2 Failures=1 End=2 Idle=2 Lag=0 Purges={"grant"}
+run idle, both purges | Requests={r1} Window=1 MaxTime=5 MaxToken=2 Failures=1 End=3 Idle=3 Lag=0 Purges={"session","grant"}
+run idle, purges one step behind | Requests={r1} Window=1 MaxTime=5 MaxToken=2 Failures=1 End=2 Idle=2 Lag=1 Purges={"session","grant"}
+run idle, no window | Requests={r1} Window=0 MaxTime=3 MaxToken=2 Failures=2 End=2 Idle=2 Lag=0 Purges={"session","grant"}
+run idle, two at once | Requests={r1,r2} Window=1 MaxTime=2 MaxToken=2 Failures=0 End=1 Idle=1 Lag=0 Purges={}
+run idle, two at once, session purge | Requests={r1,r2} Window=1 MaxTime=3 MaxToken=2 Failures=0 End=2 Idle=2 Lag=0 Purges={"session"}
+run idle, two at once, grant purge | Requests={r1,r2} Window=1 MaxTime=2 MaxToken=2 Failures=1 End=1 Idle=1 Lag=0 Purges={"grant"}

@@ -2,10 +2,10 @@
 (* Refreshing one session: requests present refresh tokens of the session
    while somebody revokes it.
 
-   Source: auth/session.go, Refresh (lines 83-121), Revoke and RevokeUser (lines
-   122-134); auth/store.go, the contract; auth/gormstore/store.go, Tx,
+   Source: auth/session.go, Refresh (lines 83-120), Revoke and RevokeUser (lines
+   125-134); auth/store.go, the contract; auth/gormstore/store.go, Tx,
    LockByToken, MarkUsed, AddToken, Revoke and RevokeUser.
-   Source read at 8ec9029.
+   Source read at eb92ca7.
 
    A refresh takes these steps:
    - Arrive: read the clock, before anything can make the request wait. The
@@ -39,8 +39,9 @@
    longer or shorter by the difference. A database connection that dies
    releases its lock. One lock stands for the token row and the session row;
    storetest checks that taking both does not deadlock.
-   Not modelled: the expiry of the session, an unknown token (both are refused
-   without a write), other sessions, a session created while RevokeUser runs,
+   Not modelled: the expiry of the session and an unknown token (both are refused
+   without a write), Extend, which Refresh does not call and which writes only the
+   expiry (auth/oidc/spec/GrantRefresh.tla has it), other sessions, a session created while RevokeUser runs,
    which RevokeUser may miss, and access tokens, which outlive a revoke. *)
 EXTENDS Naturals, TLC
 

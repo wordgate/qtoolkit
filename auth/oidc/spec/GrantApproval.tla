@@ -3,9 +3,9 @@
    ends all sessions of that person; then the program redeems the code, perhaps
    twice at once.
 
-   Source: auth/oidc/grant.go:55-87 (Approve), 119-166 (createGrant,
-   attachGrant), 220-278 (AuthRequestByCode, spendCode)
-   Source read at 20b41d4
+   Source: auth/oidc/grant.go:59-100 (Approve), 132-191 (createGrant,
+   attachGrant), 245-303 (AuthRequestByCode, spendCode)
+   Source read at eb92ca7
 
    The library is github.com/zitadel/oidc v3.55.1, read on 2026-12-17. For a code
    it calls, in this order and with no transaction around it: AuthRequestByCode,
@@ -38,7 +38,8 @@
    Assumptions: RevokeUser and the transaction that creates a session exclude each
    other, as one statement on the index over user_id does at MariaDB's default
    isolation. A read by ID sees everything committed before it (no replica).
-   Not modelled: the expiry of the request and of the code, the browser's cookie,
+   Not modelled: the end of the grant, which GrantRefresh.tla has, the expiry of the
+   request and of the code, the browser's cookie,
    the checks of redirect URI and PKCE, a new sign-in after RevokeUser. *)
 EXTENDS Naturals, FiniteSets
 

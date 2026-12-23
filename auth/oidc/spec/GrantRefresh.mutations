@@ -86,3 +86,103 @@ detects TypeOK
 only requests=1
 - Issue(r) == /\ next <= MaxToken
 + Issue(r) == /\ TRUE
+
+mutation Extend does not check that the session is revoked
+detects RevokedStays
+only idle, session purge
+-                /\ ~dead
+-                /\ sEnd < Until(r)
++                /\ sEnd < Until(r)
+
+mutation Extend moves the session's end back
+detects EndsOnlyGrow
+only idle, two at once
+-                /\ ~dead
+-                /\ sEnd < Until(r)
++                /\ ~dead
+
+mutation the rotation moves the grant's end back
+detects EndsOnlyGrow
+only idle, two at once
+-             /\ gEnd' = IF Idle > 0 /\ gEnd < Until(r) THEN Until(r) ELSE gEnd
++             /\ gEnd' = IF Idle > 0 THEN Until(r) ELSE gEnd
+
+mutation the session's Purge does not check again under the lock
+detects PurgeKeepsLive
+only idle, session purge
+- SessionStillEnded == Ended(sEnd, sCut)
++ SessionStillEnded == sEnd # Gone
+
+mutation the session's Purge does not check again, and a used grant is lost
+detects UsedGrantLives
+only idle, session purge
+- SessionStillEnded == Ended(sEnd, sCut)
++ SessionStillEnded == sEnd # Gone
+
+mutation the grant's Purge does not check again under the lock
+detects PurgeKeepsLive
+only idle, grant purge
+- GrantStillEnded == Ended(gEnd, gCut)
++ GrantStillEnded == gEnd # Gone
+
+mutation the grant's Purge does not check again, and a used grant is lost
+detects UsedGrantLives
+only idle, grant purge
+- GrantStillEnded == Ended(gEnd, gCut)
++ GrantStillEnded == gEnd # Gone
+
+mutation a Purge deletes what has not ended before its cut
+detects PurgeKeepsLive
+only fixed end
+- Ended(end, cut) == end # Gone /\ end + Lag < cut
++ Ended(end, cut) == end # Gone /\ end + Lag < cut + 2
+
+mutation the rotation does not move the grant's end
+detects UsedGrantLives
+only idle, grant purge
+-             /\ gEnd' = IF Idle > 0 /\ gEnd < Until(r) THEN Until(r) ELSE gEnd
++             /\ gEnd' = gEnd
+
+mutation the session's end is not moved
+detects UsedGrantLives
+only idle, grant purge
+-              THEN Until(r) ELSE sEnd
++              THEN sEnd ELSE sEnd
+
+mutation the new end is one step short
+detects UsedGrantLives
+only idle, session purge
+- Until(r) == by[r] + Idle
++ Until(r) == by[r] + Idle - 1
+
+mutation the new end is one step long
+detects UnusedGrantEnds
+only idle, session purge
+- Until(r) == by[r] + Idle
++ Until(r) == by[r] + Idle + 1
+
+mutation the token is used up before the session is extended
+detects HonestRetrySucceeds
+only idle, no window
+-   /\ used' = used
+-   /\ Forget(r)
++   /\ used' = [used EXCEPT ![tok[r]] = now]
++   /\ Forget(r)
+
+mutation the read does not check the expiry
+detects UnusedGrantEnds
+only idle, session purge
+- Unexpired == now < sEnd
++ Unexpired == sEnd # Gone
+
+mutation the read does not check the expiry of a fixed end
+detects UnusedGrantEnds
+only fixed end
+- Unexpired == now < sEnd
++ Unexpired == sEnd # Gone
+
+mutation a session is refused one step before its end
+detects UsedGrantLives
+only fixed end
+- Unexpired == now < sEnd
++ Unexpired == now + 1 < sEnd
