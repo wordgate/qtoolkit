@@ -107,6 +107,14 @@ func (t *memTx) Revoke(id string, at time.Time) error {
 	return nil
 }
 
+func (t *memTx) Extend(id string, until time.Time) error {
+	if sess, ok := t.sessions[id]; ok && sess.RevokedAt == nil && sess.ExpiresAt.Before(until) {
+		sess.ExpiresAt = until
+		t.sessions[id] = sess
+	}
+	return nil
+}
+
 type testClock struct {
 	mu sync.Mutex
 	t  time.Time

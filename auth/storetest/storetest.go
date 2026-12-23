@@ -94,6 +94,8 @@ func Run(t *testing.T, open func(t *testing.T) auth.SessionStore) {
 		"RevokeUserKeepsOriginalTime": revokeUserKeepsTime,
 		"NoDeadlockOnTwoRefreshes":    noDeadlock,
 		"ManySiblingsAreAllFindable":  siblings,
+		"Extend":                      extend,
+		"ExtendWithRevokeUser":        extendWithRevokeUser,
 	}
 	for name, f := range cases {
 		t.Run(name, func(t *testing.T) { f(t, open(t)) })
@@ -545,5 +547,122 @@ func identifiersMatchExactly(t *testing.T, s auth.SessionStore) {
 		got, err := s.Session(ctx, other)
 		require.NoError(t, err)
 		assert.Nil(t, got, "Session(%q) found another session", other)
+	}
+}
+
+func extend(t *testing.T, s auth.SessionStore) {
+	ctx := context.Background()
+	move := func(id string, until time.Time) {
+		t.Helper()
+		require.NoError(t, s.Tx(ctx, func(tx auth.SessionTx) error { return tx.Extend(id, until) }))
+	}
+	read := func(id string) auth.Session {
+		t.Helper()
+		got, err := s.Session(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		return *got
+	}
+	sess, other := session("u1"), session("u1")
+	seed(t, s, sess, "a")
+	seed(t, s, other, "b")
+	later := sess.ExpiresAt.Add(365 * 24 * time.Hour)
+
+	move(sess.ID, later)
+	want := sess
+	want.ExpiresAt = later
+	assert.Equal(t, want, read(sess.ID), "nothing but the end changes")
+	assert.Equal(t, other, read(other.ID), "another session of the user stays")
+
+	move(sess.ID, later.Add(-time.Hour))
+	assert.True(t, later.Equal(read(sess.ID).ExpiresAt), "it is never shortened")
+
+	require.NoError(t, s.RevokeUser(ctx, "u1", at(7)))
+	move(sess.ID, later.Add(time.Hour))
+	got := read(sess.ID)
+	assert.True(t, later.Equal(got.ExpiresAt), "a revoked session is not extended")
+	require.NotNil(t, got.RevokedAt)
+	assert.True(t, at(7).Equal(*got.RevokedAt))
+
+	move(id("nobody"), later)
+}
+
+// Extends of one user's sessions run while RevokeUser ends them, some of them
+// behind a LockByToken as in a refresh: nobody fails, and once RevokeUser has
+// committed no session is alive and no end moves any more.
+func extendWithRevokeUser(t *testing.T, s auth.SessionStore) {
+	ctx := context.Background()
+	for round := 0; round < 3; round++ {
+		user := id("u")
+		var sessions []auth.Session
+		var toks []string
+		for range 4 {
+			sess, tok := session(user), id("tok")
+			seed(t, s, sess, tok)
+			sessions, toks = append(sessions, sess), append(toks, tok)
+		}
+		// Every Extend asks for a later end than any before it.
+		var step atomic.Int64
+		next := func() time.Time {
+			return sessions[0].ExpiresAt.Add(time.Duration(step.Add(1)) * time.Second)
+		}
+		read := func() (out []auth.Session) {
+			for _, sess := range sessions {
+				got, err := s.Session(ctx, sess.ID)
+				require.NoError(t, err)
+				require.NotNil(t, got)
+				out = append(out, *got)
+			}
+			return out
+		}
+
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		errs := make([]error, 16)
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sess, tok := sessions[i%len(sessions)], toks[i%len(toks)]
+				for errs[i] == nil && !stop.Load() {
+					errs[i] = s.Tx(ctx, func(tx auth.SessionTx) error {
+						if i >= len(errs)/2 {
+							if _, _, err := tx.LockByToken(hash(tok)); err != nil {
+								return err
+							}
+						}
+						return tx.Extend(sess.ID, next())
+					})
+				}
+			}()
+		}
+		time.Sleep(200 * time.Millisecond)
+		revoked := make([]error, 3)
+		within(t, "RevokeUser against Extend", wait, func() {
+			var rw sync.WaitGroup
+			for i := range revoked {
+				rw.Add(1)
+				go func() {
+					defer rw.Done()
+					revoked[i] = s.RevokeUser(ctx, user, at(14))
+				}()
+			}
+			rw.Wait()
+		})
+		committed := read()
+		time.Sleep(100 * time.Millisecond)
+		stop.Store(true)
+		within(t, "concurrent extends", wait, wg.Wait)
+		for _, err := range append(errs, revoked...) {
+			require.NoError(t, err)
+		}
+		require.NoError(t, s.Tx(ctx, func(tx auth.SessionTx) error { return tx.Extend(sessions[0].ID, next()) }))
+
+		for i, got := range read() {
+			require.NotNil(t, got.RevokedAt, got.ID)
+			assert.True(t, at(14).Equal(*got.RevokedAt))
+			assert.True(t, got.ExpiresAt.After(sessions[i].ExpiresAt), "no Extend ran before RevokeUser")
+			assert.True(t, committed[i].ExpiresAt.Equal(got.ExpiresAt), "extended after RevokeUser committed: %v, then %v", committed[i].ExpiresAt, got.ExpiresAt)
+		}
 	}
 }

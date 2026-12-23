@@ -188,3 +188,11 @@ func (t *tx) Revoke(id string, at time.Time) error {
 	}
 	return nil
 }
+
+func (t *tx) Extend(id string, until time.Time) error {
+	if s, ok := t.sessions[id]; ok && s.RevokedAt == nil && s.ExpiresAt.Before(until) {
+		s.ExpiresAt = until
+		t.sessions[id] = s
+	}
+	return nil
+}

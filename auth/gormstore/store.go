@@ -51,9 +51,17 @@ func New(db *gorm.DB) *Store { return &Store{db} }
 // Migrate creates or updates the tables auth_sessions and auth_refresh_tokens.
 func (s *Store) Migrate() error { return s.db.AutoMigrate(&sessionRow{}, &tokenRow{}) }
 
+// purgeBatch bounds one transaction of Purge, and the parameters of its statements.
+const purgeBatch = 1000
+
 // Purge deletes the sessions that expired before the given time, with their
 // tokens. Sessions that are revoked but not yet expired stay: they are what
 // tells a stolen token from an unknown one.
+//
+// It locks rows in the order of a refresh: the tokens, then the sessions by
+// their primary key. It reads the index on expires_at without locks, because
+// Extend holds a session row while it moves the entry there; a delete that
+// searches that index deadlocks with it.
 //
 // It runs at READ COMMITTED, which locks no gaps. With the default isolation it
 // locks the places where a refresh stores its next token, also for live
@@ -62,12 +70,34 @@ func (s *Store) Migrate() error { return s.db.AutoMigrate(&sessionRow{}, &tokenR
 // behind; LockByToken treats it as unknown. The server's binlog_format must not
 // be STATEMENT, which refuses writes at this isolation level.
 func (s *Store) Purge(ctx context.Context, before time.Time) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`DELETE t FROM auth_refresh_tokens t
-			JOIN auth_sessions s ON s.id = t.session_id WHERE s.expires_at < ?`, before).Error; err != nil {
+	for {
+		var ids [][]byte
+		err := s.db.WithContext(ctx).Model(&sessionRow{}).Where("expires_at < ?", before).Limit(purgeBatch).Pluck("id", &ids).Error
+		if err != nil || len(ids) == 0 {
 			return err
 		}
-		return tx.Where("expires_at < ?", before).Delete(&sessionRow{}).Error
+		if err := s.purge(ctx, ids, before); err != nil {
+			return err
+		}
+	}
+}
+
+// purge deletes those of the sessions that are still expired once their tokens
+// and rows are locked: a refresh it waited for may have extended one.
+func (s *Store) purge(ctx context.Context, ids [][]byte, before time.Time) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT token_hash FROM auth_refresh_tokens WHERE session_id IN ? FOR UPDATE", ids).Error; err != nil {
+			return err
+		}
+		var expired [][]byte
+		if err := tx.Raw("SELECT id FROM auth_sessions FORCE INDEX (PRIMARY) WHERE id IN ? AND expires_at < ? FOR UPDATE", ids, before).
+			Scan(&expired).Error; err != nil || len(expired) == 0 {
+			return err
+		}
+		if err := tx.Where("session_id IN ?", expired).Delete(&tokenRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", expired).Delete(&sessionRow{}).Error
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 }
 
@@ -155,6 +185,11 @@ func (t *storeTx) AddToken(r auth.RefreshToken) error {
 
 func (t *storeTx) Revoke(sessionID string, at time.Time) error {
 	return t.tx.Model(&sessionRow{}).Where("id = ? AND revoked_at IS NULL", sessionID).Update("revoked_at", at.UTC()).Error
+}
+
+func (t *storeTx) Extend(sessionID string, until time.Time) error {
+	return t.tx.Model(&sessionRow{}).Where("id = ? AND revoked_at IS NULL AND expires_at < ?", sessionID, until.UTC()).
+		Update("expires_at", until.UTC()).Error
 }
 
 func (r sessionRow) session() *auth.Session {

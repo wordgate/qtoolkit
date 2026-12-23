@@ -78,14 +78,14 @@ suites:
     needs: [mariadb, redis]
     group: kits
     cpus: 4
-    mem: 1G
+    mem: 2G
     timeout: 15m
   # The same tests on MariaDB 10.6, the version we deploy on (the box has 11.8).
   kits-10.6:
     run: export GOTOOLCHAIN=go1.26.10 KIT_MARIADB=10.6; bash scripts/kit-test.sh ${LABTEST_ARGS:-}
     needs: [redis]
     cpus: 4
-    mem: 1G
+    mem: 2G
     timeout: 20m
   # The official OpenID tests against auth/oidc/example. A group of its own: it uses fixed ports.
   # Run it before a release of auth/oidc and after an upgrade of the library.

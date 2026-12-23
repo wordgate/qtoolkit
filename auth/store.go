@@ -55,4 +55,8 @@ type SessionTx interface {
 	// Revoke sets RevokedAt unless the session is revoked already; the first
 	// time stays.
 	Revoke(sessionID string, at time.Time) error
+	// Extend moves ExpiresAt to until. It does nothing if the session is revoked,
+	// is not there or already ends later: it never brings a session back and never
+	// shortens one. Whether the session has expired is the caller's check.
+	Extend(sessionID string, until time.Time) error
 }
