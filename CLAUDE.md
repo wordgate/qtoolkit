@@ -39,7 +39,6 @@ Keys are `<module>.*`, except:
 | `aws/sqs` | `aws.sqs.queues.<name>.*` → `aws.sqs.*` → `aws.*` |
 | `db`, `growth`'s database | `database.*` |
 | `asynq` | `asynq.*`; the connection from `redis.*` |
-| `riverqueue` | `river.*`; the service passes the pool, usually from `pg` |
 | `slogger` | `slog.*` |
 | `auth/oidc` | `auth.oidc.*`; the issuer and the session lifetime from `auth.*` |
 | `exchange` | `exchange_rate.*` |
@@ -54,7 +53,6 @@ uncommitted changes included: `test_run(path=<worktree>, suites="...", args="...
 |---|---|
 | `go` | every module with `GOWORK=off`: vet and short tests |
 | `kits`, `kits-10.6` | the CRUD, tenant, auth, qt and example modules against redis and MariaDB 11.8 or 10.6 (the version we deploy). `args="crud -- -run TestPatch"` for a part. What touches SQL passes both. |
-| `pg-integration` | `pg` and `riverqueue` against PostgreSQL |
 | `growth` | `growth` against MySQL 8.4 |
 
 On the Mac, `go build ./<module>/...` and `go vet ./<module>/...` work, in workspace mode.

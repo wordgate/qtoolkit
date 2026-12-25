@@ -224,4 +224,3 @@ go mod tidy
 - **aws/s3** - S3 文件存储（包含 presign 功能）
 - **aws/ses** - SES 邮件服务
 - **aws/sqs** - SQS 队列服务
-- **aws/ec2** - EC2 实例管理

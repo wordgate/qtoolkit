@@ -42,12 +42,6 @@ aws:
       background-jobs:
         region: "us-west-2"
 
-  # EC2 Configuration
-  ec2:
-    # region: "us-west-2"  # Optional: override global region
-    # access_key: "EC2_SPECIFIC_KEY"  # Optional: override global credentials
-    # secret_key: "EC2_SPECIFIC_SECRET"
-
 # Configuration Priority:
 # Each service follows this fallback chain:
 # 1. Service-specific config (e.g., aws.s3.region)
