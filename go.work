@@ -13,7 +13,6 @@ use (
 	./auth/totp
 	./aws/s3
 	./aws/ses
-	./aws/sqs
 	./aws/ssm
 	./crud
 	./db

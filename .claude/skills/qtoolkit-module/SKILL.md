@@ -58,7 +58,7 @@ See [references/module-pattern.md](references/module-pattern.md) for:
 - Test patterns with mock servers
 - Config YAML template
 - AWS service pattern (2-level fallback)
-- Multi-instance pattern (like SQS queues)
+- Multi-instance pattern
 
 ## Checklist
 

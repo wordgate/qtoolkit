@@ -36,7 +36,6 @@ Keys are `<module>.*`, except:
 | Module | Keys, specific first |
 |---|---|
 | `aws/*` | `aws.<service>.*` → `aws.*` |
-| `aws/sqs` | `aws.sqs.queues.<name>.*` → `aws.sqs.*` → `aws.*` |
 | `db`, `growth`'s database | `database.*` |
 | `asynq` | `asynq.*`; the connection from `redis.*` |
 | `slogger` | `slog.*` |

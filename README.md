@@ -29,7 +29,6 @@ Replace the following placeholders:
 - `YOUR_REGION`: Your AWS region (e.g., "us-east-1", "ap-east-1")
 - `YOUR_S3_BUCKET`: Your S3 bucket name
 - `YOUR_ACCOUNT_ID`: Your AWS account ID
-- `YOUR_QUEUE_NAME`: Your SQS queue name
 
 ### Email Configuration (`mail_config.yml`)
 
