@@ -37,9 +37,11 @@ Read in the code at 715ef98 and in the services that use it. Each defect gets a 
 `Get() *gorm.DB` is the whole API; `MustGet`, `GetError`, `Close` and `Reset` go.
 
 - A missing `database.dsn` panics with the key's name: it is a deployment error.
-- When the server does not answer, `Get` returns a handle whose every query returns the connection error. The next `Get`
-  tries again, at most one attempt per second, so an outage does not queue every request behind a dial.
-- After the first success the pool of `database/sql` reconnects by itself, as today.
+- There is one `sql.DB`, opened once; it reconnects by itself. When the server does not answer the first `Get`, gorm
+  cannot learn its version, so `Get` returns a handle without version-specific SQL: its queries return the connection
+  error now and work once the server is back, also for a caller that kept the handle.
+- Later calls of `Get` try again to build the full handle, at most one attempt per second, so an outage does not queue
+  every request behind a dial.
 
 ### redis
 
@@ -49,8 +51,14 @@ Read in the code at 715ef98 and in the services that use it. Each defect gets a 
   late-message cache. `TryLock` has one caller, an alert window that is never released: it becomes `Client().SetNX`.
 - `NewBroadcast(namespace, opts...)` is the only constructor; the shared key without a namespace goes.
 - A WebSocket subscription is accepted only while Redis has confirmed ours; otherwise it is answered 503.
-- When the Redis connection is lost, every local subscriber is closed with code 1012. Clients already reconnect and
-  fetch the current state, so a gap becomes a resync instead of a silent loss.
+- When the Redis connection is lost, every local subscriber is closed with code 1012, so a gap becomes a resync instead
+  of a silent loss. A half-open connection is found by a ping, within 15 s. The loop reads the connection itself:
+  go-redis' `Channel()` resubscribes without telling anyone.
+- A subscriber that reads too slowly is closed with 1013, as today.
+- The price: when Redis drops, all clients of that service reconnect at about the same time. Read on 2026-12-26: the chat
+  clients, the box agent, meet's webinar and waiting pages and nextpay's phone worker all recover from any close, by
+  reconnecting with a backoff or by polling, and fetch the state again. meet's webinar page reconnects without jitter
+  and is up to date at its next heartbeat, 30 s at most.
 
 ### asynq
 
@@ -63,11 +71,20 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
 ```
 
 - Only `Run` starts work, and it installs no signal handler: the service cancels `ctx` and waits for the return.
-- A tick of a cron has one task id, made of the type and the tick's time, kept for an hour after the run. Replicas
+- A tick of a cron has one task id, made of the type and the tick's time in UTC, kept for an hour after the run. Replicas
   that tick at different moments therefore make one task.
-- A tick is skipped, with a log line, while the run of an earlier tick is still waiting, running or retrying. A run that
+- Redis holds, per cron, the last tick that was enqueued. A replica that comes late with an older tick drops it.
+- A tick is skipped, with a log line, while the task of that last tick is waiting, running or retrying. The state asked
+  for is that of the last tick *enqueued*, not of the previous tick: that one may itself have been skipped. A run that
   failed for good never blocks a later tick.
-- `Cron` refuses `Unique` and `@every`: the first is the defect, the second has no common tick time across replicas.
+- How long a failing run can block: with our defaults (3 retries, 30 min per run) about 2 h, so a daily task never loses
+  a day. A cron that sets more retries or a longer timeout moves that limit.
+- `Cron` panics at registration on `Unique` (the defect), on `@every` (no common tick time across replicas; no service
+  uses it) and on a second cron for the same type (the two would share task ids; no service has one).
+- The time zone stays the server's; `CRON_TZ=` in the expression overrides it, as today.
+- When Redis does not answer at a tick, the enqueue is tried again for up to a minute. The task id makes that safe.
+- A run can still happen twice: a worker that loses its lease, or a rerun from the UI. Handlers must bear it, as today.
+- The drain is bounded: a task still running at the limit goes back to the queue and runs again after the restart.
 - The connection comes from `redis.*` only; `asynq.redis_*` goes. Checked on 2026-12-26: no production config sets it.
 - `EnqueueContext`, `EnqueueIn`, `EnqueueAt`, `EnqueueUnique`, `MonitorHandler`, `GetConfig` and `Shutdown` go.
 
@@ -75,22 +92,26 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
 
 - Tests first, against a real MariaDB and Redis on k2ci; the Redis tests drop connections with `CLIENT KILL`.
 - TLA+, each property with a planted bug:
-  - cron: two replicas with clock skew, worker crash, retries, archive. At most one task per tick; a dead run never blocks
-    a later tick; two runs of one cron never overlap.
-  - broadcast: subscribe, connection loss, reconnect, publish. A subscriber either gets a message published after its
-    "subscribed" frame, or is closed.
+  - cron: two replicas, at least three ticks, clock skew, a stalled replica, worker crash, a lease that ends while the
+    handler lives, retries, archive. At most one task per tick; no new task while the last one is unfinished; a dead run
+    never blocks a later tick. Overlapping runs of one task are allowed. One planted bug: asking for the state of the
+    previous tick instead of the last enqueued one.
+  - broadcast: subscribe, connection loss, reconnect, publish, slow reader. A subscriber gets every message published
+    after its "subscribed" frame, or is closed in the end.
 - No lock model: the lock is deleted.
 
 ## Breaks for the services
 
 | Service | Change |
 |---|---|
-| k2app | 18 crons lose `Unique`; `Run(ctx)` before exit; about 40 cache calls; one `SetNX` |
-| meet | about 45 cache calls; a namespace for its broadcast; `Run(ctx)` |
-| nextpay | 12 crons lose `Unique`; `GetError` goes; `Run(ctx)` |
+| k2app | 19 crons lose `Unique`; `Run(ctx)` before exit; about 40 cache calls; one `SetNX` |
+| meet | 3 crons lose `Unique`; about 45 cache calls; a namespace for its broadcast; `Run(ctx)` |
+| nextpay | 13 crons lose `Unique`; `GetError` goes; `Run(ctx)` |
 | platform | `MustGet` becomes `Get` |
+
+In this repository `example` moves in this batch. `growth` pins the published `db` and moves in batch 3; until then no
+service can use the new `db` together with `growth`.
 
 ## Left to the builder
 
-How `Get` builds the handle for an outage, how a tick finds the state of the earlier run, and the drain time limit
-(hibiken's default is 8 s).
+The drain time limit (hibiken's default is 8 s) and the layout of the key that holds the last tick.
