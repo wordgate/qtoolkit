@@ -51,13 +51,19 @@ Read in the code at 715ef98 and in the services that use it. Each defect gets a 
   late-message cache. `TryLock` has one caller, an alert window that is never released: it becomes `Client().SetNX`.
 - `NewBroadcast(namespace, opts...)` is the only constructor; the shared key without a namespace goes.
 - A WebSocket subscription is accepted only while Redis has confirmed ours; otherwise it is answered 503.
-- When the Redis connection is lost, every local subscriber is closed with code 1012, so a gap becomes a resync instead
-  of a silent loss. A half-open connection is found by a ping, within 15 s. The loop reads the connection itself:
-  go-redis' `Channel()` resubscribes without telling anyone.
+- When the subscription is lost, every local subscriber is closed with code 1012, so a gap becomes a resync instead of a
+  silent loss. The loop reads the connection itself: go-redis' `Channel()` resubscribes without telling anyone.
+- go-redis also reconnects inside `Receive` and `Ping`, sometimes without an error. So a loss is each of: a receive
+  error; a receive timeout, since the bytes read before it are gone; a second subscription reply; a pong while Redis
+  has not confirmed (go-redis drops the error of a failed SUBSCRIBE); the end of `Run`. The pubsub is then thrown away.
+- A goroutine pings more often than the receive timeout, so a healthy connection never times out and a half-open one is
+  found within 15 s.
+- A loss clears "confirmed" and closes the subscribers under one lock; under the same lock a new subscriber is checked,
+  added and given its "subscribed" frame. Two steps instead of one leave a subscriber open with a gap.
 - A subscriber that reads too slowly is closed with 1013, as today.
-- The price: when Redis drops, all clients of that service reconnect at about the same time. Read on 2026-12-26: the chat
-  clients, the box agent, meet's webinar and waiting pages and nextpay's phone worker all recover from any close, by
-  reconnecting with a backoff or by polling, and fetch the state again. meet's webinar page reconnects without jitter
+- The price: when Redis drops, all clients of that service reconnect at about the same time. Read on 2026-12-26: the
+  chat clients, the box agent, meet's webinar and waiting pages and nextpay's phone worker all recover from any close,
+  by reconnecting with a backoff or by polling, and fetch the state again. meet's webinar page reconnects without jitter
   and is up to date at its next heartbeat, 30 s at most.
 
 ### asynq
@@ -71,9 +77,13 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
 ```
 
 - Only `Run` starts work, and it installs no signal handler: the service cancels `ctx` and waits for the return.
-- A tick of a cron has one task id, made of the type and the tick's time in UTC, kept for an hour after the run. Replicas
-  that tick at different moments therefore make one task.
-- Redis holds, per cron, the last tick that was enqueued. A replica that comes late with an older tick drops it.
+- A tick of a cron has one task id, made of the type and the tick's time in UTC. Redis holds, per cron, the last tick
+  that was enqueued. One Lua script checks that tick and the state of its task, stores the new tick and creates the
+  task. Replicas that tick at different moments therefore make one task, and one that comes late with an older tick
+  makes none.
+- Why one script: with a check first and asynq's `Enqueue` second, a replica that stalls in between makes a second or an
+  overlapping task. asynq has no call for this, so a go-redis hook on the cron's own client puts the check in front of
+  asynq's enqueue script. It relies on asynq internals; a test fails when an upgrade of asynq changes that script.
 - A tick is skipped, with a log line, while the task of that last tick is waiting, running or retrying. The state asked
   for is that of the last tick *enqueued*, not of the previous tick: that one may itself have been skipped. A run that
   failed for good never blocks a later tick.
@@ -82,7 +92,8 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
 - `Cron` panics at registration on `Unique` (the defect), on `@every` (no common tick time across replicas; no service
   uses it) and on a second cron for the same type (the two would share task ids; no service has one).
 - The time zone stays the server's; `CRON_TZ=` in the expression overrides it, as today.
-- When Redis does not answer at a tick, the enqueue is tried again for up to a minute. The task id makes that safe.
+- When Redis does not answer at a tick, the script is run again for up to a minute; running it twice changes nothing.
+- The last-tick key must survive: a Redis that evicts keys or loses its data may make one task too many.
 - A run can still happen twice: a worker that loses its lease, or a rerun from the UI. Handlers must bear it, as today.
 - The drain is bounded: a task still running at the limit goes back to the queue and runs again after the restart.
 - The connection comes from `redis.*` only; `asynq.redis_*` goes. Checked on 2026-12-26: no production config sets it.
@@ -92,12 +103,12 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
 
 - Tests first, against a real MariaDB and Redis on k2ci; the Redis tests drop connections with `CLIENT KILL`.
 - TLA+, each property with a planted bug:
-  - cron: two replicas, at least three ticks, clock skew, a stalled replica, worker crash, a lease that ends while the
-    handler lives, retries, archive. At most one task per tick; no new task while the last one is unfinished; a dead run
-    never blocks a later tick. Overlapping runs of one task are allowed. One planted bug: asking for the state of the
-    previous tick instead of the last enqueued one.
-  - broadcast: subscribe, connection loss, reconnect, publish, slow reader. A subscriber gets every message published
-    after its "subscribed" frame, or is closed in the end.
+  - `asynq/spec/CronTick`: up to three replicas or four ticks, unbounded skew and stalls, worker crash, a lease that
+    ends while the handler lives, retries, archive, reruns from the UI. At most one task per tick; no new task while the
+    last one is unfinished; a dead run never blocks a later tick. Overlapping runs of one task are allowed.
+  - `redis/spec/Broadcast`: two subscribers, three messages, every loss above, a slow reader. A subscriber gets every
+    message published after its "subscribed" frame, or is closed in the end.
+  - Both were checked against this design before any code. They describe the design; the tests check the code.
 - No lock model: the lock is deleted.
 
 ## Breaks for the services
@@ -114,4 +125,4 @@ service can use the new `db` together with `growth`.
 
 ## Left to the builder
 
-The drain time limit (hibiken's default is 8 s) and the layout of the key that holds the last tick.
+The drain time limit (hibiken's default is 8 s).
