@@ -1,0 +1,138 @@
+# Bugs that the properties of Broadcast.tla must catch. For mutate.py.
+
+mutation errors and new subscriptions are ignored, as with Channel() of go-redis
+detects NoGap
+only inv drop
+-   /\ inbox.k \in {"err", "timeout"}
+-   /\ Lose
+-   /\ inbox' = Empty
+-   /\ UNCHANGED <<stopped, npub, left>>
+- 
+- HandleSubscription ==
+-   /\ inbox.k = "sub"
+-   /\ IF confirmed
+-      THEN Lose
++   /\ inbox.k \in {"err", "timeout"}
++   /\ UNCHANGED <<confirmed, sub, conn>>
++   /\ inbox' = Empty
++   /\ UNCHANGED <<stopped, npub, left>>
++ 
++ HandleSubscription ==
++   /\ inbox.k = "sub"
++   /\ IF confirmed
++      THEN UNCHANGED <<confirmed, sub, conn>>
+
+mutation a second subscription is not taken as a loss
+detects NoGap
+only inv swap
+-   /\ IF confirmed
+-      THEN Lose
++   /\ IF confirmed
++      THEN UNCHANGED <<confirmed, sub, conn>>
+
+mutation a read timeout is ignored, a reply was cut off
+detects MissedThenClosed
+only live stall
+-   /\ inbox.k \in {"err", "timeout"}
+-   /\ Lose
++   /\ inbox.k \in {"err", "timeout"}
++   /\ IF inbox.k = "err" THEN Lose ELSE UNCHANGED <<confirmed, sub, conn>>
+
+mutation a read timeout is ignored, the connection is half-open
+detects DeadIsClosed
+only live half
+-   /\ inbox.k \in {"err", "timeout"}
+-   /\ Lose
++   /\ inbox.k \in {"err", "timeout"}
++   /\ IF inbox.k = "err" THEN Lose ELSE UNCHANGED <<confirmed, sub, conn>>
+
+mutation a pong without a subscription is ignored
+detects Recovers
+only live subfail
+-   /\ IF ~confirmed
+-      THEN Lose
++   /\ IF ~confirmed
++      THEN UNCHANGED <<confirmed, sub, conn>>
+
+mutation a loss keeps the old PubSub
+detects Recovers
+only live subfail
+-   /\ conn' = NoConn
++   /\ conn' = conn
+
+mutation registration does not ask whether Redis confirmed
+detects NoGap
+only inv none
+-                 IF confirmed
+-                 THEN [@ EXCEPT !.st = "open", !.buf = <<Frame>>, !.join = npub]
++                 IF TRUE
++                 THEN [@ EXCEPT !.st = "open", !.buf = <<Frame>>, !.join = npub]
+
+mutation a loss does not close the subscribers
+detects NoGap
+only inv drop
+-   /\ sub' = CloseAll("loss")
++   /\ sub' = sub
+
+mutation a loss does not clear the flag
+detects DeadIsClosed
+only live stop
+-   /\ confirmed' = FALSE
++   /\ confirmed' = confirmed
+
+mutation subscribers closed first, the flag cleared in a later critical section
+detects NoGap
+only inv drop
+-   /\ inbox.k \in {"err", "timeout"}
+-   /\ Lose
+-   /\ inbox' = Empty
+-   /\ UNCHANGED <<stopped, npub, left>>
++   \/ /\ inbox.k \in {"err", "timeout"}
++      /\ sub' = CloseAll("loss")
++      /\ conn' = NoConn
++      /\ inbox' = [k |-> "clear", n |-> 0]
++      /\ UNCHANGED <<confirmed, stopped, npub, left>>
++   \/ /\ inbox.k = "clear"
++      /\ confirmed' = FALSE
++      /\ inbox' = Empty
++      /\ UNCHANGED <<conn, sub, stopped, npub, left>>
+
+mutation the end of the loop is not a loss
+detects MissedThenClosed
+only live stop
+-   /\ stopped' = TRUE
+-   /\ Lose
++   /\ stopped' = TRUE
++   /\ UNCHANGED <<confirmed, sub, conn>>
+
+mutation the frame is not queued at registration
+detects FrameFirst
+only inv none
+-                 THEN [@ EXCEPT !.st = "open", !.buf = <<Frame>>, !.join = npub]
++                 THEN [@ EXCEPT !.st = "open", !.join = npub]
+
+mutation a full buffer drops the message and keeps the subscriber
+detects NoGap
+only inv none
+-                    ELSE Closed(x, "full")
++                    ELSE x
+
+mutation the buffer takes one message too many
+detects TypeOK
+only inv none
+- Delivered(x, n) == IF Len(x.buf) < Buf
++ Delivered(x, n) == IF Len(x.buf) <= Buf
+
+mutation one slow subscriber closes them all
+detects NoNeedlessClose
+only inv none
+-   /\ sub' = [s \in Subs |-> IF Open(s) THEN Delivered(sub[s], inbox.n) ELSE sub[s]]
++   /\ sub' = IF \E s \in Subs : Open(s) /\ Len(sub[s].buf) = Buf
++             THEN CloseAll("loss")
++             ELSE [s \in Subs |-> IF Open(s) THEN Delivered(sub[s], inbox.n) ELSE sub[s]]
+
+mutation a client that stops reading has no deadline
+detects MissedThenClosed
+only live slow
+-   /\ Open(s) /\ sub[s].slow
++   /\ FALSE /\ Open(s) /\ sub[s].slow

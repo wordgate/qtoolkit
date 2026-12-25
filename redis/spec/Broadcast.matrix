@@ -1,0 +1,40 @@
+# TLC matrix for Broadcast.tla. Invariant runs pair the faults that act on the
+# same connection; liveness runs turn on one fault each, with one subscriber
+# where two add nothing.
+spec Broadcast.tla
+check INVARIANTS TypeOK NoGap FrameFirst NoNeedlessClose
+reach Refused | inv none
+reach BufferFull | inv none
+reach AcceptedBeforeErrorHandled | inv drop
+reach AcceptedWhileHalf | inv half
+reach TornTimeout | inv stall
+reach AcceptedAfterSwap | inv swap
+reach SecondSubscription | inv swap
+reach PongUnconfirmed | inv subfail
+reach DeadlineClosed | inv slow
+run inv none | Subs={s1,s2} MaxPub=3 Buf=1 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv drop | Subs={s1,s2} MaxPub=3 Buf=2 Drops=2 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv half | Subs={s1,s2} MaxPub=3 Buf=2 Drops=0 Halves=2 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv stall | Subs={s1,s2} MaxPub=3 Buf=2 Drops=0 Halves=0 Stalls=2 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv swap | Subs={s1,s2} MaxPub=3 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=2 SubFails=0 Stops=0 SlowClients=0
+run inv subfail | Subs={s1,s2} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=2 Stops=0 SlowClients=0
+run inv slow | Subs={s1,s2} MaxPub=3 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=1
+run inv drop+swap | Subs={s1,s2} MaxPub=3 Buf=1 Drops=1 Halves=0 Stalls=0 Swaps=1 SubFails=0 Stops=0 SlowClients=0
+run inv half+swap | Subs={s1,s2} MaxPub=2 Buf=2 Drops=0 Halves=1 Stalls=0 Swaps=1 SubFails=0 Stops=0 SlowClients=0
+run inv stall+drop | Subs={s1,s2} MaxPub=2 Buf=2 Drops=1 Halves=0 Stalls=1 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv stall+swap | Subs={s1,s2} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=1 Swaps=1 SubFails=0 Stops=0 SlowClients=0
+run inv drop+half | Subs={s1,s2} MaxPub=2 Buf=2 Drops=1 Halves=1 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run inv stop+drop | Subs={s1,s2} MaxPub=2 Buf=2 Drops=1 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=1 SlowClients=0
+run inv subfail+drop | Subs={s1,s2} MaxPub=2 Buf=2 Drops=1 Halves=0 Stalls=0 Swaps=0 SubFails=1 Stops=0 SlowClients=0
+
+# Liveness: MissedThenClosed, DeadIsClosed, Recovers.
+spec Broadcast.tla
+check PROPERTIES MissedThenClosed DeadIsClosed Recovers
+run live drop | Subs={s1} MaxPub=2 Buf=2 Drops=1 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run live half | Subs={s1} MaxPub=2 Buf=2 Drops=0 Halves=1 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run live stall | Subs={s1} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=1 Swaps=0 SubFails=0 Stops=0 SlowClients=0
+run live swap | Subs={s1} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=1 SubFails=0 Stops=0 SlowClients=0
+run live stop | Subs={s1} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=1 SlowClients=0
+run live subfail | Subs={s1} MaxPub=2 Buf=2 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=1 Stops=0 SlowClients=0
+run live slow | Subs={s1,s2} MaxPub=2 Buf=1 Drops=0 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=1
+run live two subscribers | Subs={s1,s2} MaxPub=2 Buf=1 Drops=1 Halves=0 Stalls=0 Swaps=0 SubFails=0 Stops=0 SlowClients=0

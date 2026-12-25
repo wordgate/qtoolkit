@@ -1,0 +1,18 @@
+# TLC matrix for CronTick.tla. A retry count of 1 is enough to show retry and archive;
+# the longer run has 2.
+spec CronTick.tla
+symmetry Perms
+check INVARIANTS TypeOK OneTaskPerTick NoNewWhileUnfinished CreatedInOrder KeyIsLastCreated SkipIsJustified
+reach SkippedThenRan | base
+reach RanAfterArchived | base
+reach LateReplica | base
+reach LateAfterDelete | base
+reach RerunBlocks | base
+run base 2 replicas 3 ticks | Replicas={r1,r2} NTicks=3 MaxRetry=1 Reruns=1
+run 3 replicas | Replicas={r1,r2,r3} NTicks=3 MaxRetry=1 Reruns=1
+run 4 ticks | Replicas={r1,r2} NTicks=4 MaxRetry=2 Reruns=1
+
+# Liveness, without symmetry.
+spec CronTick.tla
+check PROPERTY Settles
+run settles | Replicas={r1,r2} NTicks=3 MaxRetry=1 Reruns=1

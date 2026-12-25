@@ -1,0 +1,110 @@
+# Bugs that the properties of CronTick.tla must catch. For mutate.py.
+
+mutation the state of the previous tick is asked, not of the last enqueued
+detects NoNewWhileUnfinished
+only base
+-       blocked == last # 0 /\ Unfinished(st[last])
++       blocked == t > 1 /\ Unfinished(st[t - 1])
+
+mutation the unfinished task is not asked for
+detects NoNewWhileUnfinished
+only base
+-       creates == last < t /\ ~blocked
++       creates == last < t
+
+mutation a task that waits for its retry counts as finished
+detects NoNewWhileUnfinished
+only base
+-       blocked == last # 0 /\ Unfinished(st[last])
++       blocked == last # 0 /\ st[last] \in {"pending", "active"}
+
+mutation key written first, the task in a later step (the first proposal)
+detects NoNewWhileUnfinished
+only base
+-         THEN /\ Create(t)
+-              /\ last' = t
+-         ELSE /\ UNCHANGED <<st, ghost>>
+-              /\ last' = last
+-      /\ lost' = (lost \/ (~creates /\ ~excused))
+-      /\ \/ pc' = [pc EXCEPT ![r] = "idle"]
+-         \/ pc' = pc
+-      /\ UNCHANGED <<now, held, tries, reruns>>
++         THEN /\ UNCHANGED <<st, ghost>>
++              /\ last' = t
++              /\ pc' = [pc EXCEPT ![r] = "write"]
++         ELSE /\ UNCHANGED <<st, ghost>>
++              /\ last' = last
++              /\ pc' = [pc EXCEPT ![r] = "idle"]
++      /\ lost' = lost
++      /\ UNCHANGED <<now, held, tries, reruns>>
++    \/ /\ pc[r] = "write"
++       /\ Create(t)
++       /\ pc' = [pc EXCEPT ![r] = "idle"]
++       /\ UNCHANGED <<now, held, last, tries, reruns, lost>>
+
+mutation checked first, key and task written in a later step
+detects OneTaskPerTick
+only base
+-         THEN /\ Create(t)
+-              /\ last' = t
+-         ELSE /\ UNCHANGED <<st, ghost>>
+-              /\ last' = last
+-      /\ lost' = (lost \/ (~creates /\ ~excused))
+-      /\ \/ pc' = [pc EXCEPT ![r] = "idle"]
+-         \/ pc' = pc
+-      /\ UNCHANGED <<now, held, tries, reruns>>
++         THEN /\ UNCHANGED <<st, ghost, last>>
++              /\ pc' = [pc EXCEPT ![r] = "write"]
++         ELSE /\ UNCHANGED <<st, ghost, last>>
++              /\ pc' = [pc EXCEPT ![r] = "idle"]
++      /\ lost' = lost
++      /\ UNCHANGED <<now, held, tries, reruns>>
++    \/ /\ pc[r] = "write"
++       /\ Create(t)
++       /\ last' = t
++       /\ pc' = [pc EXCEPT ![r] = "idle"]
++       /\ UNCHANGED <<now, held, tries, reruns, lost>>
+
+mutation the tick already enqueued is enqueued again
+detects OneTaskPerTick
+only base
+-       creates == last < t /\ ~blocked
++       creates == last <= t /\ ~blocked
+
+mutation a late replica with an older tick is not dropped
+detects CreatedInOrder
+only base
+-       creates == last < t /\ ~blocked
++       creates == last # t /\ ~blocked
+
+mutation a skipped tick is stored as the last one
+detects KeyIsLastCreated
+only base
+-              /\ last' = last
++              /\ last' = IF last < t THEN t ELSE last
+
+mutation an archived task blocks, as the Unique lock did
+detects SkipIsJustified
+only base
+-       blocked == last # 0 /\ Unfinished(st[last])
++       blocked == last # 0 /\ st[last] \in {"pending", "active", "retry", "archived"}
+
+mutation a missing task counts as unfinished
+detects SkipIsJustified
+only base
+-       blocked == last # 0 /\ Unfinished(st[last])
++       blocked == last # 0 /\ st[last] \notin {"completed", "archived"}
+
+mutation a retry is counted beyond the limit
+detects TypeOK
+only base
+-              /\ IF tries[t] < MaxRetry
++              /\ IF tries[t] <= MaxRetry
+
+mutation an ended lease does not count as a retry
+detects Settles
+only settles
+- Recover(t) == Failed(t)
++ Recover(t) == /\ st[t] = "active"
++               /\ st' = [st EXCEPT ![t] = "retry"]
++               /\ UNCHANGED <<tries, reruns, Keep>>
