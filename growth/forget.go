@@ -3,7 +3,6 @@ package growth
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/wordgate/qtoolkit/db"
 	"gorm.io/gorm"
@@ -24,12 +23,8 @@ func Forget(ctx context.Context, userID string) (int64, error) {
 	if err := Close(ctx); err != nil {
 		return 0, err
 	}
-	g := db.Get()
-	if g == nil {
-		return 0, fmt.Errorf("growth: database unavailable: %w", db.GetError())
-	}
 	var deleted int64
-	err := g.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := db.Get().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var anons []string
 		// Browsers linked to this user and to no one else: their anonymous events are the
 		// user's. A browser shared with another user keeps its anonymous events.

@@ -48,7 +48,7 @@ func (linkRow) TableName() string { return "growth_links" }
 
 // Migrate creates or updates the growth tables.
 func Migrate() error {
-	return db.MustGet().AutoMigrate(&eventRow{}, &linkRow{})
+	return db.Get().AutoMigrate(&eventRow{}, &linkRow{})
 }
 
 const maxPropsBytes = 1024

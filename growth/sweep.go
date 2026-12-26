@@ -16,7 +16,7 @@ func Sweep(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoff := time.Now().Add(-olderThan)
 	var total int64
 	for {
-		res := db.MustGet().WithContext(ctx).Where("received_at < ?", cutoff).Limit(sweepBatch).Delete(&eventRow{})
+		res := db.Get().WithContext(ctx).Where("received_at < ?", cutoff).Limit(sweepBatch).Delete(&eventRow{})
 		if res.Error != nil {
 			return total, fmt.Errorf("growth: sweep: %w", res.Error)
 		}

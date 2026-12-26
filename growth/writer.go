@@ -108,12 +108,7 @@ func loop() {
 // are ignored. A failure drops the batch with one log line: analytics never
 // affects the product.
 func writeBatch(rows []eventRow) {
-	g := db.Get()
-	if g == nil {
-		slog.Warn("growth: database unavailable, dropping events", "count", len(rows), "err", db.GetError())
-		return
-	}
-	if err := g.Clauses(clause.Insert{Modifier: "IGNORE"}).CreateInBatches(rows, batchSize).Error; err != nil {
+	if err := db.Get().Clauses(clause.Insert{Modifier: "IGNORE"}).CreateInBatches(rows, batchSize).Error; err != nil {
 		slog.Warn("growth: write failed, dropping events", "count", len(rows), "err", err)
 		return
 	}

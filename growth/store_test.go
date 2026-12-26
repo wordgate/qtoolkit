@@ -24,10 +24,7 @@ func useDB(t *testing.T) {
 		}
 		t.Skip("GROWTH_TEST_DSN not set")
 	}
-	if viper.GetString("database.dsn") != dsn {
-		viper.Set("database.dsn", dsn)
-		db.Reset()
-	}
+	viper.Set("database.dsn", dsn)
 	require.NoError(t, Migrate())
 	flush()
 	require.NoError(t, db.Get().Exec("TRUNCATE TABLE growth_events").Error)
