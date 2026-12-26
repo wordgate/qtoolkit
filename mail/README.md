@@ -17,8 +17,8 @@ err := mail.Send(ctx, &mail.Message{
 ```
 
 Only `To` and `Subject` are required. `To`, `ReplyTo` and each entry of `Cc` are one RFC 5322 address, with or without
-a display name (`小林 <lin@example.com>`); a list in one string, a line break or a non-ASCII address is an error, before
-anything connects. Names, subjects and attachment names in any language are encoded. An attachment name with a control
+a display name (`小林 <lin@example.com>`); a list in one string, a line break, or an address
+that is not a plain ASCII `user@domain` (a quoted local part, `[192.0.2.1]`) is an error, before anything connects. Names, subjects and attachment names in any language are encoded. An attachment name with a control
 character is an error.
 
 The sender is `send_from`, which may carry a name (`Ann <ann@example.com>`). `send_from_name` overrides that name, and

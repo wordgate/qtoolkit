@@ -234,6 +234,26 @@ func TestSend_DisplayNames(t *testing.T) {
 	}
 }
 
+func TestSend_OrdinaryAddresses(t *testing.T) {
+	for _, addr := range []string{"first.last+tag@example.com", "o'brien@example.com", "a_b-c=d/e@mail-1.example.co.uk"} {
+		for _, provider := range providers {
+			t.Run(addr+" "+provider, func(t *testing.T) {
+				got := fakes(t, provider, map[string]any{"send_from": addr})
+				send(t, &Message{To: addr, Cc: []string{"Ann <" + addr + ">"}, ReplyTo: addr, Subject: "s", Body: "b"})
+				w := got()
+				want := netmail.Address{Address: addr}
+				same(t, "From", []string{w.from}, want)
+				same(t, "To", w.to, want)
+				same(t, "Cc", w.cc, netmail.Address{Name: "Ann", Address: addr})
+				same(t, "Reply-To", w.reply, want)
+				if provider == "smtp" && !slices.Equal(w.rcpt, []string{addr}) {
+					t.Errorf("RCPT %q", w.rcpt)
+				}
+			})
+		}
+	}
+}
+
 // send_from may carry a name of its own; send_from_name and Message.FromName win over it.
 func TestSend_From(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -262,7 +282,7 @@ func TestSend_From(t *testing.T) {
 }
 
 func TestCheck_SendFrom(t *testing.T) {
-	for _, from := range []string{"nobody", "a@example.com, b@example.com", "用户@example.com", "a@example.com\r\n"} {
+	for _, from := range []string{"nobody", "a@example.com, b@example.com", "用户@example.com", "a@example.com\r\n", `"victim@evil.com> x"@example.com`} {
 		setup(map[string]any{"send_from": from, "smtp_host": "127.0.0.1", "smtp_port": 1})
 		err := Config("mail").Check()
 		if !errors.Is(err, ErrMissingConfig) || !strings.Contains(err.Error(), "send_from") {
@@ -281,6 +301,11 @@ func TestSend_RefusedBeforeConnecting(t *testing.T) {
 		"unparsable":       "not an address",
 		"list":             "a@example.com, b@example.com",
 		"non-ASCII":        "用户@example.com",
+		// net/mail drops the quotes, and net/smtp writes what is left between < and >
+		"quoted, another recipient": `"victim@evil.com> x"@example.com`,
+		"quoted, a parameter":       `"x> NOTIFY=NEVER"@example.com`,
+		"quoted, a space":           `"a b"@example.com`,
+		"domain literal":            "a@[192.0.2.1]",
 	}
 	msgs := map[string]*Message{}
 	for name, addr := range bad {

@@ -13,6 +13,7 @@ import (
 	"mime"
 	netmail "net/mail"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -279,6 +280,11 @@ func parseMessage(msg *Message) (r recipients, err error) {
 	return r, err
 }
 
+// atoms is an RFC 5322 dot-atom: what an address may hold without quotes.
+const atoms = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+
+var plainAddress = regexp.MustCompile("^" + atoms + "@" + atoms + "$")
+
 // parseAddress takes exactly one address.
 func parseAddress(value string) (*netmail.Address, error) {
 	// net/mail lets a line break pass inside quotes and comments.
@@ -289,9 +295,11 @@ func parseAddress(value string) (*netmail.Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Only the name can be encoded; a server without SMTPUTF8 takes no such address.
-	if strings.ContainsFunc(a.Address, func(r rune) bool { return r > unicode.MaxASCII }) {
-		return nil, errors.New("non-ASCII address")
+	// a.Address has lost its quotes, and net/smtp writes it between < and > as it is:
+	// `"x@evil.com> y"@example.com` would name another recipient. Only the name can be
+	// encoded, so non-ASCII is out as well.
+	if !plainAddress.MatchString(a.Address) {
+		return nil, errors.New("address is not a plain ASCII user@domain")
 	}
 	return a, nil
 }
