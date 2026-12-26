@@ -21,13 +21,6 @@ aws:
     # access_key: "S3_SPECIFIC_KEY"  # Optional: override global credentials
     # secret_key: "S3_SPECIFIC_SECRET"
 
-  # SES (Simple Email Service) Configuration
-  ses:
-    default_from: "noreply@yourdomain.com"
-    # region: "us-east-1"  # Optional: override global region (SES commonly uses us-east-1)
-    # access_key: "SES_SPECIFIC_KEY"  # Optional: override global credentials
-    # secret_key: "SES_SPECIFIC_SECRET"
-
   # SQS (Simple Queue Service) Configuration
   sqs:
     # region: "us-west-2"  # Optional: override global region
@@ -67,12 +60,6 @@ aws:
 # - Use least-privilege IAM policies
 
 # Service-Specific Notes:
-#
-# SES:
-# - Sender email must be verified in AWS SES console
-# - In sandbox mode, recipient emails must also be verified
-# - Request production access to send to any email address
-# - SES is commonly available in us-east-1
 #
 # S3:
 # - Bucket must exist before using
