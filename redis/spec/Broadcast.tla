@@ -6,10 +6,10 @@
    Models code, transcribed by hand; it was checked as a design first, see
    docs/superpowers/specs/2026-12-26-db-redis-asynq-design.md, sections redis
    and Verification. Source read at 58ad42d, redis/broadcast.go:
-   - 301-327 Run: HandleError and Lose after receive returns, Stop
+   - 301-330 Run: HandleError and Lose after receive returns, Stop
    - 337-370 receive: Connect, Receive, HandleSubscription, HandlePong
    - 374-385 ping: what makes PingAnswered and ReceiveTimedOut happen
-   - 123-139 confirm, lose; 143-148 end: Closed
+   - 123-140 confirm, lose; 143-148 end: Closed
    - 160-179 subscribe: Register; 188-199 deliver: Deliver
    - 212-282 WsSubChannel: Register (503), Read, Deadline
    The shared state is the confirmed flag, the subscriber set and each

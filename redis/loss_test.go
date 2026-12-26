@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -444,6 +445,38 @@ func TestNobodyRegistersDuringALoss(t *testing.T) {
 	t.Logf("refused %d, closed %d, got the last message %d", refused.Load(), closed.Load(), current.Load())
 	if sum := closed.Load() + current.Load(); sum != registrations || current.Load() == 0 {
 		t.Errorf("%d of %d clients accounted for, %d got the last message", sum, registrations, current.Load())
+	}
+}
+
+// Whoever registers while the subscribers are being closed must not be left behind.
+func TestLossLeavesNobodyRegistered(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("nobody")
+	var clients sync.WaitGroup
+	stop := make(chan struct{})
+	defer clients.Wait()
+	defer close(stop)
+	for range 8 {
+		clients.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					b.subscribe("room", func(int, string) {})
+				}
+			}
+		})
+	}
+	for round := range 2000 {
+		b.confirm()
+		for b.SubscriberCount("room") == 0 {
+			runtime.Gosched()
+		}
+		b.lose()
+		if n := b.SubscriberCount("room"); n != 0 {
+			t.Fatalf("round %d: %d subscribers are registered after a loss", round, n)
+		}
 	}
 }
 
