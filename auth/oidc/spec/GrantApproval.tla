@@ -76,7 +76,7 @@ sessions == <<s1, s2>>
 request == <<granted, denied, used, code>>
 bounds == <<crashes, failures>>
 history == <<ended, late, spentOn>>
-vars == <<sessions, request, apc, rpc, peek, held, held, bounds, history>>
+vars == <<sessions, request, apc, rpc, peek, held, bounds, history>>
 
 None == "none"
 
