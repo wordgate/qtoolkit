@@ -3,12 +3,11 @@ package redis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -16,68 +15,30 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// BroadcastMessage 广播消息结构
+// BroadcastMessage is one frame of a subscriber, and the message in Redis.
 type BroadcastMessage struct {
-	Channel   string      `json:"channel"`
-	Timestamp int64       `json:"timestamp"`
-	Payload   interface{} `json:"payload"`
+	Channel   string `json:"channel"`
+	Timestamp int64  `json:"timestamp"` // Unix milliseconds
+	Payload   any    `json:"payload"`
 }
 
-// 默认参数
-const (
-	defaultSubscriberBuffer = 64               // 每订阅者缓冲的消息数
-	defaultPingInterval     = 30 * time.Second // WebSocket 心跳间隔
-	defaultPongWait         = 70 * time.Second // 读超时：超过该时长收不到 pong/任何帧即判定对端已死
-	defaultWriteWait        = 10 * time.Second // 单次 WebSocket 写超时
-)
-
-// subscriber 单个订阅者
-//
-// ch 永不关闭：广播循环可能与取消订阅并发投递，关闭 ch 会导致 send on closed channel。
-// 订阅结束统一通过关闭 done 通知。
+// subscriber is one WebSocket of this process.
 type subscriber struct {
-	ch     chan *BroadcastMessage
-	done   chan struct{}
-	once   sync.Once
-	kicked atomic.Bool // 因消费过慢被踢
-	onKick func()      // 被踢时调用（关闭底层连接），必须非阻塞
+	ch chan *BroadcastMessage // never closed: the loop may be sending to it
+
+	// hangUp writes the close frame and closes the socket. It may block, so it gets its own goroutine.
+	hangUp func(code int, reason string)
+	reason string        // why Broadcast ended the subscription; set before done is closed
+	done   chan struct{} // closed when Broadcast ended the subscription
 }
 
-func (s *subscriber) close() {
-	s.once.Do(func() { close(s.done) })
-}
+// errNotSubscribed: a message published now would not reach the client.
+var errNotSubscribed = errors.New("redis: broadcast has no confirmed subscription")
 
-// ChannelSubscribers 频道订阅者管理
-type ChannelSubscribers struct {
-	mu          sync.RWMutex
-	subscribers map[*subscriber]struct{}
-}
-
-func (c *ChannelSubscribers) count() int64 {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return int64(len(c.subscribers))
-}
-
-func (c *ChannelSubscribers) isEmpty() bool {
-	return c.count() == 0
-}
-
-func (c *ChannelSubscribers) snapshot() []*subscriber {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	subs := make([]*subscriber, 0, len(c.subscribers))
-	for s := range c.subscribers {
-		subs = append(subs, s)
-	}
-	return subs
-}
-
-// BroadcastOption 广播服务可选配置
+// BroadcastOption is an option of NewBroadcast.
 type BroadcastOption func(*Broadcast)
 
-// WithSubscriberBuffer 设置每个订阅者的消息缓冲大小（默认 64）。
-// 缓冲写满的订阅者会被判定为慢消费者并踢掉。n <= 0 时忽略。
+// WithSubscriberBuffer sets how many messages wait for a slow subscriber before it is closed (default 64).
 func WithSubscriberBuffer(n int) BroadcastOption {
 	return func(b *Broadcast) {
 		if n > 0 {
@@ -86,7 +47,7 @@ func WithSubscriberBuffer(n int) BroadcastOption {
 	}
 }
 
-// WithCheckOrigin 设置 WebSocket 握手的 Origin 校验函数（默认全部放行）。
+// WithCheckOrigin sets the check of the Origin header at the WebSocket handshake (default: all pass).
 func WithCheckOrigin(fn func(*http.Request) bool) BroadcastOption {
 	return func(b *Broadcast) {
 		if fn != nil {
@@ -95,56 +56,57 @@ func WithCheckOrigin(fn func(*http.Request) bool) BroadcastOption {
 	}
 }
 
-// WithSubscribedFrame makes every new WebSocket subscription (WsSubChannel / WsSub) send one
-// frame with this payload as its first frame, right after the subscription is registered. A
-// client that has read this frame knows that every later Pub on its channel reaches it, so it
-// can fetch the current state then without a gap between the fetch and the subscription.
-// The frame goes only to that connection, not through Redis. nil payload: no such frame (default).
-func WithSubscribedFrame(payload interface{}) BroadcastOption {
+// WithSubscribedFrame makes payload the first frame of every subscription. A client that has read
+// it gets every later message of its channel or is closed, so it can fetch the current state then
+// without a gap between the fetch and the subscription. The frame does not go through Redis.
+func WithSubscribedFrame(payload any) BroadcastOption {
 	return func(b *Broadcast) {
 		b.subscribedFrame = payload
 	}
 }
 
-// Broadcast 广播服务
+// Broadcast sends messages to the WebSocket subscribers of a channel, on every replica.
 type Broadcast struct {
-	mu       sync.Mutex                     // 保护 channels 的增删，以及各频道订阅者集合的增删
-	channels map[string]*ChannelSubscribers // channel -> subscribers
+	rds              *redis.Client
+	key              string // of the Redis pub/sub channel that carries all our channels
+	subscriberBuffer int
+	checkOrigin      func(*http.Request) bool
+	subscribedFrame  any // nil: none
 
-	rds                  *redis.Client
-	cacheSecondsForLated int64
-	pubsubKey            string // Redis 发布订阅键
-	cachePrefix          string // 迟到消息缓存键前缀
-	subscriberBuffer     int
-	checkOrigin          func(*http.Request) bool
-	subscribedFrame      interface{} // first frame of each WebSocket subscription; nil = none
-	pingInterval         time.Duration
-	pongWait             time.Duration
-	writeWait            time.Duration
+	// The WebSocket side.
+	pingInterval time.Duration
+	pongWait     time.Duration // without a frame for this long the client is gone
+	writeWait    time.Duration
 
-	metrics struct {
-		activeChannels   atomic.Int64 // 活跃channel数
-		messagesSent     atomic.Int64 // 发送消息数
-		messagesDropped  atomic.Int64 // 丢弃消息数
-		subscribeLatency atomic.Int64 // 订阅延迟(毫秒)
-	}
+	// The Redis side.
+	redisPing    time.Duration // shorter than redisTimeout: a healthy connection never times out
+	redisTimeout time.Duration
+	retryWait    time.Duration // after a start that Redis did not confirm
+
+	mu        sync.Mutex
+	running   bool
+	confirmed bool // Redis confirmed the subscription, and it is not known to be lost
+	channels  map[string]map[*subscriber]struct{}
 }
 
-func newBroadcast(key string, cacheSecondsForLated int64, opts ...BroadcastOption) *Broadcast {
-	if cacheSecondsForLated <= 0 {
-		cacheSecondsForLated = 10
+// NewBroadcast makes the broadcast of a namespace: replicas with the same one share messages, and
+// services on the same Redis need different ones. It panics on an empty namespace.
+func NewBroadcast(namespace string, opts ...BroadcastOption) *Broadcast {
+	if namespace == "" {
+		panic("redis: NewBroadcast requires a namespace")
 	}
 	b := &Broadcast{
-		channels:             make(map[string]*ChannelSubscribers),
-		rds:                  Client(),
-		cacheSecondsForLated: cacheSecondsForLated,
-		pubsubKey:            key,
-		cachePrefix:          key,
-		subscriberBuffer:     defaultSubscriberBuffer,
-		checkOrigin:          func(*http.Request) bool { return true },
-		pingInterval:         defaultPingInterval,
-		pongWait:             defaultPongWait,
-		writeWait:            defaultWriteWait,
+		rds:              Client(),
+		key:              "broadcast:" + namespace,
+		subscriberBuffer: 64,
+		checkOrigin:      func(*http.Request) bool { return true },
+		pingInterval:     30 * time.Second,
+		pongWait:         70 * time.Second,
+		writeWait:        10 * time.Second,
+		redisPing:        5 * time.Second,
+		redisTimeout:     10 * time.Second,
+		retryWait:        time.Second,
+		channels:         make(map[string]map[*subscriber]struct{}),
 	}
 	for _, opt := range opts {
 		opt(b)
@@ -152,164 +114,129 @@ func newBroadcast(key string, cacheSecondsForLated int64, opts ...BroadcastOptio
 	return b
 }
 
-// NewBroadcast 创建新的广播服务实例
-//
-// Redis 发布订阅键固定为 "broadcast"：同一 Redis 上所有使用本构造函数的服务会互相收到消息
-// （Redis pub/sub 不区分 db）。新服务请使用 NewNamedBroadcast。
-func NewBroadcast(cacheSecondsForLated int64) *Broadcast {
-	return newBroadcast("broadcast", cacheSecondsForLated)
-}
-
-// NewNamedBroadcast 创建带命名空间的广播服务实例
-//
-// Redis 发布订阅键为 "broadcast:"+namespace，迟到消息缓存键为 "broadcast:"+namespace+"/"+channel，
-// 不同命名空间之间互不可见；同一命名空间的多个实例（多机部署）互通。
-// namespace 为空会 panic（空命名空间等于没有隔离，属于启动期配置错误）。
-func NewNamedBroadcast(namespace string, cacheSecondsForLated int64, opts ...BroadcastOption) *Broadcast {
-	if namespace == "" {
-		panic("redis: NewNamedBroadcast requires a non-empty namespace")
-	}
-	return newBroadcast("broadcast:"+namespace, cacheSecondsForLated, opts...)
-}
-
-func (b *Broadcast) broadcastKey() string {
-	return b.pubsubKey
-}
-
-func (b *Broadcast) messageCacheKey(channel string) string {
-	return fmt.Sprintf("%s/%s", b.cachePrefix, channel)
-}
-
-// subscribe 注册一个订阅者
-func (b *Broadcast) subscribe(channel string, onKick func()) *subscriber {
-	sub := &subscriber{
-		ch:     make(chan *BroadcastMessage, b.subscriberBuffer),
-		done:   make(chan struct{}),
-		onKick: onKick,
-	}
-
+func (b *Broadcast) isConfirmed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	subscribers, ok := b.channels[channel]
-	if !ok {
-		subscribers = &ChannelSubscribers{subscribers: make(map[*subscriber]struct{})}
-		b.channels[channel] = subscribers
-		b.metrics.activeChannels.Add(1)
-		log.Printf("new channel created: %s, active channels: %d",
-			channel, b.metrics.activeChannels.Load())
+	return b.confirmed
+}
+
+func (b *Broadcast) confirm() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.confirmed = true
+}
+
+// lose ends all subscriptions, since a message may be missing. Clearing the flag in the same
+// critical section matters: a subscriber that registers in between would stay, with a gap.
+func (b *Broadcast) lose() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.confirmed = false
+	for channel, subs := range b.channels {
+		for sub := range subs {
+			b.end(channel, sub, websocket.CloseServiceRestart, "resubscribe")
+		}
 	}
-	subscribers.mu.Lock()
-	subscribers.subscribers[sub] = struct{}{}
-	subscribers.mu.Unlock()
+}
+
+// end removes a registered subscriber and closes it. The caller holds the mutex.
+func (b *Broadcast) end(channel string, sub *subscriber, code int, reason string) {
+	b.remove(channel, sub)
+	sub.reason = reason
+	close(sub.done)
+	go sub.hangUp(code, reason)
+}
+
+// remove does nothing for a subscriber that is gone. The caller holds the mutex.
+func (b *Broadcast) remove(channel string, sub *subscriber) {
+	delete(b.channels[channel], sub)
+	if len(b.channels[channel]) == 0 {
+		delete(b.channels, channel)
+	}
+}
+
+// subscribe registers a subscriber, or returns nil when Redis has not confirmed our subscription.
+// The check, the registration and the frame are one critical section, see lose.
+func (b *Broadcast) subscribe(channel string, hangUp func(code int, reason string)) *subscriber {
+	sub := &subscriber{
+		ch:     make(chan *BroadcastMessage, b.subscriberBuffer),
+		hangUp: hangUp,
+		done:   make(chan struct{}),
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.confirmed {
+		return nil
+	}
+	if b.subscribedFrame != nil {
+		sub.ch <- newMessage(channel, b.subscribedFrame)
+	}
+	if b.channels[channel] == nil {
+		b.channels[channel] = make(map[*subscriber]struct{})
+	}
+	b.channels[channel][sub] = struct{}{}
 	return sub
 }
 
-// unsubscribe 移除订阅者（幂等），频道空了则一并清理
 func (b *Broadcast) unsubscribe(channel string, sub *subscriber) {
-	sub.close()
-
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	subscribers, ok := b.channels[channel]
-	if !ok {
-		return
-	}
-	subscribers.mu.Lock()
-	delete(subscribers.subscribers, sub)
-	empty := len(subscribers.subscribers) == 0
-	subscribers.mu.Unlock()
-	if empty {
-		delete(b.channels, channel)
-		b.metrics.activeChannels.Add(-1)
-		log.Printf("channel cleaned: %s, remaining active channels: %d",
-			channel, b.metrics.activeChannels.Load())
-	}
+	b.remove(channel, sub)
 }
 
-// kick 踢掉慢消费者：取消订阅并关闭其连接。不得阻塞广播循环。
-func (b *Broadcast) kick(channel string, sub *subscriber) {
-	sub.kicked.Store(true)
-	b.unsubscribe(channel, sub)
-	if sub.onKick != nil {
-		sub.onKick()
-	}
-}
-
-// deliver 向频道内所有本机订阅者非阻塞投递，返回被踢掉的慢消费者数量
-func (b *Broadcast) deliver(message *BroadcastMessage) int {
-	chs, ok := b.Load(message.Channel)
-	if !ok {
-		return 0
-	}
-	kicked := 0
-	for _, sub := range chs.snapshot() {
+// deliver never blocks: a subscriber with a full buffer is closed.
+func (b *Broadcast) deliver(message *BroadcastMessage) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for sub := range b.channels[message.Channel] {
 		select {
-		case <-sub.done:
-			// 已取消订阅
 		case sub.ch <- message:
 		default:
-			// 缓冲已满 = 慢消费者，踢掉，绝不阻塞循环
-			b.metrics.messagesDropped.Add(1)
-			b.kick(message.Channel, sub)
-			kicked++
-			log.Printf("broadcast:slow subscriber kicked, channel:%s total dropped:%d",
-				message.Channel, b.metrics.messagesDropped.Load())
+			log.Printf("broadcast %s: slow subscriber of %q closed", b.key, message.Channel)
+			b.end(message.Channel, sub, websocket.CloseTryAgainLater, "slow consumer")
 		}
 	}
-	return kicked
 }
 
-// SubscriberCount 返回本实例上该频道的订阅者数量（不含其他机器上的订阅者）
+// SubscriberCount returns the number of subscribers of the channel in this process.
 func (b *Broadcast) SubscriberCount(channel string) int {
-	chs, ok := b.Load(channel)
-	if !ok {
-		return 0
-	}
-	return int(chs.count())
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.channels[channel])
 }
 
-// WsSubChannel WebSocket订阅频道
-//
-// 连接结束条件：客户端关闭/读错误、读超时（收不到 pong）、写失败、被判定为慢消费者、
-// 频道被 Delete、请求 context 结束。
+// WsSubChannel subscribes the request's WebSocket to the channel and returns when it is closed.
+// While Redis has not confirmed our subscription it answers 503 and returns an error. When a
+// message may have been lost it closes the socket with 1012, and a client that reads too slowly
+// with 1013: the client reconnects and fetches the current state.
 func (b *Broadcast) WsSubChannel(c *gin.Context, channel string) error {
-	log.Printf("new websocket connection for channel: %s", channel)
-	upgrader := websocket.Upgrader{
-		CheckOrigin: b.checkOrigin,
+	if !b.isConfirmed() {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return errNotSubscribed
 	}
-
+	upgrader := websocket.Upgrader{CheckOrigin: b.checkOrigin}
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		log.Printf("websocket upgrade failed: %v", err)
 		return err
 	}
 	defer ws.Close()
 
-	// 被踢时在广播循环之外关闭连接：先尽力发关闭帧（写协程可能正卡在写上，
-	// WriteControl 最多等 1s），再强制关闭底层连接以解除阻塞的写。
-	onKick := func() {
-		go func() {
-			ws.WriteControl(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "slow consumer"),
-				time.Now().Add(time.Second))
-			ws.Close()
-		}()
+	// The write loop below may hang in a write to a client that does not read: wait 1 s for it,
+	// then close the socket under it.
+	hungUp := make(chan struct{})
+	hangUp := func(code int, reason string) {
+		defer close(hungUp)
+		ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+		ws.Close()
 	}
-
-	sub := b.subscribe(channel, onKick)
+	sub := b.subscribe(channel, hangUp)
+	if sub == nil { // lost during the upgrade
+		hangUp(websocket.CloseServiceRestart, "resubscribe")
+		return errNotSubscribed
+	}
 	defer b.unsubscribe(channel, sub)
-	if b.subscribedFrame != nil {
-		// The write loop below starts only now, so this frame is written after the
-		// registration. A full buffer (a Pub got in first and the buffer is tiny) already
-		// holds a frame for the client, so it is skipped rather than blocked on.
-		select {
-		case sub.ch <- &BroadcastMessage{Channel: channel, Timestamp: time.Now().UnixMilli(), Payload: b.subscribedFrame}:
-		default:
-		}
-	}
 
-	// 读循环：客户端帧内容一律丢弃，只用于探测对端关闭并处理 pong。
-	// 读超时由 pong（以及任何客户端帧）续期。
+	// What the client sends is dropped. Reading finds out that it is gone and handles its pongs.
 	ws.SetReadDeadline(time.Now().Add(b.pongWait))
 	ws.SetPongHandler(func(string) error {
 		return ws.SetReadDeadline(time.Now().Add(b.pongWait))
@@ -319,14 +246,12 @@ func (b *Broadcast) WsSubChannel(c *gin.Context, channel string) error {
 		defer close(readDone)
 		for {
 			if _, _, err := ws.NextReader(); err != nil {
-				log.Printf("websocket read ended: channel:%s err:%v", channel, err)
 				return
 			}
 			ws.SetReadDeadline(time.Now().Add(b.pongWait))
 		}
 	}()
 
-	// 写循环：ping 与消息写都在本协程内完成（gorilla/websocket 不允许并发写）
 	ticker := time.NewTicker(b.pingInterval)
 	defer ticker.Stop()
 	for {
@@ -334,29 +259,20 @@ func (b *Broadcast) WsSubChannel(c *gin.Context, channel string) error {
 		case msg := <-sub.ch:
 			data, err := json.Marshal(msg)
 			if err != nil {
-				log.Printf("marshal message failed: %v", err)
-				continue
+				return err
 			}
 			ws.SetWriteDeadline(time.Now().Add(b.writeWait))
 			if err := ws.WriteMessage(websocket.TextMessage, data); err != nil {
-				log.Printf("write message failed: %v", err)
 				return err
 			}
 		case <-ticker.C:
 			ws.SetWriteDeadline(time.Now().Add(b.writeWait))
 			if err := ws.WriteMessage(websocket.PingMessage, nil); err != nil {
-				log.Printf("websocket ping failed: %v", err)
 				return err
 			}
 		case <-sub.done:
-			if sub.kicked.Load() {
-				return fmt.Errorf("redis: slow subscriber kicked from channel %q", channel)
-			}
-			// 频道被 Delete
-			ws.WriteControl(websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
-				time.Now().Add(time.Second))
-			return nil
+			<-hungUp // our deferred Close must not overtake the close frame
+			return fmt.Errorf("redis: subscriber of %q closed: %s", channel, sub.reason)
 		case <-readDone:
 			return nil
 		case <-c.Done():
@@ -365,213 +281,105 @@ func (b *Broadcast) WsSubChannel(c *gin.Context, channel string) error {
 	}
 }
 
-// WsSub WebSocket订阅处理器
-func (b *Broadcast) WsSub(paramName string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		channel := c.Param(paramName)
-		b.WsSubChannel(c, channel)
-	}
+func newMessage(channel string, payload any) *BroadcastMessage {
+	return &BroadcastMessage{Channel: channel, Timestamp: time.Now().UnixMilli(), Payload: payload}
 }
 
-// HttpSub HTTP长轮询订阅处理器
-// since 毫秒时间戳
-// timeout 客户端请求时设置的超时时间，单位为毫秒
-func (b *Broadcast) HttpSub(paramName string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		channel := c.Param(paramName)
-		if channel == "" {
-			log.Printf("http sub failed: empty channel")
-			c.JSON(200, map[string]interface{}{
-				"code": 400,
-				"msg":  "channel is required",
-				"data": nil,
-			})
-			return
-		}
-
-		since, _ := strconv.ParseInt(c.Query("since"), 10, 64)
-		timeout, _ := strconv.ParseInt(c.Query("timeout"), 10, 64)
-		log.Printf("new http subscription: channel:%s since:%d timeout:%d",
-			channel, since, timeout)
-
-		if timeout < 10000 || timeout > 120000 {
-			// 保持 10-120s之间
-			timeout = 60000
-		}
-
-		ctx, cancel := context.WithTimeout(c, time.Duration(timeout)*time.Millisecond)
-		defer cancel()
-		message := &BroadcastMessage{}
-		key := b.messageCacheKey(channel)
-		val, err := b.rds.Get(ctx, key).Result()
-		if err == redis.Nil {
-			goto listen
-		}
-		if err != nil {
-			c.JSON(200, map[string]interface{}{
-				"code": 500,
-				"msg":  "cache error",
-				"data": nil,
-			})
-			return
-		}
-		json.Unmarshal([]byte(val), message)
-		if message.Timestamp >= since {
-			c.JSON(200, map[string]interface{}{
-				"code": 0,
-				"msg":  "",
-				"data": message,
-			})
-			return
-		}
-	listen:
-		log.Printf("start listen channel:%s", channel)
-		sub := b.subscribe(channel, nil)
-		defer b.unsubscribe(channel, sub)
-
-		select {
-		case msg := <-sub.ch:
-			log.Printf("http sub message delivered: channel:%s", channel)
-			c.JSON(200, map[string]interface{}{
-				"code": 0,
-				"msg":  "",
-				"data": msg,
-			})
-		case <-sub.done:
-			// 频道被 Delete：与旧行为一致，返回空消息
-			var msg *BroadcastMessage
-			c.JSON(200, map[string]interface{}{
-				"code": 0,
-				"msg":  "",
-				"data": msg,
-			})
-		case <-ctx.Done():
-			log.Printf("http sub timeout: channel:%s duration:%dms",
-				channel, timeout)
-			c.JSON(200, map[string]interface{}{
-				"code": 408,
-				"msg":  "timeout",
-				"data": map[string]interface{}{
-					"timestamp": time.Now().UnixMilli(),
-				},
-			})
-		}
-	}
-}
-
-// Pub 发布消息到频道
-func (b *Broadcast) Pub(ctx context.Context, channel string, payload interface{}) error {
-	message := &BroadcastMessage{
-		Channel:   channel,
-		Timestamp: time.Now().UnixMilli(),
-		Payload:   payload,
-	}
-	data, _ := json.Marshal(message)
-	err := b.rds.Publish(ctx, b.broadcastKey(), data).Err()
+// Pub sends payload, as JSON, to the subscribers of the channel on all replicas.
+func (b *Broadcast) Pub(ctx context.Context, channel string, payload any) error {
+	data, err := json.Marshal(newMessage(channel, payload))
 	if err != nil {
-		log.Printf("pub to channel:%s with err:%v", channel, err)
+		return err
 	}
-	return err
+	return b.rds.Publish(ctx, b.key, data).Err()
 }
 
-// Del 删除频道（别名）
-func (b *Broadcast) Del(channel string) {
-	b.Delete(channel)
-}
-
-// Run 运行广播服务（阻塞，永不返回）
-func (b *Broadcast) Run() {
-	_ = b.RunContext(context.Background())
-}
-
-// RunContext 运行广播服务，ctx 取消后返回 ctx.Err()
-func (b *Broadcast) RunContext(ctx context.Context) error {
-	pubsub := b.rds.Subscribe(ctx, b.broadcastKey())
-	defer pubsub.Close()
-	// ReceiveMessage 阻塞在网络读上时不响应 ctx 取消，靠关闭 pubsub 来打断
-	stop := context.AfterFunc(ctx, func() { pubsub.Close() })
-	defer stop()
-
-	log.Printf("broadcast service started: key:%s", b.broadcastKey())
+// Run receives the messages from Redis until ctx ends, and returns ctx.Err(). Subscriptions are
+// accepted only while it runs. It is an error to run it twice at the same time.
+//
+// The algorithm is modelled in spec/Broadcast.tla: change the two together.
+func (b *Broadcast) Run(ctx context.Context) error {
+	b.mu.Lock()
+	running := b.running
+	b.running = true
+	b.mu.Unlock()
+	if running {
+		return errors.New("redis: this Broadcast is running already")
+	}
+	defer func() {
+		b.mu.Lock()
+		b.running = false
+		b.mu.Unlock()
+	}()
 
 	for {
-		msg, err := pubsub.ReceiveMessage(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				log.Printf("broadcast service stopped: key:%s", b.broadcastKey())
-				return ctx.Err()
-			}
-			b.metrics.messagesDropped.Add(1)
-			log.Printf("receive message error: %v, total dropped: %d",
-				err, b.metrics.messagesDropped.Load())
-			select {
-			case <-time.After(time.Second):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			continue
+		err := b.receive(ctx)
+		started := b.isConfirmed()
+		b.lose()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-
-		startTime := time.Now()
-		message := &BroadcastMessage{}
-		json.Unmarshal([]byte(msg.Payload), message)
-
-		b.deliver(message)
-
-		key := b.messageCacheKey(message.Channel)
-		b.rds.SetNX(ctx, key, message, time.Duration(b.cacheSecondsForLated)*time.Second)
-
-		latency := time.Since(startTime).Milliseconds()
-		b.metrics.subscribeLatency.Store(latency)
-		b.metrics.messagesSent.Add(1)
+		log.Printf("broadcast %s: subscription lost, starting again: %v", b.key, err)
+		if !started {
+			select {
+			case <-ctx.Done():
+			case <-time.After(b.retryWait):
+			}
+		}
 	}
 }
 
-// Delete 删除频道：结束该频道在本实例上的所有订阅
-func (b *Broadcast) Delete(channel string) {
-	b.mu.Lock()
-	subscribers, ok := b.channels[channel]
-	if ok {
-		delete(b.channels, channel)
-		b.metrics.activeChannels.Add(-1)
-	}
-	b.mu.Unlock()
-	if !ok {
-		return
-	}
+// receive reads one subscription until it is lost, and returns why. It reads the connection
+// itself because Channel of go-redis resubscribes without telling anyone.
+//
+// go-redis also reconnects inside ReceiveTimeout and Ping, sometimes without an error, so more
+// than an error is a loss. The PubSub is not used again after one.
+func (b *Broadcast) receive(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pubsub := b.rds.Subscribe(ctx, b.key)
+	// A blocked read does not see ctx, only the close. Close may wait for a Ping that is dialing,
+	// so nobody waits for it.
+	context.AfterFunc(ctx, func() { pubsub.Close() })
+	go b.ping(ctx, pubsub)
 
-	subscribers.mu.Lock()
-	subs := subscribers.subscribers
-	subscribers.subscribers = make(map[*subscriber]struct{})
-	subscribers.mu.Unlock()
-	for sub := range subs {
-		sub.close()
+	for {
+		reply, err := pubsub.ReceiveTimeout(ctx, b.redisTimeout)
+		if err != nil { // a timeout too: the part of a reply that was read before it is gone
+			return err
+		}
+		switch reply := reply.(type) {
+		case *redis.Subscription:
+			if b.isConfirmed() {
+				return errors.New("go-redis has replaced the connection")
+			}
+			b.confirm()
+		case *redis.Pong:
+			if !b.isConfirmed() { // go-redis drops the error of a SUBSCRIBE that it could not send
+				return errors.New("the connection is not subscribed")
+			}
+		case *redis.Message:
+			message := &BroadcastMessage{}
+			if err := json.Unmarshal([]byte(reply.Payload), message); err != nil {
+				log.Printf("broadcast %s: message skipped: %v", b.key, err)
+				continue
+			}
+			b.deliver(message)
+		}
 	}
 }
 
-// Load 加载频道订阅者
-func (b *Broadcast) Load(channel string) (*ChannelSubscribers, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	subscribers, ok := b.channels[channel]
-	return subscribers, ok
-}
-
-// GetMetrics 获取广播服务指标
-func (b *Broadcast) GetMetrics(c *gin.Context) {
-	c.JSON(200,
-		map[string]int64{
-			"active_channels":   b.metrics.activeChannels.Load(),
-			"messages_sent":     b.metrics.messagesSent.Load(),
-			"messages_dropped":  b.metrics.messagesDropped.Load(),
-			"subscribe_latency": b.metrics.subscribeLatency.Load(),
-		})
-}
-
-// ResetMetrics 重置广播服务指标
-func (b *Broadcast) ResetMetrics() {
-	b.metrics.messagesSent.Store(0)
-	b.metrics.messagesDropped.Store(0)
-	b.metrics.subscribeLatency.Store(0)
-	// 注意：不重置 activeChannels，因为这是实时状态
+// ping makes Redis answer more often than redisTimeout, so that only a dead connection is silent
+// for that long. Its errors need no handling: ReceiveTimeout meets the same connection.
+func (b *Broadcast) ping(ctx context.Context, pubsub *redis.PubSub) {
+	ticker := time.NewTicker(b.redisPing)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pubsub.Ping(ctx)
+		}
+	}
 }
