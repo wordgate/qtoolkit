@@ -132,12 +132,12 @@ func TestPostMessage(t *testing.T) {
 	t.Run("long text is truncated", func(t *testing.T) {
 		rec := fakeSlack(t, 200, nil, `{"ok":true,"ts":"1.2"}`)
 
-		if _, err := PostMessage(ctx, "C123", strings.Repeat("a", MaxTextLength+500), nil); err != nil {
+		if _, err := PostMessage(ctx, "C123", strings.Repeat("a", maxTextLength+500), nil); err != nil {
 			t.Fatalf("PostMessage: %v", err)
 		}
 		text, _ := rec.Body["text"].(string)
-		if n := len([]rune(text)); n != MaxTextLength {
-			t.Errorf("sent text length = %d, want %d", n, MaxTextLength)
+		if n := len([]rune(text)); n != maxTextLength {
+			t.Errorf("sent text length = %d, want %d", n, maxTextLength)
 		}
 	})
 

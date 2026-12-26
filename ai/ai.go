@@ -1,354 +1,207 @@
+// Package ai translates the text of emails with an OpenAI-compatible chat model.
+//
+//	subject, err := ai.TranslateEmailSubject(ctx, "Your order", "zh")
+//	body, err := ai.TranslateEmailBody(ctx, html, "ja", ai.TranslateWithStyle("formal"))
+//
+// The provider is named by ai.default ("openai" if empty) and configured under
+// ai.providers.<name>. Both are read on each call.
 package ai
 
 import (
 	"context"
 	"fmt"
-	"os"
-	"sync"
+	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
-	"github.com/openai/openai-go/packages/ssestream"
 	"github.com/spf13/viper"
 )
 
-// Client wraps an OpenAI-compatible client with provider configuration
-type Client struct {
-	*openai.Client
-	provider string
-	model    string
+// TranslateOption adjusts one translation.
+type TranslateOption func(*translation)
+
+// TranslateWithStyle sets the style: formal, casual, technical, marketing,
+// academic, creative, concise, friendly or professional.
+func TranslateWithStyle(style string) TranslateOption {
+	return func(t *translation) { t.style = style }
 }
 
-// ProviderConfig holds configuration for a single AI provider
-type ProviderConfig struct {
-	APIKey  string `yaml:"api_key" json:"api_key"`
-	BaseURL string `yaml:"base_url" json:"base_url"`
-	Model   string `yaml:"model" json:"model"`
+type translation struct {
+	rules       string
+	style       string
+	purpose     string
+	context     string
+	temperature float64
 }
 
-var (
-	clients    = make(map[string]*Client)
-	clientsMux sync.RWMutex
-	initOnce   = make(map[string]*sync.Once)
-	initErrors = make(map[string]error)
-)
-
-// getOnce returns the sync.Once for a provider, creating if needed
-func getOnce(provider string) *sync.Once {
-	clientsMux.Lock()
-	defer clientsMux.Unlock()
-	if initOnce[provider] == nil {
-		initOnce[provider] = &sync.Once{}
-	}
-	return initOnce[provider]
+// TranslateEmailSubject translates a subject line, formally unless told otherwise.
+func TranslateEmailSubject(ctx context.Context, subject, targetLang string, opts ...TranslateOption) (string, error) {
+	return translate(ctx, subject, targetLang, translation{
+		style:       "formal",
+		context:     "Email subject line. Keep it concise and professional.",
+		temperature: 0.2,
+	}, opts)
 }
 
-// loadProviderConfig loads configuration for a specific provider
-// Configuration path priority (cascading fallback):
-// 1. ai.providers.<provider>.* - Provider-specific config
-// 2. Environment variables: AI_<PROVIDER>_API_KEY, AI_<PROVIDER>_BASE_URL
-func loadProviderConfig(provider string) (*ProviderConfig, error) {
-	cfg := &ProviderConfig{}
-
-	providerPath := fmt.Sprintf("ai.providers.%s", provider)
-
-	// Load from viper
-	cfg.APIKey = viper.GetString(providerPath + ".api_key")
-	cfg.BaseURL = viper.GetString(providerPath + ".base_url")
-	cfg.Model = viper.GetString(providerPath + ".model")
-
-	// Environment variable fallback (e.g., AI_OPENAI_API_KEY)
-	envPrefix := fmt.Sprintf("AI_%s_", toEnvKey(provider))
-	if apiKey := os.Getenv(envPrefix + "API_KEY"); apiKey != "" {
-		cfg.APIKey = apiKey
-	}
-	if baseURL := os.Getenv(envPrefix + "BASE_URL"); baseURL != "" {
-		cfg.BaseURL = baseURL
-	}
-
-	// Validate: API key is required unless it's a local provider (like Ollama)
-	if cfg.APIKey == "" && !isLocalProvider(cfg.BaseURL) {
-		return nil, fmt.Errorf("ai.providers.%s.api_key is required", provider)
-	}
-
-	// Validate: Model is required
-	if cfg.Model == "" {
-		return nil, fmt.Errorf("ai.providers.%s.model is required", provider)
-	}
-
-	return cfg, nil
+// TranslateEmailBody translates an HTML body and keeps its tags, template
+// variables and links.
+func TranslateEmailBody(ctx context.Context, body, targetLang string, opts ...TranslateOption) (string, error) {
+	return translate(ctx, body, targetLang, translation{
+		rules:       templateRules,
+		style:       "professional",
+		purpose:     "\n\nPURPOSE: Optimized for email communication. Clear subject matter, scannable content.",
+		context:     "E-commerce email notification. Maintain professional tone.",
+		temperature: 0.3,
+	}, opts)
 }
 
-// isLocalProvider checks if the base URL indicates a local provider (no API key needed)
-func isLocalProvider(baseURL string) bool {
-	return baseURL != "" && (contains(baseURL, "localhost") || contains(baseURL, "127.0.0.1"))
+const templateRules = `
+
+TEMPLATE PRESERVATION RULES (CRITICAL):
+1. PRESERVE EXACTLY as-is (do not translate or modify):
+   • HTML tags: <div>, <p>, <span>, <a href="...">, etc.
+   • Template variables: {{.Name}}, {{.OrderID}}, ${variable}, {name}, %s, etc.
+   • URLs: https://..., http://...
+   • Email addresses: user@example.com
+   • Code snippets and technical identifiers
+2. Only process the human-readable text content
+3. Maintain original structure and formatting`
+
+var styles = map[string]string{
+	"formal":       "Use formal, professional language suitable for business communication.",
+	"casual":       "Use casual, conversational language.",
+	"technical":    "Use precise technical terminology. Be accurate and specific.",
+	"marketing":    "Use engaging, persuasive marketing language. Make it compelling.",
+	"academic":     "Use academic language with proper structure and citations format.",
+	"creative":     "Use creative, expressive language. Be imaginative.",
+	"concise":      "Be extremely concise. Every word must count.",
+	"friendly":     "Use warm, friendly language that builds rapport.",
+	"professional": "Use professional language that conveys expertise and reliability.",
 }
 
-// contains is a simple string contains check
-func contains(s, substr string) bool {
-	if len(s) < len(substr) {
-		return false
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
+// languageNames gives the model a name instead of a code.
+var languageNames = map[string]string{
+	"en":    "English",
+	"zh":    "Simplified Chinese (简体中文)",
+	"zh-TW": "Traditional Chinese (繁體中文)",
+	"ja":    "Japanese (日本語)",
+	"ko":    "Korean (한국어)",
+	"es":    "Spanish (Español)",
+	"fr":    "French (Français)",
+	"de":    "German (Deutsch)",
+	"it":    "Italian (Italiano)",
+	"pt":    "Portuguese (Português)",
+	"ru":    "Russian (Русский)",
+	"ar":    "Arabic (العربية)",
+	"th":    "Thai (ไทย)",
+	"vi":    "Vietnamese (Tiếng Việt)",
+	"id":    "Indonesian (Bahasa Indonesia)",
+	"ms":    "Malay (Bahasa Melayu)",
+	"nl":    "Dutch (Nederlands)",
+	"pl":    "Polish (Polski)",
+	"tr":    "Turkish (Türkçe)",
+	"uk":    "Ukrainian (Українська)",
+	"he":    "Hebrew (עברית)",
+	"hi":    "Hindi (हिन्दी)",
 }
 
-// toEnvKey converts provider name to environment variable format
-func toEnvKey(provider string) string {
-	result := make([]byte, 0, len(provider))
-	for i := 0; i < len(provider); i++ {
-		c := provider[i]
-		if c >= 'a' && c <= 'z' {
-			result = append(result, c-32) // to uppercase
-		} else if c >= 'A' && c <= 'Z' {
-			result = append(result, c)
-		} else if c >= '0' && c <= '9' {
-			result = append(result, c)
-		} else {
-			result = append(result, '_')
-		}
-	}
-	return string(result)
-}
-
-// initProvider initializes a provider client
-func initProvider(provider string) (*Client, error) {
-	cfg, err := loadProviderConfig(provider)
-	if err != nil {
-		return nil, err
-	}
-
-	opts := []option.RequestOption{}
-
-	if cfg.APIKey != "" {
-		opts = append(opts, option.WithAPIKey(cfg.APIKey))
-	}
-	if cfg.BaseURL != "" {
-		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
-	}
-
-	client := openai.NewClient(opts...)
-
-	return &Client{
-		Client:   client,
-		provider: provider,
-		model:    cfg.Model,
-	}, nil
-}
-
-// Get returns an AI client for the specified provider
-// If no provider is specified, returns the default provider
-// Usage:
-//
-//	ai.Get()           // returns default provider
-//	ai.Get("deepseek") // returns deepseek provider
-func Get(provider ...string) *Client {
-	p := getDefaultProvider()
-	if len(provider) > 0 && provider[0] != "" {
-		p = provider[0]
-	}
-
-	once := getOnce(p)
-	once.Do(func() {
-		client, err := initProvider(p)
-		if err != nil {
-			initErrors[p] = err
-			return
-		}
-		clientsMux.Lock()
-		clients[p] = client
-		clientsMux.Unlock()
-	})
-
-	clientsMux.RLock()
-	client := clients[p]
-	clientsMux.RUnlock()
-
-	if client == nil {
-		if err := initErrors[p]; err != nil {
-			panic(fmt.Sprintf("ai provider %q initialization failed: %v", p, err))
-		}
-		panic(fmt.Sprintf("ai provider %q not configured", p))
-	}
-
-	return client
-}
-
-// GetError returns the initialization error for a provider, if any
-func GetError(provider ...string) error {
-	p := getDefaultProvider()
-	if len(provider) > 0 && provider[0] != "" {
-		p = provider[0]
-	}
-	return initErrors[p]
-}
-
-// getDefaultProvider returns the default provider name
-func getDefaultProvider() string {
-	defaultProvider := viper.GetString("ai.default")
-	if defaultProvider == "" {
-		defaultProvider = "openai"
-	}
-	return defaultProvider
-}
-
-// Provider returns the provider name for this client
-func (c *Client) Provider() string {
-	return c.provider
-}
-
-// Model returns the configured model for this client
-func (c *Client) Model() string {
-	return c.model
-}
-
-// Chat sends a chat completion request and returns the response content
-func (c *Client) Chat(ctx context.Context, messages []Message, opts ...ChatOption) (string, error) {
-	params := openai.ChatCompletionNewParams{
-		Model:    openai.F(openai.ChatModel(c.model)),
-		Messages: openai.F(toOpenAIMessages(messages)),
-	}
-
-	// Apply options
+func translate(ctx context.Context, text, targetLang string, t translation, opts []TranslateOption) (string, error) {
 	for _, opt := range opts {
-		opt(&params)
+		opt(&t)
+	}
+	lang, ok := languageNames[targetLang]
+	if !ok {
+		lang = targetLang
 	}
 
-	resp, err := c.Client.Chat.Completions.New(ctx, params)
+	system := "You are an expert content specialist. Your task is to translate to " + lang + ".\n" + t.rules
+	if style, ok := styles[t.style]; ok {
+		system += "\n\nSTYLE: " + style
+	}
+	system += t.purpose + "\n\nCONTEXT: " + t.context +
+		"\n\nRespond with ONLY the processed text. No explanations, no quotes around the result."
+
+	return complete(ctx, system, "Translate:\n\n"+text, t.temperature)
+}
+
+// complete asks the default provider for one answer and returns it only if the
+// model finished it.
+func complete(ctx context.Context, system, user string, temperature float64) (string, error) {
+	name := viper.GetString("ai.default")
+	if name == "" {
+		name = "openai"
+	}
+	key := "ai.providers." + name + "."
+	apiKey := viper.GetString(key + "api_key")
+	baseURL := viper.GetString(key + "base_url")
+	model := viper.GetString(key + "model")
+
+	local := strings.Contains(baseURL, "localhost") || strings.Contains(baseURL, "127.0.0.1")
+	if apiKey == "" && !local {
+		return "", fmt.Errorf("ai: %sapi_key is required", key)
+	}
+	if model == "" {
+		return "", fmt.Errorf("ai: %smodel is required", key)
+	}
+
+	// The SDK takes the key, organization and project from the environment
+	// unless each is set or removed here.
+	options := []option.RequestOption{
+		option.WithHeaderDel("OpenAI-Organization"),
+		option.WithHeaderDel("OpenAI-Project"),
+	}
+	if apiKey == "" {
+		options = append(options, option.WithHeaderDel("Authorization"))
+	} else {
+		options = append(options, option.WithAPIKey(apiKey))
+	}
+	if baseURL != "" {
+		// The SDK ends the process on a URL it cannot parse, and drops the
+		// last path segment of one without a trailing slash.
+		if _, err := url.Parse(baseURL); err != nil {
+			return "", fmt.Errorf("ai: %sbase_url is not a valid URL", key)
+		}
+		options = append(options, option.WithBaseURL(strings.TrimSuffix(baseURL, "/")+"/"))
+	}
+	// An error answer that is not JSON loses its status inside the SDK.
+	var status int
+	options = append(options, option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		resp, err := next(r)
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		return resp, err
+	}))
+
+	resp, err := openai.NewClient(options...).Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
+		Model:       openai.F(openai.ChatModel(model)),
+		Temperature: openai.F(temperature),
+		Messages: openai.F([]openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage(system),
+			openai.UserMessage(user),
+		}),
+	})
+	// The SDK's error quotes the answer, which can repeat the key or the mail.
+	if status >= 400 {
+		return "", fmt.Errorf("ai: provider %s: status %d", name, status)
+	}
 	if err != nil {
-		return "", fmt.Errorf("chat completion failed: %w", err)
+		return "", fmt.Errorf("ai: provider %s: %w", name, err)
 	}
 
 	if len(resp.Choices) == 0 {
-		return "", fmt.Errorf("no response choices returned")
+		return "", fmt.Errorf("ai: provider %s: no answer", name)
 	}
-
-	return resp.Choices[0].Message.Content, nil
-}
-
-// ChatStream sends a streaming chat completion request
-func (c *Client) ChatStream(ctx context.Context, messages []Message, opts ...ChatOption) *Stream {
-	params := openai.ChatCompletionNewParams{
-		Model:    openai.F(openai.ChatModel(c.model)),
-		Messages: openai.F(toOpenAIMessages(messages)),
+	choice := resp.Choices[0]
+	if choice.FinishReason != openai.ChatCompletionChoicesFinishReasonStop {
+		return "", fmt.Errorf("ai: provider %s: unfinished answer (finish_reason %q)", name, choice.FinishReason)
 	}
-
-	// Apply options
-	for _, opt := range opts {
-		opt(&params)
+	// Content of another type than a string is left in the raw JSON.
+	content := choice.Message.Content
+	if content == "" || choice.Message.JSON.Content.IsInvalid() {
+		return "", fmt.Errorf("ai: provider %s: answer has no text", name)
 	}
-
-	stream := c.Client.Chat.Completions.NewStreaming(ctx, params)
-
-	return &Stream{stream: stream}
-}
-
-// Message represents a chat message
-type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-// Stream wraps the streaming response
-type Stream struct {
-	stream *ssestream.Stream[openai.ChatCompletionChunk]
-}
-
-// Next returns the next chunk of the stream
-func (s *Stream) Next() (string, error) {
-	if !s.stream.Next() {
-		if err := s.stream.Err(); err != nil {
-			return "", err
-		}
-		return "", nil
-	}
-
-	chunk := s.stream.Current()
-	if len(chunk.Choices) > 0 {
-		return chunk.Choices[0].Delta.Content, nil
-	}
-	return "", nil
-}
-
-// Close closes the stream
-func (s *Stream) Close() error {
-	return s.stream.Close()
-}
-
-// Err returns any error that occurred during streaming
-func (s *Stream) Err() error {
-	return s.stream.Err()
-}
-
-// toOpenAIMessages converts Messages to OpenAI format
-func toOpenAIMessages(messages []Message) []openai.ChatCompletionMessageParamUnion {
-	result := make([]openai.ChatCompletionMessageParamUnion, len(messages))
-	for i, msg := range messages {
-		switch msg.Role {
-		case "system":
-			result[i] = openai.SystemMessage(msg.Content)
-		case "assistant":
-			result[i] = openai.AssistantMessage(msg.Content)
-		case "user":
-			result[i] = openai.UserMessage(msg.Content)
-		default:
-			result[i] = openai.UserMessage(msg.Content)
-		}
-	}
-	return result
-}
-
-// ChatOption configures chat completion parameters
-type ChatOption func(*openai.ChatCompletionNewParams)
-
-// WithModel overrides the default model for this request
-func WithModel(model string) ChatOption {
-	return func(p *openai.ChatCompletionNewParams) {
-		p.Model = openai.F(openai.ChatModel(model))
-	}
-}
-
-// WithTemperature sets the sampling temperature
-func WithTemperature(temp float64) ChatOption {
-	return func(p *openai.ChatCompletionNewParams) {
-		p.Temperature = openai.F(temp)
-	}
-}
-
-// WithMaxTokens sets the maximum number of tokens to generate
-func WithMaxTokens(tokens int64) ChatOption {
-	return func(p *openai.ChatCompletionNewParams) {
-		p.MaxTokens = openai.F(tokens)
-	}
-}
-
-// WithTopP sets the nucleus sampling parameter
-func WithTopP(topP float64) ChatOption {
-	return func(p *openai.ChatCompletionNewParams) {
-		p.TopP = openai.F(topP)
-	}
-}
-
-// WithStop sets the stop sequences
-func WithStop(stop ...string) ChatOption {
-	return func(p *openai.ChatCompletionNewParams) {
-		p.Stop = openai.F[openai.ChatCompletionNewParamsStopUnion](openai.ChatCompletionNewParamsStopArray(stop))
-	}
-}
-
-// Helper functions for creating messages
-func SystemMessage(content string) Message {
-	return Message{Role: "system", Content: content}
-}
-
-func UserMessage(content string) Message {
-	return Message{Role: "user", Content: content}
-}
-
-func AssistantMessage(content string) Message {
-	return Message{Role: "assistant", Content: content}
+	return content, nil
 }

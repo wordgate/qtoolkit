@@ -7,398 +7,215 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/spf13/viper"
 )
 
 func resetState() {
 	configMux.Lock()
 	globalConfig = nil
 	configMux.Unlock()
-	configOnce = sync.Once{}
-	httpClient = nil
 	resetBotUserID()
 }
 
-func TestMessageBuilder_Text(t *testing.T) {
+// webhookSecret is the part of a webhook URL that is a credential.
+const webhookSecret = "T000/B000/SuperSecretToken"
+
+// fakeWebhook configures channel "ops" to post to a local server and returns
+// the text of the last message it got.
+func fakeWebhook(t *testing.T, handler http.HandlerFunc) *string {
+	t.Helper()
 	resetState()
-
-	p, err := To("test").Text("Hello").Build()
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if p.Text != "Hello" {
-		t.Errorf("Text = %q, want %q", p.Text, "Hello")
-	}
-}
-
-func TestMessageBuilder_Textf(t *testing.T) {
-	resetState()
-
-	p, err := To("test").Textf("Hello %s", "World").Build()
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if p.Text != "Hello World" {
-		t.Errorf("Text = %q, want %q", p.Text, "Hello World")
-	}
-}
-
-func TestMessageBuilder_Empty(t *testing.T) {
-	resetState()
-
-	_, err := To("test").Build()
-	if !errors.Is(err, ErrEmptyMessage) {
-		t.Errorf("error = %v, want %v", err, ErrEmptyMessage)
-	}
-}
-
-func TestMessageBuilder_Attachment(t *testing.T) {
-	resetState()
-
-	p, err := To("test").
-		Text("Deploy").
-		Color(ColorGood).
-		Field("Env", "prod", true).
-		Build()
-
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if len(p.Attachments) != 1 {
-		t.Fatalf("Attachments = %d, want 1", len(p.Attachments))
-	}
-	if p.Attachments[0].Color != ColorGood {
-		t.Errorf("Color = %q, want %q", p.Attachments[0].Color, ColorGood)
-	}
-}
-
-func TestMessageBuilder_MultipleAttachments(t *testing.T) {
-	resetState()
-
-	p, err := To("test").
-		Text("Report").
-		BeginAttachment().Color(ColorGood).Title("OK").EndAttachment().
-		BeginAttachment().Color(ColorDanger).Title("Fail").EndAttachment().
-		Build()
-
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if len(p.Attachments) != 2 {
-		t.Fatalf("Attachments = %d, want 2", len(p.Attachments))
-	}
-}
-
-func TestMessageBuilder_Timestamp(t *testing.T) {
-	resetState()
-
-	ts := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)
-	p, err := To("test").Text("Event").Timestamp(ts).Build()
-
-	if err != nil {
-		t.Fatalf("Build error: %v", err)
-	}
-	if p.Attachments[0].Timestamp != ts.Unix() {
-		t.Errorf("Timestamp = %d, want %d", p.Attachments[0].Timestamp, ts.Unix())
-	}
-}
-
-func TestSend_NoWebhook(t *testing.T) {
-	resetState()
-	SetConfig(&Config{Webhooks: map[string]string{}})
-
-	err := Send("nonexistent", "Hello")
-	if !errors.Is(err, ErrNoWebhookURL) {
-		t.Errorf("error = %v, want %v", err, ErrNoWebhookURL)
-	}
-}
-
-func TestSend_Success(t *testing.T) {
-	resetState()
-
-	var received payload
+	got := new(string)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &received)
-		w.WriteHeader(http.StatusOK)
+		var p struct {
+			Text string `json:"text"`
+		}
+		json.NewDecoder(r.Body).Decode(&p)
+		*got = p.Text
+		if handler != nil {
+			handler(w, r)
+		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	SetConfig(&Config{Webhooks: map[string]string{"ops": server.URL + "/services/" + webhookSecret}})
+	return got
+}
 
-	SetConfig(&Config{
-		Webhooks: map[string]string{"test": server.URL},
+func TestSendAndSendf(t *testing.T) {
+	got := fakeWebhook(t, nil)
+
+	if err := Send("ops", "hello"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if *got != "hello" {
+		t.Errorf("text = %q, want hello", *got)
+	}
+	if err := Sendf("ops", "%d down", 3); err != nil {
+		t.Fatalf("Sendf: %v", err)
+	}
+	if *got != "3 down" {
+		t.Errorf("text = %q, want %q", *got, "3 down")
+	}
+}
+
+func TestSend_TruncatesLongMessage(t *testing.T) {
+	got := fakeWebhook(t, nil)
+
+	if err := Send("ops", strings.Repeat("界", 40001)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if n := len([]rune(*got)); n != 40000 || !strings.HasSuffix(*got, "[truncated]") {
+		t.Errorf("sent %d runes, want 40000 ending in the truncation mark", n)
+	}
+}
+
+func TestSend_Refused(t *testing.T) {
+	got := fakeWebhook(t, nil)
+
+	if err := Send("other", "x"); !errors.Is(err, ErrNoWebhookURL) {
+		t.Errorf("unknown channel: %v, want ErrNoWebhookURL", err)
+	}
+	if err := Send("ops", ""); !errors.Is(err, ErrEmptyMessage) {
+		t.Errorf("empty text: %v, want ErrEmptyMessage", err)
+	}
+	if *got != "" {
+		t.Errorf("something was posted: %q", *got)
+	}
+}
+
+// The webhook URL is a credential: no failure may repeat any of it.
+func TestSend_ErrorsHideWebhookURL(t *testing.T) {
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrSendFailed) {
+			t.Fatalf("error = %v, want ErrSendFailed", err)
+		}
+		for _, part := range []string{"SuperSecret", "/services/", "T000", "B000"} {
+			if strings.Contains(err.Error(), part) {
+				t.Errorf("error carries the webhook URL: %v", err)
+			}
+		}
+	}
+
+	t.Run("refused connection", func(t *testing.T) {
+		resetState()
+		server := httptest.NewServer(http.NotFoundHandler())
+		server.Close()
+		SetConfig(&Config{Webhooks: map[string]string{"ops": server.URL + "/services/" + webhookSecret}})
+		check(t, Send("ops", "x"))
 	})
 
-	if err := Send("test", "Hello"); err != nil {
-		t.Fatalf("Send error: %v", err)
-	}
-	if received.Text != "Hello" {
-		t.Errorf("Text = %q, want %q", received.Text, "Hello")
-	}
-}
-
-func TestSend_RichMessage(t *testing.T) {
-	resetState()
-
-	var received payload
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &received)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	SetConfig(&Config{
-		Webhooks: map[string]string{"deploy": server.URL},
+	t.Run("timeout", func(t *testing.T) {
+		release := make(chan struct{})
+		fakeWebhook(t, func(http.ResponseWriter, *http.Request) { <-release })
+		t.Cleanup(func() { close(release) }) // runs before server.Close
+		old := httpClient.Timeout
+		httpClient.Timeout = 50 * time.Millisecond
+		t.Cleanup(func() { httpClient.Timeout = old })
+		check(t, Send("ops", "x"))
 	})
 
-	err := To("deploy").
-		Text("Deployed").
-		Color(ColorGood).
-		Field("Env", "prod", true).
-		Field("Ver", "v1.0", true).
-		Send()
-
-	if err != nil {
-		t.Fatalf("Send error: %v", err)
+	for name, url := range map[string]string{
+		"control character":  "https://hooks.slack.com/services/" + webhookSecret + "\n",
+		"bad escape":         "https://hooks.slack.com/services/T000/B000/%zzSuperSecret",
+		"bad port":           "https://hooks.slack.com:SuperSecret/services/",
+		"unsupported scheme": "hooks.slack.com/services/" + webhookSecret,
+	} {
+		t.Run("unusable URL: "+name, func(t *testing.T) {
+			resetState()
+			SetConfig(&Config{Webhooks: map[string]string{"ops": url}})
+			check(t, Send("ops", "x"))
+		})
 	}
-	if len(received.Attachments) != 1 {
-		t.Fatalf("Attachments = %d, want 1", len(received.Attachments))
-	}
-	if len(received.Attachments[0].Fields) != 2 {
-		t.Errorf("Fields = %d, want 2", len(received.Attachments[0].Fields))
-	}
-}
 
-func TestSend_ServerError(t *testing.T) {
-	resetState()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	SetConfig(&Config{
-		Webhooks: map[string]string{"test": server.URL},
+	t.Run("error status", func(t *testing.T) {
+		fakeWebhook(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "no_service "+r.URL.Path)
+		})
+		err := Send("ops", "x")
+		check(t, err)
+		if !strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "no_service") {
+			t.Errorf("error = %v, want the status and not the body", err)
+		}
 	})
-
-	err := Send("test", "Hello")
-	if !errors.Is(err, ErrSendFailed) {
-		t.Errorf("error = %v, want %v", err, ErrSendFailed)
-	}
 }
 
 func TestIsConfigured(t *testing.T) {
 	resetState()
-	SetConfig(&Config{
-		Webhooks: map[string]string{"alert": "https://example.com"},
-	})
+	SetConfig(&Config{Webhooks: map[string]string{"ops": "https://example.invalid/x", "empty": ""}})
 
-	if !IsConfigured("alert") {
-		t.Error("IsConfigured(alert) = false, want true")
-	}
-	if IsConfigured("nonexistent") {
-		t.Error("IsConfigured(nonexistent) = true, want false")
-	}
-}
-
-func TestSendDM_NoBotToken(t *testing.T) {
-	resetState()
-	SetConfig(&Config{})
-
-	err := SendDM("user@example.com", "Hello")
-	if !errors.Is(err, ErrNoBotToken) {
-		t.Errorf("error = %v, want %v", err, ErrNoBotToken)
-	}
-}
-
-func TestSendDM_EmptyMessage(t *testing.T) {
-	resetState()
-	SetConfig(&Config{BotToken: "xoxb-test"})
-
-	err := DM("user@example.com").Send()
-	if !errors.Is(err, ErrEmptyMessage) {
-		t.Errorf("error = %v, want %v", err, ErrEmptyMessage)
-	}
-}
-
-func TestSendDM_UserNotFound(t *testing.T) {
-	resetState()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/users.lookupByEmail" {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"ok":    false,
-				"error": "users_not_found",
-			})
+	for channel, want := range map[string]bool{"ops": true, "empty": false, "none": false} {
+		if got := IsConfigured(channel); got != want {
+			t.Errorf("IsConfigured(%q) = %v, want %v", channel, got, want)
 		}
-	}))
-	defer server.Close()
-
-	slackAPIBase = server.URL
-	defer func() { slackAPIBase = "https://slack.com/api" }()
-
-	SetConfig(&Config{BotToken: "xoxb-test"})
-
-	err := SendDM("unknown@example.com", "Hello")
-	if !errors.Is(err, ErrUserNotFound) {
-		t.Errorf("error = %v, want %v", err, ErrUserNotFound)
 	}
 }
 
-func TestSendDM_Success(t *testing.T) {
+func TestConfigFromViper_Concurrent(t *testing.T) {
 	resetState()
+	viper.Set("slack.webhooks.ops", "https://example.invalid/x")
+	t.Cleanup(viper.Reset)
+	t.Cleanup(resetState)
 
-	var receivedChannel, receivedText string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/users.lookupByEmail" {
-			json.NewEncoder(w).Encode(map[string]any{
-				"ok":   true,
-				"user": map[string]string{"id": "U12345"},
-			})
-			return
-		}
-		if r.URL.Path == "/chat.postMessage" {
-			body, _ := io.ReadAll(r.Body)
-			var payload map[string]any
-			json.Unmarshal(body, &payload)
-			receivedChannel = payload["channel"].(string)
-			receivedText = payload["text"].(string)
-			json.NewEncoder(w).Encode(map[string]any{"ok": true})
-			return
-		}
-	}))
-	defer server.Close()
-
-	slackAPIBase = server.URL
-	defer func() { slackAPIBase = "https://slack.com/api" }()
-
-	SetConfig(&Config{BotToken: "xoxb-test"})
-
-	if err := SendDM("user@example.com", "Hello!"); err != nil {
-		t.Fatalf("SendDM error: %v", err)
+	done := make(chan bool)
+	for range 8 {
+		go func() { done <- IsConfigured("ops") }()
 	}
-	if receivedChannel != "U12345" {
-		t.Errorf("channel = %q, want %q", receivedChannel, "U12345")
-	}
-	if receivedText != "Hello!" {
-		t.Errorf("text = %q, want %q", receivedText, "Hello!")
+	for range 8 {
+		if !<-done {
+			t.Error("webhook from viper not seen")
+		}
 	}
 }
 
-func TestTruncateText(t *testing.T) {
-	suffix := "\n...[truncated]"
+func TestSendDM(t *testing.T) {
+	ok := ok200(`{"ok":true,"user":{"id":"U42"},"ts":"1.2"}`)
 
-	t.Run("short text unchanged", func(t *testing.T) {
-		got := truncateText("hello", 100, suffix)
-		if got != "hello" {
-			t.Errorf("got %q, want %q", got, "hello")
+	t.Run("looks the user up and posts to them", func(t *testing.T) {
+		log := fakeSlackScript(t, ok, ok)
+		if err := SendDM("a@example.com", "hi"); err != nil {
+			t.Fatalf("SendDM: %v", err)
+		}
+		reqs := log.all()
+		if len(reqs) != 2 || reqs[0].Path != "/users.lookupByEmail" || reqs[0].Query["email"] != "a@example.com" {
+			t.Fatalf("requests = %+v", reqs)
+		}
+		if reqs[1].Path != "/chat.postMessage" || reqs[1].Body["channel"] != "U42" || reqs[1].Body["text"] != "hi" {
+			t.Errorf("post = %+v", reqs[1])
 		}
 	})
 
-	t.Run("exact limit unchanged", func(t *testing.T) {
-		text := strings.Repeat("a", 100)
-		got := truncateText(text, 100, suffix)
-		if got != text {
-			t.Errorf("length = %d, want %d", len(got), 100)
+	t.Run("unknown user", func(t *testing.T) {
+		fakeSlackScript(t, ok200(`{"ok":false,"error":"users_not_found"}`))
+		if err := SendDM("a@example.com", "hi"); !errors.Is(err, ErrUserNotFound) {
+			t.Errorf("error = %v, want ErrUserNotFound", err)
 		}
 	})
 
-	t.Run("over limit truncated with suffix", func(t *testing.T) {
-		text := strings.Repeat("a", 200)
-		got := truncateText(text, 100, suffix)
-		if len([]rune(got)) != 100 {
-			t.Errorf("rune length = %d, want 100", len([]rune(got)))
+	limited := fakeReply{Status: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"7"}}}
+	for name, replies := range map[string][]fakeReply{"on lookup": {limited}, "on post": {ok, limited}} {
+		t.Run("rate limited "+name, func(t *testing.T) {
+			fakeSlackScript(t, replies...)
+			var rl *RateLimitError
+			if err := SendDM("a@example.com", "hi"); !errors.As(err, &rl) || rl.RetryAfter != 7*time.Second {
+				t.Errorf("error = %v, want RateLimitError after 7s", err)
+			}
+		})
+	}
+
+	t.Run("empty message and no token", func(t *testing.T) {
+		resetState()
+		SetConfig(&Config{BotToken: "xoxb-test"})
+		if err := SendDM("a@example.com", ""); !errors.Is(err, ErrEmptyMessage) {
+			t.Errorf("empty: %v", err)
 		}
-		if !strings.HasSuffix(got, suffix) {
-			t.Errorf("should end with suffix %q", suffix)
+		SetConfig(&Config{})
+		if err := SendDM("a@example.com", "hi"); !errors.Is(err, ErrNoBotToken) {
+			t.Errorf("no token: %v", err)
 		}
 	})
-
-	t.Run("unicode rune-safe", func(t *testing.T) {
-		text := strings.Repeat("你", 200)
-		got := truncateText(text, 100, suffix)
-		runes := []rune(got)
-		if len(runes) != 100 {
-			t.Errorf("rune length = %d, want 100", len(runes))
-		}
-		if !strings.HasSuffix(got, suffix) {
-			t.Errorf("should end with suffix")
-		}
-	})
-}
-
-func TestSend_TruncatesLongMessage(t *testing.T) {
-	resetState()
-
-	var received payload
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &received)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	SetConfig(&Config{
-		Webhooks: map[string]string{"test": server.URL},
-	})
-
-	longText := strings.Repeat("x", MaxTextLength+1000)
-	if err := Send("test", longText); err != nil {
-		t.Fatalf("Send error: %v", err)
-	}
-	if len([]rune(received.Text)) != MaxTextLength {
-		t.Errorf("received text rune length = %d, want %d", len([]rune(received.Text)), MaxTextLength)
-	}
-	if !strings.HasSuffix(received.Text, "[truncated]") {
-		t.Error("truncated message should end with [truncated]")
-	}
-}
-
-func TestDMBuilder_RichMessage(t *testing.T) {
-	resetState()
-
-	var receivedPayload map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/users.lookupByEmail" {
-			json.NewEncoder(w).Encode(map[string]any{
-				"ok":   true,
-				"user": map[string]string{"id": "U12345"},
-			})
-			return
-		}
-		if r.URL.Path == "/chat.postMessage" {
-			body, _ := io.ReadAll(r.Body)
-			json.Unmarshal(body, &receivedPayload)
-			json.NewEncoder(w).Encode(map[string]any{"ok": true})
-			return
-		}
-	}))
-	defer server.Close()
-
-	slackAPIBase = server.URL
-	defer func() { slackAPIBase = "https://slack.com/api" }()
-
-	SetConfig(&Config{BotToken: "xoxb-test"})
-
-	err := DM("user@example.com").
-		Text("Deploy done").
-		Color(ColorGood).
-		Field("Env", "prod", true).
-		Send()
-
-	if err != nil {
-		t.Fatalf("Send error: %v", err)
-	}
-	if receivedPayload["text"] != "Deploy done" {
-		t.Errorf("text = %v, want %q", receivedPayload["text"], "Deploy done")
-	}
-	attachments := receivedPayload["attachments"].([]any)
-	if len(attachments) != 1 {
-		t.Fatalf("attachments = %d, want 1", len(attachments))
-	}
 }

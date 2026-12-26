@@ -1,21 +1,11 @@
-# Slack Configuration
-# Add to your main config.yml
+# Slack configuration template: add to the service's config.yml.
 
 slack:
-  # Webhooks - name to URL mapping
+  # Incoming webhooks, name -> URL. slack.Send("alert", ...) uses "alert".
+  # A webhook URL is a credential.
   webhooks:
     alert: "https://hooks.slack.com/services/YOUR_WEBHOOK"
     notify: "https://hooks.slack.com/services/YOUR_WEBHOOK"
 
-  # Bot token for DM functionality (optional)
-  # Requires users:read.email and chat:write scopes
+  # Bot token for the Web API (SendDM, PostMessage, the channel calls). Optional.
   # bot_token: "xoxb-YOUR-BOT-TOKEN"
-
-# Usage:
-#   Webhook:
-#     slack.Send("alert", "Server down!")
-#     slack.To("alert").Text("Deployed").Color(slack.ColorGood).Send()
-#
-#   DM:
-#     slack.SendDM("user@example.com", "Hello!")
-#     slack.DM("user@example.com").Text("Hi").Color(slack.ColorGood).Send()

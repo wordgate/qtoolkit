@@ -1,181 +1,310 @@
 package ai
 
 import (
-	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/spf13/viper"
 )
 
-func TestToEnvKey(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"openai", "OPENAI"},
-		{"deepseek", "DEEPSEEK"},
-		{"azure-openai", "AZURE_OPENAI"},
-		{"gpt4", "GPT4"},
-		{"my_provider", "MY_PROVIDER"},
-	}
+const apiKey = "sk-secret-key-123"
 
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			result := toEnvKey(tt.input)
-			if result != tt.expected {
-				t.Errorf("toEnvKey(%q) = %q, want %q", tt.input, result, tt.expected)
+type request struct {
+	Path   string
+	Header http.Header
+	Body   struct {
+		Model       string  `json:"model"`
+		Temperature float64 `json:"temperature"`
+		Messages    []struct {
+			Role    string `json:"role"`
+			Content any    `json:"content"`
+		} `json:"messages"`
+	}
+}
+
+// text returns the text of message i, however the client encoded it.
+func (r *request) text(i int) string {
+	if s, ok := r.Body.Messages[i].Content.(string); ok {
+		return s
+	}
+	var b strings.Builder
+	for _, part := range r.Body.Messages[i].Content.([]any) {
+		b.WriteString(part.(map[string]any)["text"].(string))
+	}
+	return b.String()
+}
+
+var providers atomic.Int64
+
+// fakeProvider configures a fresh default provider served by a local server.
+// The base URL ends in /v1, without a slash, as in the config template.
+func fakeProvider(t *testing.T, status int, contentType, answer string) (*request, string) {
+	t.Helper()
+	got := &request{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		got.Path, got.Header = r.URL.Path, r.Header.Clone()
+		raw, _ := io.ReadAll(r.Body)
+		json.Unmarshal(raw, &got.Body)
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("x-should-retry", "false")
+		w.WriteHeader(status)
+		io.WriteString(w, answer)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(viper.Reset)
+
+	// A name of its own for each test: nothing may be remembered from another.
+	name := fmt.Sprintf("p%d", providers.Add(1))
+	viper.Set("ai.default", name)
+	viper.Set("ai.providers."+name+".api_key", apiKey)
+	viper.Set("ai.providers."+name+".model", "test-model")
+	viper.Set("ai.providers."+name+".base_url", server.URL+"/v1")
+	return got, name
+}
+
+func completion(finishReason, content string) string {
+	return `{"choices":[{"index":0,"finish_reason":` + finishReason + `,"message":{"role":"assistant","content":` + content + `}}]}`
+}
+
+func subject(t *testing.T, opts ...TranslateOption) (out string, err error) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("panic: %v", p)
+		}
+	}()
+	return TranslateEmailSubject(context.Background(), "Your order", "zh", opts...)
+}
+
+func TestTranslateEmailSubject(t *testing.T) {
+	got, _ := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"订单"`))
+
+	out, err := subject(t)
+	if err != nil || out != "订单" {
+		t.Fatalf("= %q, %v", out, err)
+	}
+	if got.Path != "/v1/chat/completions" || got.Header.Get("Authorization") != "Bearer "+apiKey {
+		t.Errorf("request = %s %s", got.Path, got.Header.Get("Authorization"))
+	}
+	if got.Body.Model != "test-model" || got.Body.Temperature != 0.2 || len(got.Body.Messages) != 2 {
+		t.Fatalf("body = %+v", got.Body)
+	}
+	want := "You are an expert content specialist. Your task is to translate to Simplified Chinese (简体中文).\n" +
+		"\n\nSTYLE: Use formal, professional language suitable for business communication." +
+		"\n\nCONTEXT: Email subject line. Keep it concise and professional." +
+		"\n\nRespond with ONLY the processed text. No explanations, no quotes around the result."
+	if got.text(0) != want {
+		t.Errorf("system prompt = %q, want %q", got.text(0), want)
+	}
+	if got.text(1) != "Translate:\n\nYour order" {
+		t.Errorf("user prompt = %q", got.text(1))
+	}
+}
+
+func TestTranslateEmailBody(t *testing.T) {
+	got, _ := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"<p>订单</p>"`))
+
+	out, err := TranslateEmailBody(context.Background(), "<p>Order</p>", "ja")
+	if err != nil || out != "<p>订单</p>" {
+		t.Fatalf("= %q, %v", out, err)
+	}
+	for _, part := range []string{
+		"translate to Japanese (日本語)", "TEMPLATE PRESERVATION RULES", "{{.OrderID}}",
+		"STYLE: Use professional language", "PURPOSE: Optimized for email",
+		"CONTEXT: E-commerce email notification.",
+	} {
+		if !strings.Contains(got.text(0), part) {
+			t.Errorf("system prompt lacks %q", part)
+		}
+	}
+	if got.Body.Temperature != 0.3 {
+		t.Errorf("temperature = %v, want 0.3", got.Body.Temperature)
+	}
+}
+
+func TestTranslateWithStyle(t *testing.T) {
+	got, _ := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+
+	if _, err := subject(t, TranslateWithStyle("casual")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got.text(0), "casual, conversational") || strings.Contains(got.text(0), "formal") {
+		t.Errorf("system prompt = %q", got.text(0))
+	}
+}
+
+func TestIncompleteAnswerIsAnError(t *testing.T) {
+	for name, answer := range map[string]string{
+		"length":         completion(`"length"`, `"half"`),
+		"content_filter": completion(`"content_filter"`, `"half"`),
+		"tool_calls":     completion(`"tool_calls"`, `null`),
+		"function_call":  completion(`"function_call"`, `null`),
+		"no reason":      completion(`null`, `"half"`),
+		"no choices":     `{"choices":[]}`,
+		"empty content":  completion(`"stop"`, `""`),
+		"refusal":        `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":null,"refusal":"no"}}]}`,
+		// Content is one string in this API; a provider that sends parts
+		// must not have some of them taken as the whole.
+		"several parts": completion(`"stop"`, `[{"type":"text","text":"half"},{"type":"text","text":"rest"}]`),
+		"not JSON":      `half`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeProvider(t, 200, "application/json", answer)
+			out, err := subject(t)
+			if err == nil || out != "" {
+				t.Errorf("= %q, %v; want an error and no text", out, err)
 			}
 		})
 	}
 }
 
-func TestIsLocalProvider(t *testing.T) {
-	tests := []struct {
-		baseURL  string
-		expected bool
-	}{
-		{"http://localhost:11434/v1", true},
-		{"http://127.0.0.1:11434/v1", true},
-		{"https://api.openai.com/v1", false},
-		{"https://api.deepseek.com", false},
-		{"", false},
+func TestErrorsHideKeyAndAnswer(t *testing.T) {
+	for name, c := range map[string]struct{ contentType, answer string }{
+		"JSON": {"application/json", `{"error":{"message":"Incorrect API key provided: ` + apiKey + `","type":"x","code":"invalid_api_key"}}`},
+		"HTML": {"text/html", `<html>bad key ` + apiKey + `</html>`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeProvider(t, 401, c.contentType, c.answer)
+			_, err := subject(t)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if s := err.Error(); strings.Contains(s, apiKey) || strings.Contains(s, "bad key") || strings.Contains(s, "Incorrect") {
+				t.Errorf("error carries the answer: %v", s)
+			}
+			if !strings.Contains(err.Error(), "401") {
+				t.Errorf("error = %v, want the status", err)
+			}
+		})
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.baseURL, func(t *testing.T) {
-			result := isLocalProvider(tt.baseURL)
-			if result != tt.expected {
-				t.Errorf("isLocalProvider(%q) = %v, want %v", tt.baseURL, result, tt.expected)
+	t.Run("key that cannot be a header", func(t *testing.T) {
+		_, name := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+		viper.Set("ai.providers."+name+".api_key", apiKey+"\n")
+		_, err := subject(t)
+		if err == nil || strings.Contains(err.Error(), apiKey) {
+			t.Errorf("error = %v", err)
+		}
+	})
+}
+
+func TestCancelledContext(t *testing.T) {
+	fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := TranslateEmailBody(ctx, "a", "zh"); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+}
+
+func TestMissingConfig(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  map[string]string
+		want string
+	}{
+		"nothing":       {nil, "ai.providers.openai.api_key is required"},
+		"no model":      {map[string]string{"ai.providers.openai.api_key": apiKey}, "ai.providers.openai.model is required"},
+		"other default": {map[string]string{"ai.default": "deepseek"}, "ai.providers.deepseek.api_key is required"},
+		"bad base_url": {map[string]string{
+			"ai.providers.openai.api_key": apiKey, "ai.providers.openai.model": "m",
+			"ai.providers.openai.base_url": "http://bad host",
+		}, "ai.providers.openai.base_url"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			for k, v := range c.set {
+				viper.Set(k, v)
+			}
+			// Twice: a failure must not be remembered as anything else.
+			for range 2 {
+				if _, err := subject(t); err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("error = %v, want %q", err, c.want)
+				}
 			}
 		})
 	}
 }
 
-func TestLoadProviderConfig(t *testing.T) {
-	configYAML := `
-ai:
-  default: "openai"
-  providers:
-    openai:
-      api_key: "sk-test-key"
-      model: "gpt-4o"
-    deepseek:
-      api_key: "sk-deepseek-key"
-      base_url: "https://api.deepseek.com"
-      model: "deepseek-chat"
-    ollama:
-      base_url: "http://localhost:11434/v1"
-      model: "llama3"
-`
-	viper.SetConfigType("yaml")
-	if err := viper.ReadConfig(bytes.NewBufferString(configYAML)); err != nil {
-		t.Fatalf("Failed to read config: %v", err)
+func TestConfigIsReadOnEachCall(t *testing.T) {
+	got, name := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+	if _, err := subject(t); err != nil {
+		t.Fatal(err)
 	}
+	viper.Set("ai.providers."+name+".model", "another-model")
+	if _, err := subject(t); err != nil {
+		t.Fatal(err)
+	}
+	if got.Body.Model != "another-model" {
+		t.Errorf("model = %q, want another-model", got.Body.Model)
+	}
+}
 
-	t.Run("openai config", func(t *testing.T) {
-		cfg, err := loadProviderConfig("openai")
-		if err != nil {
-			t.Fatalf("Failed to load openai config: %v", err)
+func TestNoEnvironmentVariables(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-from-env")
+	t.Setenv("OPENAI_ORG_ID", "org-from-env")
+	t.Setenv("OPENAI_PROJECT_ID", "proj-from-env")
+
+	t.Run("configured provider", func(t *testing.T) {
+		got, name := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+		t.Setenv("AI_"+strings.ToUpper(name)+"_API_KEY", "sk-from-env")
+		t.Setenv("AI_"+strings.ToUpper(name)+"_BASE_URL", "http://127.0.0.1:1")
+		if _, err := subject(t); err != nil {
+			t.Fatal(err)
 		}
-		if cfg.APIKey != "sk-test-key" {
-			t.Errorf("APIKey = %q, want %q", cfg.APIKey, "sk-test-key")
-		}
-		if cfg.Model != "gpt-4o" {
-			t.Errorf("Model = %q, want %q", cfg.Model, "gpt-4o")
+		if h := got.Header; h.Get("Authorization") != "Bearer "+apiKey || h.Get("OpenAI-Organization") != "" || h.Get("OpenAI-Project") != "" {
+			t.Errorf("headers = %v", h)
 		}
 	})
 
-	t.Run("deepseek config", func(t *testing.T) {
-		cfg, err := loadProviderConfig("deepseek")
-		if err != nil {
-			t.Fatalf("Failed to load deepseek config: %v", err)
+	t.Run("local provider without a key", func(t *testing.T) {
+		got, name := fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+		viper.Set("ai.providers."+name+".api_key", "")
+		if _, err := subject(t); err != nil {
+			t.Fatal(err)
 		}
-		if cfg.APIKey != "sk-deepseek-key" {
-			t.Errorf("APIKey = %q, want %q", cfg.APIKey, "sk-deepseek-key")
-		}
-		if cfg.BaseURL != "https://api.deepseek.com" {
-			t.Errorf("BaseURL = %q, want %q", cfg.BaseURL, "https://api.deepseek.com")
-		}
-		if cfg.Model != "deepseek-chat" {
-			t.Errorf("Model = %q, want %q", cfg.Model, "deepseek-chat")
-		}
-	})
-
-	t.Run("ollama local config", func(t *testing.T) {
-		cfg, err := loadProviderConfig("ollama")
-		if err != nil {
-			t.Fatalf("Failed to load ollama config: %v", err)
-		}
-		if cfg.APIKey != "" {
-			t.Errorf("APIKey = %q, want empty for local provider", cfg.APIKey)
-		}
-		if cfg.BaseURL != "http://localhost:11434/v1" {
-			t.Errorf("BaseURL = %q, want %q", cfg.BaseURL, "http://localhost:11434/v1")
-		}
-	})
-
-	t.Run("missing api key error", func(t *testing.T) {
-		_, err := loadProviderConfig("unconfigured")
-		if err == nil {
-			t.Error("Expected error for unconfigured provider")
+		if a := got.Header.Get("Authorization"); a != "" {
+			t.Errorf("Authorization = %q, want none", a)
 		}
 	})
 }
 
-func TestGetDefaultProvider(t *testing.T) {
-	viper.Reset()
-
-	t.Run("default is openai", func(t *testing.T) {
-		result := getDefaultProvider()
-		if result != "openai" {
-			t.Errorf("getDefaultProvider() = %q, want %q", result, "openai")
-		}
+func TestConcurrentCalls(t *testing.T) {
+	t.Run("answers", func(t *testing.T) {
+		fakeProvider(t, 200, "application/json", completion(`"stop"`, `"x"`))
+		concurrently(t, func(err error) bool { return err == nil })
 	})
-
-	t.Run("configured default", func(t *testing.T) {
-		viper.Set("ai.default", "deepseek")
-		result := getDefaultProvider()
-		if result != "deepseek" {
-			t.Errorf("getDefaultProvider() = %q, want %q", result, "deepseek")
-		}
+	t.Run("missing config", func(t *testing.T) {
+		viper.Reset()
+		concurrently(t, func(err error) bool { return err != nil })
 	})
 }
 
-func TestMessageHelpers(t *testing.T) {
-	t.Run("SystemMessage", func(t *testing.T) {
-		msg := SystemMessage("You are a helpful assistant")
-		if msg.Role != "system" {
-			t.Errorf("Role = %q, want %q", msg.Role, "system")
-		}
-		if msg.Content != "You are a helpful assistant" {
-			t.Errorf("Content = %q, want %q", msg.Content, "You are a helpful assistant")
-		}
-	})
-
-	t.Run("UserMessage", func(t *testing.T) {
-		msg := UserMessage("Hello")
-		if msg.Role != "user" {
-			t.Errorf("Role = %q, want %q", msg.Role, "user")
-		}
-	})
-
-	t.Run("AssistantMessage", func(t *testing.T) {
-		msg := AssistantMessage("Hi there!")
-		if msg.Role != "assistant" {
-			t.Errorf("Role = %q, want %q", msg.Role, "assistant")
-		}
-	})
-}
-
-func TestToOpenAIMessages(t *testing.T) {
-	messages := []Message{
-		SystemMessage("You are helpful"),
-		UserMessage("Hello"),
-		AssistantMessage("Hi!"),
+func concurrently(t *testing.T, ok func(error) bool) {
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("panic: %v", p)
+				}
+			}()
+			if _, err := TranslateEmailSubject(context.Background(), "a", "zh"); !ok(err) {
+				t.Errorf("error = %v", err)
+			}
+		})
 	}
-
-	result := toOpenAIMessages(messages)
-	if len(result) != 3 {
-		t.Errorf("len(result) = %d, want %d", len(result), 3)
-	}
+	wg.Wait()
 }
