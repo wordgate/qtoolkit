@@ -35,7 +35,6 @@ use (
 	./redis
 	./riverqueue
 	./slack
-	./slogger
 	./tenant
 	./unred
 	./util
