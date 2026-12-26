@@ -53,7 +53,7 @@ uncommitted changes included: `test_run(path=<worktree>, suites="...", args="...
 | Suite | Runs |
 |---|---|
 | `go` | every module with `GOWORK=off`: vet and short tests |
-| `kits`, `kits-10.6` | the CRUD, tenant, auth, qt and example modules against redis and MariaDB 11.8 or 10.6 (the version we deploy). `args="crud -- -run TestPatch"` for a part. What touches SQL passes both. |
+| `kits`, `kits-10.6` | db, redis, asynq, mail and the CRUD, tenant, auth, qt and example modules against redis and MariaDB 11.8 or 10.6 (the version we deploy). `args="crud -- -run TestPatch"` for a part. What touches SQL passes both. |
 | `pg-integration` | `pg` and `riverqueue` against PostgreSQL |
 | `growth` | `growth` against MySQL 8.4 |
 
@@ -64,5 +64,6 @@ the exception: it points at its siblings with `replace`, so it always builds aga
 
 ## Design documents
 
-Specs and plans are in `docs/superpowers/{specs,plans}/`. The TLA+ models of the login kit are in `auth/spec/`:
-change the model with the code it describes, see `auth/README.md`.
+Specs and plans are in `docs/superpowers/{specs,plans}/`. The TLA+ models are in `auth/spec/`,
+`redis/spec/` (the broadcast) and `asynq/spec/` (the cron): change the model with the code it describes. How to run
+them: `auth/README.md` for the login kit, the `formal-verify` skill with `.matrix` and `.mutations` for the others.

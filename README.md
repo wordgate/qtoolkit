@@ -19,6 +19,12 @@ claude plugin install qtoolkit --marketplace wordgate/qtoolkit
 
 It starts `go run github.com/wordgate/qtoolkit/qt@<version> mcp`, so Go must be installed.
 
+## Database, Redis and background tasks
+
+- [`db`](db): the MariaDB/MySQL handle, `db.Get()`. It reconnects by itself.
+- [`redis`](redis): the client, a JSON cache, and a broadcast to WebSockets that closes a subscriber rather than lose a message.
+- [`asynq`](asynq): background tasks and crons. A tick makes one task however many replicas run, and a deploy waits for running tasks.
+
 ## Configuration Files
 
 ### AWS Configuration (`aws_config.yml` and `log/config.yml`)
