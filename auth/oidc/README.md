@@ -141,7 +141,7 @@ a description by hand, not the code: change it with the code, then run both comm
 
 | Model | What it checks |
 |---|---|
-| `spec/GrantApproval` | After `RevokeUser` no grant of an older sign-in is live, also one that was being approved. A request gets one grant. A code gives tokens once and only while the grant is live, and a second use ends the grant. |
+| `spec/GrantApproval` | After `RevokeUser` no grant of an older sign-in is live, also one that was being approved. A request gets one grant. A code gives tokens once and only while the grant is live, and a second use ends the grant. A code that the callback replaced gives no tokens and ends nothing. |
 | `spec/GrantRefresh` | No refresh succeeds after the grant has ended. A use after the window ends the grant, a retry within it gets a working token, even if it waits for the lock. With `idle_ttl`, a grant that is used in time is neither refused nor purged, an unused one ends, no end moves back, and that of a revoked session does not move, also when a refresh fails half-way or meets either `Purge`. |
 | `spec/DeviceCode` | A device code gives tokens at most once, never after a denial or the expiry. A poll that came too early, and no other, is told to slow down and changes nothing. |
 

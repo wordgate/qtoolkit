@@ -12,7 +12,7 @@ only one approval
 -   /\ apc[a] = "read"
 -   /\ s2' = [s2 EXCEPT ![a] = "live"]
 -   /\ Go(a, "created")
--   /\ UNCHANGED <<s1, request, rpc, peek, bounds, history>>
+-   /\ UNCHANGED <<s1, request, rpc, peek, held, bounds, history>>
 - 
 - ApCheck(a) ==
 -   /\ apc[a] = "created"
@@ -20,7 +20,7 @@ only one approval
 +   /\ apc[a] = "created"
 +   /\ s2' = [s2 EXCEPT ![a] = "live"]
 +   /\ Go(a, "checked")
-+   /\ UNCHANGED <<s1, request, rpc, peek, bounds, history>>
++   /\ UNCHANGED <<s1, request, rpc, peek, held, bounds, history>>
 + 
 + ApCheck(a) ==
 +   /\ apc[a] = "read"
@@ -47,20 +47,20 @@ only one approval
 mutation the code is consumed by what the unlocked read showed
 detects CodeOnce
 only two redeemers
--   /\ To(r, IF used THEN "reuse" ELSE "tokens")
-+   /\ To(r, IF peek[r] THEN "reuse" ELSE "tokens")
+-        /\ To(r, IF used THEN "reuse" ELSE "tokens")
++        /\ To(r, IF peek[r] THEN "reuse" ELSE "tokens")
 
 mutation the code is not marked as used
 detects CodeOnce
 only two redeemers
--   /\ used' = TRUE
-+   /\ used' = used
+-        /\ used' = TRUE
++        /\ used' = used
 
 mutation a used code is refused and the grant lives on
 detects ReuseEndsGrant
 only two redeemers
--   /\ To(r, IF used THEN "reuse" ELSE "tokens")
-+   /\ To(r, IF used THEN "refused" ELSE "tokens")
+-        /\ To(r, IF used THEN "reuse" ELSE "tokens")
++        /\ To(r, IF used THEN "refused" ELSE "tokens")
 
 mutation a grant that could not be ended is answered as a refusal
 detects ReuseEndsGrant
@@ -79,3 +79,31 @@ detects NoTokensAfterEnd
 only one approval
 -   /\ To(r, IF s2[granted] = "live" THEN "read" ELSE "refused")
 +   /\ To(r, "read")
+
+mutation 75094b2 the code is spent without comparing the hash
+detects TokensForCurrentCode
+only one redeemer, code replaced
+-   /\ IF held[r] # code
++   /\ IF FALSE
+
+mutation a replaced code counts as a second use
+detects ReplaceKeepsGrant
+only one redeemer, code replaced
+-        /\ To(r, "refused")
+-        /\ UNCHANGED <<used, spentOn>>
++        /\ To(r, "reuse")
++        /\ UNCHANGED <<used, spentOn>>
+
+mutation the callback replaces a used code
+detects ReplaceKeepsGrant
+only replaced, failing end
+-   /\ granted # None /\ ~used
++   /\ granted # None
+
+mutation a code replaced before the read ends the grant
+detects ReplaceKeepsGrant
+only one redeemer, code replaced
+-   /\ held' = [held EXCEPT ![r] = code - 1]
+-   /\ To(r, "refused")
++   /\ held' = [held EXCEPT ![r] = code - 1]
++   /\ To(r, "reuse")

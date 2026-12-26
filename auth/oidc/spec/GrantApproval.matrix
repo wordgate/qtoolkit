@@ -1,13 +1,18 @@
 # TLC matrix for GrantApproval.tla.
 spec GrantApproval.tla
-check INVARIANTS TypeOK NoGrantAfterRevoke CodeOnce NoTokensAfterEnd ReuseEndsGrant OneGrant DenyHolds
+check INVARIANTS TypeOK NoGrantAfterRevoke CodeOnce NoTokensAfterEnd ReuseEndsGrant TokensForCurrentCode ReplaceKeepsGrant OneGrant DenyHolds
 reach RevokedBeforeCheck | one approval
 reach RevokedAfterCreate | one approval
 reach SecondApproval | two approvals
 reach DeniedMeanwhile | one approval
 reach BothReadUnused | two redeemers
-run one approval | Approvers={a1} Redeemers={r1} Crashes=0 Failures=0
-run two approvals | Approvers={a1,a2} Redeemers={r1} Crashes=0 Failures=0
-run two redeemers | Approvers={a1} Redeemers={r1,r2} Crashes=0 Failures=1
-run three redeemers | Approvers={a1} Redeemers={r1,r2,r3} Crashes=0 Failures=2
-run crashes | Approvers={a1,a2} Redeemers={r1,r2} Crashes=2 Failures=1
+reach ReplacedBeforeSpend | one redeemer, code replaced
+reach ReplacedBeforeRead | one redeemer, code replaced
+run one approval | Approvers={a1} Redeemers={r1} Reloads=0 Crashes=0 Failures=0
+run two approvals | Approvers={a1,a2} Redeemers={r1} Reloads=0 Crashes=0 Failures=0
+run two redeemers | Approvers={a1} Redeemers={r1,r2} Reloads=0 Crashes=0 Failures=1
+run three redeemers | Approvers={a1} Redeemers={r1,r2,r3} Reloads=0 Crashes=0 Failures=2
+run crashes | Approvers={a1,a2} Redeemers={r1,r2} Reloads=0 Crashes=2 Failures=1
+run one redeemer, code replaced | Approvers={a1} Redeemers={r1} Reloads=2 Crashes=0 Failures=0
+run replaced, failing end | Approvers={a1} Redeemers={r1,r2} Reloads=1 Crashes=0 Failures=1
+run replaced twice | Approvers={a1} Redeemers={r1,r2} Reloads=2 Crashes=0 Failures=0

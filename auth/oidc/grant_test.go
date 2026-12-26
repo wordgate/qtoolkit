@@ -266,6 +266,27 @@ func TestCode_ReuseWhileStoreFails(t *testing.T) {
 	assert.Equal(t, 401, e.userInfo(got.Access).Code)
 }
 
+// The callback is loaded again while the first code is being redeemed: that code
+// is replaced, not spent twice (spec/GrantApproval.tla).
+func TestCode_ReplacedMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	b := e.browser().login("u1", 0)
+	callback := location(t, b.approve(b.authorize("cli", "scope", "openid offline_access"))).String()
+	load := func() string { return location(t, b.do("GET", callback, nil)).Query().Get("code") }
+	first, second := load(), ""
+	// Users.Tokens is asked between the read of a code and its spending.
+	e.users.set(func(Grant) (TokenClaims, error) {
+		if second == "" {
+			second = load()
+		}
+		return TokenClaims{}, nil
+	})
+
+	assert.Equal(t, "invalid_grant", errorOf(e.redeem("cli", first)))
+	got := tokensOf(t, e.redeem("cli", second))
+	assert.Equal(t, 200, e.userInfo(got.Access).Code, "the grant lives")
+}
+
 func TestCode_Parallel(t *testing.T) {
 	e := newEnv(t)
 	for range 5 {
