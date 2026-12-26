@@ -7,35 +7,21 @@
 //	    filesearch.WithImage("https://s3.../screenshot.png"),
 //	    filesearch.WithHistory(history),
 //	)
+//
+// Stores are configured under openai.filesearch.stores.<name>.
 package filesearch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/spf13/viper"
 )
-
-// Config holds OpenAI file search module-level configuration.
-type Config struct {
-	APIKey     string            `yaml:"api_key"`
-	Model      string            `yaml:"model"`
-	MaxResults int               `yaml:"max_results"`
-	Stores     map[string]*Store `yaml:"stores"`
-}
-
-// Store holds per-store configuration.
-type Store struct {
-	VectorStoreID string `yaml:"vector_store_id"`
-	Model         string `yaml:"model"`
-	MaxResults    int    `yaml:"max_results"`
-}
 
 // Message represents a conversation message (for history context).
 type Message struct {
@@ -90,123 +76,36 @@ func WithImage(url string) Option {
 }
 
 var (
-	globalConfig *Config
-	configOnce   sync.Once
-	configMux    sync.RWMutex
-	httpClient   *http.Client
-	baseURL      = "https://api.openai.com"
+	baseURL    = "https://api.openai.com"
+	httpClient = &http.Client{Timeout: 60 * time.Second}
 )
 
-func loadConfigFromViper() *Config {
-	cfg := &Config{
-		APIKey:     viper.GetString("openai.filesearch.api_key"),
-		Model:      viper.GetString("openai.filesearch.model"),
-		MaxResults: viper.GetInt("openai.filesearch.max_results"),
-		Stores:     make(map[string]*Store),
-	}
-	// Cascading fallback for api_key
-	if cfg.APIKey == "" {
-		cfg.APIKey = viper.GetString("ai.providers.openai.api_key")
-	}
-	// Defaults
-	if cfg.Model == "" {
-		cfg.Model = "gpt-4o-mini"
-	}
-	if cfg.MaxResults <= 0 {
-		cfg.MaxResults = 5
-	}
-	// Load named stores
-	storesMap := viper.GetStringMap("openai.filesearch.stores")
-	for name := range storesMap {
-		prefix := "openai.filesearch.stores." + name
-		cfg.Stores[name] = &Store{
-			VectorStoreID: viper.GetString(prefix + ".vector_store_id"),
-			Model:         viper.GetString(prefix + ".model"),
-			MaxResults:    viper.GetInt(prefix + ".max_results"),
-		}
-	}
-	return cfg
+type settings struct {
+	apiKey        string
+	vectorStoreID string
+	model         string
+	maxResults    int
 }
 
-func initialize() {
-	httpClient = &http.Client{Timeout: 60 * time.Second}
+// loadSettings reads what one question to a store needs.
+func loadSettings(store string) (settings, error) {
+	const module = "openai.filesearch."
+	prefix := module + "stores." + store + "."
+	s := settings{
+		apiKey: cmp.Or(viper.GetString(module+"api_key"), viper.GetString("ai.providers.openai.api_key")),
+		// The store's value, then the module's, then the default.
+		model:      cmp.Or(viper.GetString(prefix+"model"), viper.GetString(module+"model"), "gpt-4o-mini"),
+		maxResults: cmp.Or(max(viper.GetInt(prefix+"max_results"), 0), max(viper.GetInt(module+"max_results"), 0), 5),
 
-	configMux.RLock()
-	cfg := globalConfig
-	configMux.RUnlock()
-
-	if cfg == nil {
-		cfg = loadConfigFromViper()
-		configMux.Lock()
-		globalConfig = cfg
-		configMux.Unlock()
+		vectorStoreID: viper.GetString(prefix + "vector_store_id"),
 	}
-}
-
-func ensureInitialized() {
-	configOnce.Do(initialize)
-}
-
-func getConfig() *Config {
-	ensureInitialized()
-	configMux.RLock()
-	defer configMux.RUnlock()
-	return globalConfig
-}
-
-// resolveStore returns the effective model, maxResults, and vectorStoreID
-// for a named store, with 3-level fallback:
-//
-//	store-specific → filesearch-level → defaults
-func resolveStore(cfg *Config, storeName string) (vectorStoreID, model string, maxResults int, err error) {
-	store, ok := cfg.Stores[storeName]
-	if !ok {
-		return "", "", 0, fmt.Errorf("filesearch: store %q not found in config", storeName)
+	if s.apiKey == "" {
+		return s, fmt.Errorf("filesearch: %sapi_key is required", module)
 	}
-	if store.VectorStoreID == "" {
-		return "", "", 0, fmt.Errorf("filesearch: store %q has no vector_store_id", storeName)
+	if s.vectorStoreID == "" {
+		return s, fmt.Errorf("filesearch: %svector_store_id is required", prefix)
 	}
-
-	vectorStoreID = store.VectorStoreID
-
-	// Model: store → module → default
-	model = store.Model
-	if model == "" {
-		model = cfg.Model
-	}
-
-	// MaxResults: store → module → default
-	maxResults = store.MaxResults
-	if maxResults <= 0 {
-		maxResults = cfg.MaxResults
-	}
-
-	return
-}
-
-// SetConfig sets configuration manually (for testing).
-func SetConfig(cfg *Config) {
-	configMux.Lock()
-	defer configMux.Unlock()
-	if cfg.Model == "" {
-		cfg.Model = "gpt-4o-mini"
-	}
-	if cfg.MaxResults <= 0 {
-		cfg.MaxResults = 5
-	}
-	if cfg.Stores == nil {
-		cfg.Stores = make(map[string]*Store)
-	}
-	globalConfig = cfg
-	httpClient = &http.Client{Timeout: 60 * time.Second}
-}
-
-func resetState() {
-	configMux.Lock()
-	globalConfig = nil
-	configMux.Unlock()
-	configOnce = sync.Once{}
-	httpClient = nil
+	return s, nil
 }
 
 // buildMessageContent builds the content field for a single message.
@@ -263,6 +162,7 @@ func buildInput(question string, cfg *askConfig) []map[string]any {
 
 // response types for OpenAI Responses API
 type apiResponse struct {
+	Status string       `json:"status"`
 	Output []outputItem `json:"output"`
 }
 
@@ -285,21 +185,14 @@ type searchResult struct {
 	FileID   string  `json:"file_id"`
 }
 
-// Ask queries a named knowledge base store.
-// storeName corresponds to a key under openai.filesearch.stores in config.
-// question is the current user question.
-// Options provide conversation history, images, etc.
+// Ask queries the store configured under openai.filesearch.stores.<storeName>.
+// An answer the model did not finish, or one without text, is an error.
 func Ask(ctx context.Context, storeName string, question string, opts ...Option) (Result, error) {
 	if question == "" {
 		return Result{}, fmt.Errorf("filesearch: question is required")
 	}
 
-	cfg := getConfig()
-	if cfg.APIKey == "" {
-		return Result{}, fmt.Errorf("filesearch: api_key is required")
-	}
-
-	vectorStoreID, model, maxResults, err := resolveStore(cfg, storeName)
+	cfg, err := loadSettings(storeName)
 	if err != nil {
 		return Result{}, err
 	}
@@ -309,32 +202,29 @@ func Ask(ctx context.Context, storeName string, question string, opts ...Option)
 		opt(ac)
 	}
 
-	reqBody := map[string]any{
-		"model": model,
+	body, err := json.Marshal(map[string]any{
+		"model": cfg.model,
 		"input": buildInput(question, ac),
 		"tools": []map[string]any{
 			{
 				"type":             "file_search",
-				"vector_store_ids": []string{vectorStoreID},
-				"max_num_results":  maxResults,
+				"vector_store_ids": []string{cfg.vectorStoreID},
+				"max_num_results":  cfg.maxResults,
 			},
 		},
 		"tool_choice": "required",
 		"include":     []string{"file_search_call.results"},
-	}
-
-	body, err := json.Marshal(reqBody)
+	})
 	if err != nil {
 		return Result{}, fmt.Errorf("filesearch: marshal error: %w", err)
 	}
 
-	url := baseURL + "/v1/responses"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/responses", bytes.NewReader(body))
 	if err != nil {
 		return Result{}, fmt.Errorf("filesearch: request error: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	req.Header.Set("Authorization", "Bearer "+cfg.apiKey)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -342,25 +232,28 @@ func Ask(ctx context.Context, storeName string, question string, opts ...Option)
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return Result{}, fmt.Errorf("filesearch: read response error: %w", err)
-	}
-
+	// The answer of a failed request can repeat the key or the question.
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("filesearch: status %d, body: %s", resp.StatusCode, string(respBody))
+		return Result{}, fmt.Errorf("filesearch: status %d", resp.StatusCode)
 	}
 
 	var apiResp apiResponse
-	if err := json.Unmarshal(respBody, &apiResp); err != nil {
-		return Result{}, fmt.Errorf("filesearch: unmarshal error: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		return Result{}, fmt.Errorf("filesearch: read response: %w", err)
+	}
+	if apiResp.Status != "completed" {
+		return Result{}, fmt.Errorf("filesearch: unfinished answer (status %q)", apiResp.Status)
 	}
 
-	return parseResponse(apiResp), nil
+	result := parseResponse(apiResp)
+	if result.Content == "" {
+		return Result{}, fmt.Errorf("filesearch: answer has no text")
+	}
+	return result, nil
 }
 
-// parseResponse extracts Result from the OpenAI Responses API output.
-// Score and Citations come from file_search_call.results[] (NOT from message annotations).
+// parseResponse takes Score and Citations from file_search_call.results (not
+// from the message annotations) and joins the text parts of the messages.
 func parseResponse(resp apiResponse) Result {
 	var result Result
 
@@ -381,7 +274,7 @@ func parseResponse(resp apiResponse) Result {
 		case "message":
 			for _, c := range item.Content {
 				if c.Type == "output_text" {
-					result.Content = c.Text
+					result.Content += c.Text
 				}
 			}
 		}

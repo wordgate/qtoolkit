@@ -3,412 +3,232 @@ package filesearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
-func testConfig(apiKey string) *Config {
-	return &Config{
-		APIKey: apiKey,
-		Stores: map[string]*Store{
-			"test": {VectorStoreID: "vs_test"},
-		},
+const apiKey = "sk-secret-key-123"
+
+type request struct {
+	Path, Auth string
+	Body       map[string]any
+}
+
+// fake configures the store "kb" and serves the Responses API locally.
+func fake(t *testing.T, status int, answer string) *request {
+	t.Helper()
+	got := &request{}
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		got.Path, got.Auth = r.URL.Path, r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		got.Body = nil
+		json.Unmarshal(raw, &got.Body)
+		w.WriteHeader(status)
+		io.WriteString(w, answer)
+	}))
+	t.Cleanup(server.Close)
+	old := baseURL
+	baseURL = server.URL
+	t.Cleanup(func() { baseURL = old })
+
+	configure(t, map[string]any{
+		"openai.filesearch.api_key":                   apiKey,
+		"openai.filesearch.stores.kb.vector_store_id": "vs_1",
+	})
+	return got
+}
+
+func configure(t *testing.T, settings map[string]any) {
+	t.Helper()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	for k, v := range settings {
+		viper.Set(k, v)
 	}
 }
 
-func TestAsk_Success(t *testing.T) {
-	resetState()
+func response(status string, output ...string) string {
+	return `{"status":"` + status + `","output":[` + strings.Join(output, ",") + `]}`
+}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-key" {
-			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
-		}
-		if r.URL.Path != "/v1/responses" {
-			t.Errorf("path = %q, want /v1/responses", r.URL.Path)
-		}
+func message(parts ...string) string {
+	var content []string
+	for _, p := range parts {
+		content = append(content, `{"type":"output_text","text":"`+p+`"}`)
+	}
+	return `{"type":"message","role":"assistant","content":[` + strings.Join(content, ",") + `]}`
+}
 
-		body, _ := io.ReadAll(r.Body)
-		var reqBody map[string]any
-		json.Unmarshal(body, &reqBody)
-		include, _ := reqBody["include"].([]any)
-		if len(include) != 1 || include[0] != "file_search_call.results" {
-			t.Errorf("include = %v, want [file_search_call.results]", include)
-		}
+const searchCall = `{"type":"file_search_call","results":[
+	{"filename":"guide.pdf","score":0.78,"text":"a"},
+	{"filename":"faq.md","score":0.92,"text":"b"}]}`
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{
-					"type": "file_search_call",
-					"results": []map[string]any{
-						{"filename": "guide.pdf", "score": 0.92, "text": "安装步骤...", "file_id": "file-1"},
-						{"filename": "faq.md", "score": 0.78, "text": "常见问题...", "file_id": "file-2"},
-					},
-				},
-				{
-					"type": "message",
-					"role": "assistant",
-					"content": []map[string]any{
-						{"type": "output_text", "text": "请按以下步骤安装"},
-					},
-				},
-			},
-		})
-	}))
-	defer server.Close()
+func TestAsk(t *testing.T) {
+	got := fake(t, 200, response("completed", searchCall, message("answer")))
 
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(testConfig("test-key"))
-
-	result, err := Ask(context.Background(), "test", "怎么安装")
+	res, err := Ask(context.Background(), "kb", "how?",
+		WithSystemPrompt("be brief"),
+		WithHistory([]Message{{Role: "user", Content: "hi", Images: []string{"https://img/1"}}}),
+		WithImage("https://img/2"))
 	if err != nil {
-		t.Fatalf("Ask error: %v", err)
+		t.Fatal(err)
 	}
-	if result.Content != "请按以下步骤安装" {
-		t.Errorf("Content = %q, want %q", result.Content, "请按以下步骤安装")
+	if res.Content != "answer" || res.Score != 0.92 || len(res.Citations) != 2 ||
+		res.Citations[0] != (Citation{FileName: "guide.pdf", Score: 0.78, Text: "a"}) {
+		t.Errorf("result = %+v", res)
 	}
-	if result.Score != 0.92 {
-		t.Errorf("Score = %f, want 0.92", result.Score)
+	if got.Path != "/v1/responses" || got.Auth != "Bearer "+apiKey || got.Body["model"] != "gpt-4o-mini" {
+		t.Errorf("request = %+v", got)
 	}
-	if len(result.Citations) != 2 {
-		t.Fatalf("Citations = %d, want 2", len(result.Citations))
+	input, _ := json.Marshal(got.Body["input"])
+	want := `[{"content":"be brief","role":"system"},` +
+		`{"content":[{"text":"hi","type":"input_text"},{"detail":"low","image_url":"https://img/1","type":"input_image"}],"role":"user"},` +
+		`{"content":[{"text":"how?","type":"input_text"},{"detail":"low","image_url":"https://img/2","type":"input_image"}],"role":"user"}]`
+	if string(input) != want {
+		t.Errorf("input = %s", input)
 	}
-	if result.Citations[0].FileName != "guide.pdf" {
-		t.Errorf("Citations[0].FileName = %q", result.Citations[0].FileName)
-	}
-	if result.Citations[0].Text != "安装步骤..." {
-		t.Errorf("Citations[0].Text = %q", result.Citations[0].Text)
+	tools, _ := json.Marshal(got.Body["tools"])
+	if string(tools) != `[{"max_num_results":5,"type":"file_search","vector_store_ids":["vs_1"]}]` {
+		t.Errorf("tools = %s", tools)
 	}
 }
 
-func TestAsk_StoreOverrides(t *testing.T) {
-	resetState()
+func TestAsk_JoinsTextParts(t *testing.T) {
+	fake(t, 200, response("completed", message("one, ", "two, "), searchCall, message("three")))
 
-	var receivedBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedBody)
+	res, err := Ask(context.Background(), "kb", "q")
+	if err != nil || res.Content != "one, two, three" {
+		t.Errorf("= %q, %v", res.Content, err)
+	}
+}
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
-			},
+func TestAsk_UnfinishedAnswerIsAnError(t *testing.T) {
+	cases := map[string]string{
+		"no status": `{"output":[` + message("half") + `]}`,
+		"no text":   response("completed", searchCall),
+		"refusal":   response("completed", `{"type":"message","content":[{"type":"refusal","refusal":"no"}]}`),
+	}
+	for _, status := range []string{"incomplete", "failed", "in_progress", "cancelled", "queued"} {
+		cases[status] = response(status, message("half"))
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake(t, 200, answer)
+			res, err := Ask(context.Background(), "kb", "q")
+			if err == nil || res.Content != "" {
+				t.Errorf("= %q, %v; want an error and no text", res.Content, err)
+			}
 		})
-	}))
-	defer server.Close()
+	}
+}
 
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(&Config{
-		APIKey:     "key",
-		Model:      "gpt-4o-mini",
-		MaxResults: 5,
-		Stores: map[string]*Store{
-			"billing": {VectorStoreID: "vs_billing", Model: "gpt-4o", MaxResults: 10},
-		},
+func TestAsk_ErrorsHideKeyAndAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		status int
+		answer string
+	}{
+		"error status": {401, `{"error":{"message":"Incorrect API key provided: ` + apiKey + `"}}`},
+		"not JSON":     {200, apiKey},
+		"status":       {200, `{"status":"failed","error":{"message":"` + apiKey + `"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake(t, c.status, c.answer)
+			_, err := Ask(context.Background(), "kb", "q")
+			if err == nil || strings.Contains(err.Error(), apiKey) || strings.Contains(err.Error(), "Incorrect") {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
+	t.Run("key that cannot be a header", func(t *testing.T) {
+		fake(t, 200, response("completed", message("x")))
+		viper.Set("openai.filesearch.api_key", apiKey+"\n")
+		if _, err := Ask(context.Background(), "kb", "q"); err == nil || strings.Contains(err.Error(), apiKey) {
+			t.Errorf("error = %v", err)
+		}
 	})
+}
 
-	Ask(context.Background(), "billing", "退款政策")
-
-	// Verify store-level overrides are used
-	if receivedBody["model"] != "gpt-4o" {
-		t.Errorf("model = %v, want gpt-4o (store override)", receivedBody["model"])
-	}
-	tools := receivedBody["tools"].([]any)
-	tool := tools[0].(map[string]any)
-	maxResults := tool["max_num_results"].(float64)
-	if maxResults != 10 {
-		t.Errorf("max_num_results = %v, want 10 (store override)", maxResults)
-	}
-	storeIDs := tool["vector_store_ids"].([]any)
-	if storeIDs[0] != "vs_billing" {
-		t.Errorf("vector_store_ids = %v, want [vs_billing]", storeIDs)
+func TestAsk_CancelledContext(t *testing.T) {
+	fake(t, 200, response("completed", message("x")))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Ask(ctx, "kb", "q"); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
 	}
 }
 
-func TestAsk_StoreFallback(t *testing.T) {
-	resetState()
+func TestAsk_Settings(t *testing.T) {
+	got := fake(t, 200, response("completed", message("x")))
+	ask := func() (model, max, auth any) {
+		t.Helper()
+		if _, err := Ask(context.Background(), "KB", "q"); err != nil {
+			t.Fatal(err)
+		}
+		return got.Body["model"], got.Body["tools"].([]any)[0].(map[string]any)["max_num_results"], got.Auth
+	}
 
-	var receivedBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedBody)
+	viper.Set("openai.filesearch.model", "module-model")
+	viper.Set("openai.filesearch.max_results", 7)
+	if model, max, _ := ask(); model != "module-model" || max != 7.0 {
+		t.Errorf("module settings: %v %v", model, max)
+	}
+	viper.Set("openai.filesearch.stores.kb.model", "store-model")
+	viper.Set("openai.filesearch.stores.kb.max_results", 9)
+	if model, max, _ := ask(); model != "store-model" || max != 9.0 {
+		t.Errorf("store settings: %v %v", model, max)
+	}
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
-			},
-		})
-	}))
-	defer server.Close()
-
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	// Store has no model/maxResults overrides → falls back to module level
-	SetConfig(&Config{
-		APIKey:     "key",
-		Model:      "gpt-4o-mini",
-		MaxResults: 7,
-		Stores: map[string]*Store{
-			"install": {VectorStoreID: "vs_install"},
-		},
+	configure(t, map[string]any{
+		"ai.providers.openai.api_key":                 "sk-shared",
+		"openai.filesearch.stores.kb.vector_store_id": "vs_1",
 	})
-
-	Ask(context.Background(), "install", "怎么装")
-
-	if receivedBody["model"] != "gpt-4o-mini" {
-		t.Errorf("model = %v, want gpt-4o-mini (module fallback)", receivedBody["model"])
-	}
-	tools := receivedBody["tools"].([]any)
-	tool := tools[0].(map[string]any)
-	if tool["max_num_results"].(float64) != 7 {
-		t.Errorf("max_num_results = %v, want 7 (module fallback)", tool["max_num_results"])
+	if _, _, auth := ask(); auth != "Bearer sk-shared" {
+		t.Errorf("fallback key: %v", auth)
 	}
 }
 
-func TestAsk_StoreNotFound(t *testing.T) {
-	resetState()
-	SetConfig(testConfig("key"))
-
-	_, err := Ask(context.Background(), "nonexistent", "hello")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not found") {
-		t.Errorf("error = %q, want 'not found'", err.Error())
-	}
-}
-
-func TestAsk_WithHistory(t *testing.T) {
-	resetState()
-
-	var receivedBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedBody)
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
-			},
+func TestAsk_MissingConfig(t *testing.T) {
+	for name, c := range map[string]struct {
+		set      map[string]any
+		question string
+		want     string
+	}{
+		"nothing":     {nil, "q", "openai.filesearch.api_key is required"},
+		"no store":    {map[string]any{"openai.filesearch.api_key": apiKey}, "q", "openai.filesearch.stores.kb.vector_store_id is required"},
+		"no question": {nil, "", "question is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := baseURL
+			baseURL = "http://127.0.0.1:1" // nothing may be sent
+			t.Cleanup(func() { baseURL = old })
+			configure(t, c.set)
+			_, err := Ask(context.Background(), "kb", c.question)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want %q", err, c.want)
+			}
 		})
-	}))
-	defer server.Close()
-
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(testConfig("test-key"))
-
-	Ask(context.Background(), "test", "第三步看不懂",
-		WithHistory([]Message{
-			{Role: "user", Content: "怎么安装"},
-			{Role: "assistant", Content: "请按以下步骤..."},
-		}),
-	)
-
-	input := receivedBody["input"].([]any)
-	if len(input) != 3 {
-		t.Fatalf("input length = %d, want 3 (2 history + 1 current)", len(input))
-	}
-	msg0 := input[0].(map[string]any)
-	if msg0["role"] != "user" {
-		t.Errorf("input[0].role = %v, want user", msg0["role"])
-	}
-	msg2 := input[2].(map[string]any)
-	if msg2["content"] != "第三步看不懂" {
-		t.Errorf("input[2].content = %v, want 第三步看不懂", msg2["content"])
 	}
 }
 
-func TestAsk_WithImage(t *testing.T) {
-	resetState()
-
-	var receivedBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedBody)
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
-			},
+func TestAsk_Concurrent(t *testing.T) {
+	fake(t, 200, response("completed", message("x")))
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if _, err := Ask(context.Background(), "kb", "q"); err != nil {
+				t.Error(err)
+			}
 		})
-	}))
-	defer server.Close()
-
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(testConfig("test-key"))
-
-	Ask(context.Background(), "test", "这是什么界面",
-		WithImage("https://example.com/screenshot.png"),
-	)
-
-	input := receivedBody["input"].([]any)
-	msg := input[0].(map[string]any)
-	content, ok := msg["content"].([]any)
-	if !ok {
-		t.Fatal("content should be an array for multimodal message")
 	}
-	if len(content) != 2 {
-		t.Fatalf("content length = %d, want 2", len(content))
-	}
-	imgPart := content[1].(map[string]any)
-	if imgPart["type"] != "input_image" {
-		t.Errorf("content[1].type = %v, want input_image", imgPart["type"])
-	}
-	if imgPart["detail"] != "low" {
-		t.Errorf("content[1].detail = %v, want low", imgPart["detail"])
-	}
-}
-
-func TestAsk_WithHistoryImages(t *testing.T) {
-	resetState()
-
-	var receivedBody map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &receivedBody)
-
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"output": []map[string]any{
-				{"type": "message", "content": []map[string]any{{"type": "output_text", "text": "ok"}}},
-			},
-		})
-	}))
-	defer server.Close()
-
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(testConfig("test-key"))
-
-	Ask(context.Background(), "test", "这个按钮是什么",
-		WithHistory([]Message{
-			{Role: "user", Content: "看看这个", Images: []string{"https://example.com/img.png"}},
-			{Role: "assistant", Content: "这是设置页面"},
-		}),
-	)
-
-	input := receivedBody["input"].([]any)
-	msg0 := input[0].(map[string]any)
-	content, ok := msg0["content"].([]any)
-	if !ok {
-		t.Fatal("history message with images should have array content")
-	}
-	if len(content) != 2 {
-		t.Fatalf("content length = %d, want 2 (text + image)", len(content))
-	}
-}
-
-func TestAsk_ServerError(t *testing.T) {
-	resetState()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte("internal error"))
-	}))
-	defer server.Close()
-
-	baseURL = server.URL
-	defer func() { baseURL = "https://api.openai.com" }()
-
-	SetConfig(testConfig("test-key"))
-
-	_, err := Ask(context.Background(), "test", "hello")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "500") {
-		t.Errorf("error = %q, should contain 500", err.Error())
-	}
-}
-
-func TestAsk_EmptyQuestion(t *testing.T) {
-	resetState()
-	SetConfig(testConfig("key"))
-
-	_, err := Ask(context.Background(), "test", "")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "question is required") {
-		t.Errorf("error = %q", err.Error())
-	}
-}
-
-func TestAsk_NoAPIKey(t *testing.T) {
-	resetState()
-	SetConfig(testConfig(""))
-
-	_, err := Ask(context.Background(), "test", "hello")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "api_key") {
-		t.Errorf("error = %q", err.Error())
-	}
-}
-
-func TestBuildMessageContent_TextOnly(t *testing.T) {
-	result := buildMessageContent("hello", nil)
-	s, ok := result.(string)
-	if !ok {
-		t.Fatal("text-only should return string")
-	}
-	if s != "hello" {
-		t.Errorf("result = %q, want %q", s, "hello")
-	}
-}
-
-func TestBuildMessageContent_WithImages(t *testing.T) {
-	result := buildMessageContent("看这个", []string{"https://example.com/img.png"})
-	arr, ok := result.([]map[string]any)
-	if !ok {
-		t.Fatal("with images should return array")
-	}
-	if len(arr) != 2 {
-		t.Fatalf("length = %d, want 2", len(arr))
-	}
-	if arr[0]["type"] != "input_text" {
-		t.Errorf("arr[0].type = %v, want input_text", arr[0]["type"])
-	}
-	if arr[1]["type"] != "input_image" {
-		t.Errorf("arr[1].type = %v, want input_image", arr[1]["type"])
-	}
-}
-
-func TestParseResponse_NoCitations(t *testing.T) {
-	resp := apiResponse{
-		Output: []outputItem{
-			{
-				Type:    "message",
-				Content: []contentItem{{Type: "output_text", Text: "I don't know"}},
-			},
-		},
-	}
-	result := parseResponse(resp)
-	if result.Score != 0 {
-		t.Errorf("Score = %f, want 0", result.Score)
-	}
-	if len(result.Citations) != 0 {
-		t.Errorf("Citations = %d, want 0", len(result.Citations))
-	}
-	if result.Content != "I don't know" {
-		t.Errorf("Content = %q", result.Content)
-	}
+	wg.Wait()
 }
