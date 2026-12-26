@@ -1,6 +1,6 @@
 # growth, auth/oidc: fixes
 
-Status: proposed. Batch 3 of the rebuild.
+Status: accepted by the owner on 2026-12-26. Batch 3 of the rebuild.
 
 ## Why
 
@@ -115,6 +115,7 @@ platform, meet and nextpay: nothing. k2app:
 - `GET /funnels` gains `dropped.write_failed`. The new `db` comes with this `growth` (batch 2's table).
 - Its signal handler flushes while the server still serves: stop the server first.
 
-Order: `db` of batch 2 is published first (it needs the owner's go-ahead), then `growth/go.mod` requires it. Until
-then `growth` builds in workspace mode only, and the suites that set `GOWORK=off` cannot pass. Left to the builder:
+Order: batches 2 and 3 are pushed together, because the release workflow builds every module in workspace mode and the
+old `growth` does not compile beside the new `db`. A second push then raises `db` in `growth/go.mod`; until it is out,
+the published `growth` does not build with `GOWORK=off`, and neither does the `go` suite. Left to the builder:
 the indexes of `growth_forgotten`, and how `kit-test.sh` gives `growth` its database.

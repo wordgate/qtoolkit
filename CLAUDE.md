@@ -53,7 +53,8 @@ uncommitted changes included: `test_run(path=<worktree>, suites="...", args="...
 | Suite | Runs |
 |---|---|
 | `go` | every module with `GOWORK=off`: vet and short tests |
-| `kits`, `kits-10.6` | db, redis, asynq, mail and the CRUD, tenant, auth, qt and example modules against redis and MariaDB 11.8 or 10.6 (the version we deploy). `args="crud -- -run TestPatch"` for a part. What touches SQL passes both. |
+| `workspace` | every module beside its siblings: build and vet, what the release workflow needs. Before a push to master |
+| `kits`, `kits-10.6` | db, redis, asynq, mail, growth and the CRUD, tenant, auth, qt and example modules against redis and MariaDB 11.8 or 10.6 (the version we deploy). `args="crud -- -run TestPatch"` for a part. What touches SQL passes both. |
 | `pg-integration` | `pg` and `riverqueue` against PostgreSQL |
 | `growth` | `growth` against MySQL 8.4 |
 

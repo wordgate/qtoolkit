@@ -5,7 +5,7 @@
 # QTOOLKIT_TEST_DSN and QTOOLKIT_TEST_REDIS yourself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ALL="api db redis asynq mail crud tenant auth auth/gormstore auth/social auth/totp auth/authz auth/oidc qt example"
+ALL="api db redis asynq mail crud tenant auth auth/gormstore auth/social auth/totp auth/authz auth/oidc qt growth example"
 mods=(); while [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; break; }; mods+=("${1%/}"); shift; done
 [ ${#mods[@]} -gt 0 ] || for m in $ALL; do [ -f "$m/go.mod" ] && mods+=("$m"); done
 
@@ -41,6 +41,7 @@ fi
 
 if [ -n "${LABTEST_MYSQL_DB:-}" ]; then
   export QTOOLKIT_TEST_DSN="root:ci@tcp(127.0.0.1:$port)/$LABTEST_MYSQL_DB?parseTime=true&charset=utf8mb4&loc=UTC"
+  export GROWTH_TEST_DSN="$QTOOLKIT_TEST_DSN"
   export QTOOLKIT_TEST_REDIS="${LABTEST_REDIS_ADDR:-}"
   sql "SELECT VERSION(); SHOW VARIABLES LIKE 'innodb_snapshot_isolation'"
   # crudtest makes one database per package; labtest drops only its own.
