@@ -1,3 +1,8 @@
+// Package mail sends mail through SMTP or AWS SES. Each viper key prefix is a
+// sender of its own, read on its first use:
+//
+//	err := mail.Send(ctx, &mail.Message{To: "user@example.com", Subject: "Hello", Body: "..."}) // mail.*
+//	err = mail.Config("edm").Send(ctx, msg)                                                  // edm.*
 package mail
 
 import (
@@ -5,13 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	netmail "net/mail"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/spf13/viper"
-	"github.com/wordgate/qtoolkit/aws/ses"
 	"gopkg.in/gomail.v2"
 )
 
@@ -21,7 +29,8 @@ var (
 	ErrMissingConfig = errors.New("mail: required config field missing")
 )
 
-// Message is the outbound email payload.
+// Message is the outbound email payload. An address is one RFC 5322 address, with
+// or without a display name: `Ann <ann@example.com>`.
 type Message struct {
 	To          string       // Recipient
 	FromName    string       // Optional display name; overrides <prefix>.send_from_name
@@ -46,17 +55,16 @@ type Sender struct {
 }
 
 type config struct {
-	Provider     string
-	SendFrom     string
-	SendFromName string
-	SMTPHost     string
-	SMTPPort     int
-	Username     string
-	Password     string
-	Region       string
-	AccessKey    string
-	SecretKey    string
-	UseIMDS      bool
+	Provider  string
+	From      netmail.Address // send_from, named by send_from_name when that is set
+	SMTPHost  string
+	SMTPPort  int
+	Username  string
+	Password  string
+	Region    string
+	AccessKey string
+	SecretKey string
+	UseIMDS   bool
 }
 
 type sender struct {
@@ -69,6 +77,10 @@ type sender struct {
 }
 
 var registry sync.Map // string -> *sender
+
+// sendLimit ends a send whose ctx has no deadline: a server that stops answering
+// would otherwise hold it for good.
+var sendLimit = 2 * time.Minute
 
 // Config returns the Sender of the given viper key prefix. Nothing is read before
 // its first Check or Send.
@@ -89,20 +101,29 @@ func (s *Sender) Check() error {
 }
 
 // Send sends msg. ctx bounds all of it: when it ends, the connection is closed and
-// Send returns its error. Without a deadline in ctx a server that stops answering
-// keeps Send waiting.
+// Send returns its error. A ctx without a deadline gets 2 minutes.
 func (s *Sender) Send(ctx context.Context, msg *Message) error {
-	if err := validateMessage(msg); err != nil {
+	to, err := parseMessage(msg)
+	if err != nil {
 		return err
 	}
 	snd, err := resolveSender(s.prefix)
 	if err != nil {
 		return err
 	}
-	if snd.cfg.Provider == "ses" {
-		return sendViaSES(ctx, snd, msg)
+	from := snd.cfg.From
+	if msg.FromName != "" {
+		from.Name = msg.FromName
 	}
-	return sendViaSMTP(ctx, snd, msg)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, sendLimit)
+		defer cancel()
+	}
+	if snd.cfg.Provider == "ses" {
+		return sendViaSES(ctx, snd.ses, from.String(), to, msg)
+	}
+	return sendViaSMTP(ctx, snd.smtp, from.String(), to, msg)
 }
 
 // Send is Config("mail").Send(ctx, msg).
@@ -120,17 +141,6 @@ func (s *Sender) Send(ctx context.Context, msg *Message) error {
 //	})
 func Send(ctx context.Context, msg *Message) error {
 	return Config("mail").Send(ctx, msg)
-}
-
-// ResetForTest clears the sender registry.
-//
-// Intended for tests only. Must not be called while any Send is in flight:
-// concurrent readers holding a *sender from the old map are unaffected, but
-// a subsequent Send on the same prefix will lazily rebuild state from viper,
-// and if the test mutates viper between Reset and the next Send, the two
-// goroutines observe different configs.
-func ResetForTest() {
-	registry = sync.Map{}
 }
 
 // resolveSender returns (and lazy-initializes) the *sender for prefix.
@@ -155,18 +165,7 @@ func resolveSender(prefix string) (*sender, error) {
 				tls: cfg.SMTPPort == 465,
 			}
 		case "ses":
-			client, err := ses.NewClient(&ses.Config{
-				AccessKey:   cfg.AccessKey,
-				SecretKey:   cfg.SecretKey,
-				UseIMDS:     cfg.UseIMDS,
-				Region:      cfg.Region,
-				DefaultFrom: cfg.SendFrom,
-			})
-			if err != nil {
-				snd.initErr = err
-				return
-			}
-			snd.ses = client
+			snd.ses, snd.initErr = newSES(cfg)
 		}
 	})
 	if snd.initErr != nil {
@@ -175,36 +174,33 @@ func resolveSender(prefix string) (*sender, error) {
 	return snd, nil
 }
 
-// senderFor is a test-only read-through accessor into the registry.
-// Returns nil when the prefix has not been resolved yet (pre-lazy-init).
-func senderFor(prefix string) *sender {
-	v, _ := registry.Load(prefix)
-	if v == nil {
-		return nil
-	}
-	return v.(*sender)
-}
-
 // loadConfig reads and validates <prefix>.* from viper.
 func loadConfig(prefix string) (*config, error) {
 	cfg := &config{
-		Provider:     viper.GetString(prefix + ".provider"),
-		SendFrom:     viper.GetString(prefix + ".send_from"),
-		SendFromName: sanitizeName(viper.GetString(prefix + ".send_from_name")),
-		SMTPHost:     viper.GetString(prefix + ".smtp_host"),
-		SMTPPort:     viper.GetInt(prefix + ".smtp_port"),
-		Username:     viper.GetString(prefix + ".username"),
-		Password:     viper.GetString(prefix + ".password"),
-		Region:       viper.GetString(prefix + ".region"),
-		AccessKey:    viper.GetString(prefix + ".access_key"),
-		SecretKey:    viper.GetString(prefix + ".secret_key"),
-		UseIMDS:      viper.GetBool(prefix + ".use_imds"),
+		Provider:  viper.GetString(prefix + ".provider"),
+		SMTPHost:  viper.GetString(prefix + ".smtp_host"),
+		SMTPPort:  viper.GetInt(prefix + ".smtp_port"),
+		Username:  viper.GetString(prefix + ".username"),
+		Password:  viper.GetString(prefix + ".password"),
+		Region:    viper.GetString(prefix + ".region"),
+		AccessKey: viper.GetString(prefix + ".access_key"),
+		SecretKey: viper.GetString(prefix + ".secret_key"),
+		UseIMDS:   viper.GetBool(prefix + ".use_imds"),
 	}
 	if cfg.Provider == "" {
 		cfg.Provider = "smtp"
 	}
-	if cfg.SendFrom == "" {
+	sendFrom := viper.GetString(prefix + ".send_from")
+	if sendFrom == "" {
 		return nil, fmt.Errorf("%w: prefix=%q field=%q", ErrMissingConfig, prefix, "send_from")
+	}
+	from, err := parseAddress(sendFrom)
+	if err != nil {
+		return nil, fmt.Errorf("%w: prefix=%q field=%q: %v", ErrMissingConfig, prefix, "send_from", err)
+	}
+	cfg.From = *from
+	if name := viper.GetString(prefix + ".send_from_name"); name != "" {
+		cfg.From.Name = name
 	}
 	switch cfg.Provider {
 	case "smtp":
@@ -239,32 +235,71 @@ func loadConfig(prefix string) (*config, error) {
 	return cfg, nil
 }
 
-func validateMessage(msg *Message) error {
+// recipients are the addresses of a Message as they go on the wire: the names
+// encoded, each apart from its address.
+type recipients struct {
+	to, replyTo string // replyTo is "" without one
+	cc          []string
+}
+
+// parseMessage checks all that can be checked before a connection is made.
+func parseMessage(msg *Message) (r recipients, err error) {
 	if msg.To == "" {
-		return fmt.Errorf("recipient (To) is required")
+		return r, errors.New("recipient (To) is required")
 	}
 	if msg.Subject == "" {
-		return fmt.Errorf("subject is required")
+		return r, errors.New("subject is required")
 	}
 	for _, att := range msg.Attachments {
 		if att.Filename == "" {
-			return fmt.Errorf("attachment filename cannot be empty")
+			return r, errors.New("attachment filename cannot be empty")
+		}
+		if strings.ContainsFunc(att.Filename, unicode.IsControl) {
+			return r, fmt.Errorf("mail: attachment filename %q has a control character", att.Filename)
 		}
 		if len(att.Data) == 0 {
-			return fmt.Errorf("attachment data cannot be empty")
+			return r, errors.New("attachment data cannot be empty")
 		}
 	}
-	return nil
+	parse := func(field, value string) string {
+		a, e := parseAddress(value)
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("mail: %s: %w", field, e))
+			return ""
+		}
+		return a.String()
+	}
+	r.to = parse("To", msg.To)
+	for _, cc := range msg.Cc {
+		r.cc = append(r.cc, parse("Cc", cc))
+	}
+	if msg.ReplyTo != "" {
+		r.replyTo = parse("Reply-To", msg.ReplyTo)
+	}
+	return r, err
 }
 
-func sendViaSMTP(ctx context.Context, snd *sender, msg *Message) error {
-	m := gomail.NewMessage()
-	if name := fromName(snd.cfg, msg); name != "" {
-		m.SetAddressHeader("From", snd.cfg.SendFrom, name)
-	} else {
-		m.SetHeader("From", snd.cfg.SendFrom)
+// parseAddress takes exactly one address.
+func parseAddress(value string) (*netmail.Address, error) {
+	// net/mail lets a line break pass inside quotes and comments.
+	if strings.ContainsAny(value, "\r\n") {
+		return nil, errors.New("line break in an address")
 	}
-	m.SetHeader("To", msg.To)
+	a, err := netmail.ParseAddress(value)
+	if err != nil {
+		return nil, err
+	}
+	// Only the name can be encoded; a server without SMTPUTF8 takes no such address.
+	if strings.ContainsFunc(a.Address, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return nil, errors.New("non-ASCII address")
+	}
+	return a, nil
+}
+
+func sendViaSMTP(ctx context.Context, server *smtpServer, from string, r recipients, msg *Message) error {
+	m := gomail.NewMessage()
+	m.SetHeader("From", from)
+	m.SetHeader("To", r.to)
 	m.SetHeader("Subject", msg.Subject)
 
 	contentType := "text/plain"
@@ -273,82 +308,32 @@ func sendViaSMTP(ctx context.Context, snd *sender, msg *Message) error {
 	}
 	m.SetBody(contentType, msg.Body)
 
-	if msg.ReplyTo != "" {
-		m.SetHeader("Reply-To", msg.ReplyTo)
+	if r.replyTo != "" {
+		m.SetHeader("Reply-To", r.replyTo)
 	}
-	if len(msg.Cc) > 0 {
-		m.SetHeader("Cc", msg.Cc...)
+	if len(r.cc) > 0 {
+		m.SetHeader("Cc", r.cc...)
 	}
 
 	for _, att := range msg.Attachments {
-		if err := attachBytes(m, att.Filename, att.Data); err != nil {
-			return err
-		}
+		attach(m, att)
 	}
-	return snd.smtp.send(ctx, m)
+	return server.send(ctx, m)
 }
 
-func sendViaSES(ctx context.Context, snd *sender, msg *Message) error {
-	req := &ses.EmailRequest{
-		From:    sesFrom(snd.cfg, msg),
-		To:      []string{msg.To},
-		Subject: msg.Subject,
+// attach writes the part headers itself: gomail puts a file name into them as it is.
+func attach(m *gomail.Message, att Attachment) {
+	name := filepath.Base(att.Filename)
+	mediaType, params, err := mime.ParseMediaType(mime.TypeByExtension(filepath.Ext(name)))
+	if err != nil {
+		mediaType, params = "application/octet-stream", map[string]string{}
 	}
-	if msg.IsHTML {
-		req.BodyHTML = msg.Body
-	} else {
-		req.BodyText = msg.Body
-	}
-	if len(msg.Cc) > 0 {
-		req.CC = msg.Cc
-	}
-	if msg.ReplyTo != "" {
-		req.ReplyTo = []string{msg.ReplyTo}
-	}
-	for _, att := range msg.Attachments {
-		req.Attachments = append(req.Attachments, ses.EmailAttachment{
-			Filename: att.Filename,
-			Data:     att.Data,
-		})
-	}
-	_, err := ses.SendEmailWith(ctx, snd.ses, req)
-	return err
-}
-
-// fromName resolves the display name: Message.FromName wins over
-// <prefix>.send_from_name. Empty means a bare address in the From header.
-func fromName(cfg *config, msg *Message) string {
-	if name := sanitizeName(msg.FromName); name != "" {
-		return name
-	}
-	return cfg.SendFromName
-}
-
-// sesFrom builds the SES FromEmailAddress; net/mail RFC 2047-encodes
-// non-ASCII names as SES requires.
-func sesFrom(cfg *config, msg *Message) string {
-	name := fromName(cfg, msg)
-	if name == "" {
-		return cfg.SendFrom
-	}
-	return (&netmail.Address{Name: name, Address: cfg.SendFrom}).String()
-}
-
-// sanitizeName strips CR/LF to prevent header injection.
-func sanitizeName(name string) string {
-	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(name))
-}
-
-func attachBytes(m *gomail.Message, filename string, data []byte) error {
-	if filename == "" {
-		return fmt.Errorf("attachment filename cannot be empty")
-	}
-	if len(data) == 0 {
-		return fmt.Errorf("attachment data cannot be empty")
-	}
-	m.Attach(filename, gomail.SetCopyFunc(func(w io.Writer) error {
-		_, err := w.Write(data)
+	params["name"] = name
+	m.Attach(name, gomail.SetHeader(map[string][]string{
+		"Content-Type":        {mime.FormatMediaType(mediaType, params)},
+		"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": name})},
+	}), gomail.SetCopyFunc(func(w io.Writer) error {
+		_, err := w.Write(att.Data)
 		return err
 	}))
-	return nil
 }

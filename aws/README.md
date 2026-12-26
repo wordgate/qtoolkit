@@ -14,7 +14,6 @@ AWS services integration for WordGate qtoolkit with automatic configuration load
 ## 子模块
 
 - **s3/** - S3 文件存储
-- **ses/** - Simple Email Service (邮件服务)
 - **sqs/** - Simple Queue Service (消息队列)
 - **ec2/** - EC2 实例管理
 
@@ -35,11 +34,6 @@ aws:
     bucket: "my-bucket"
     url_prefix: "https://my-bucket.s3.us-west-2.amazonaws.com"
     # region: "us-west-2"  # 可选：覆盖全局区域
-
-  # SES 配置
-  ses:
-    default_from: "noreply@example.com"
-    # region: "us-east-1"  # 可选：覆盖全局区域
 
   # SQS 配置
   sqs:
@@ -85,26 +79,6 @@ func main() {
         panic(err)
     }
     fmt.Println("Uploaded:", url)
-}
-```
-
-### SES 邮件发送
-
-```go
-import (
-    "github.com/wordgate/qtoolkit/aws/ses"
-)
-
-func main() {
-    // 发送邮件（配置自动加载）
-    resp := ses.SendEmail(ses.EmailRequest{
-        To:       []string{"user@example.com"},
-        Subject:  "Welcome!",
-        BodyHTML: "<h1>Hello!</h1>",
-    })
-    if resp.Success {
-        fmt.Println("Sent:", resp.MessageID)
-    }
 }
 ```
 
@@ -222,6 +196,5 @@ go mod tidy
 
 ### ✅ 已实现的模块
 - **aws/s3** - S3 文件存储（包含 presign 功能）
-- **aws/ses** - SES 邮件服务
 - **aws/sqs** - SQS 队列服务
 - **aws/ec2** - EC2 实例管理

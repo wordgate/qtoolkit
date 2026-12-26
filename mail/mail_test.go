@@ -1,785 +1,481 @@
 package mail
 
 import (
-	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	netmail "net/mail"
-	"os"
-	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
 
-// resetMailer clears the sender registry. Kept as a local alias so existing
-// tests compile with minimal churn.
-func resetMailer() {
-	ResetForTest()
-}
+var providers = []string{"smtp", "ses"}
 
-func TestSendTextEmail(t *testing.T) {
-	// 配置
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	// 测试纯文本邮件（不实际发送）
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Test Subject",
-		Body:    "Test body content",
+// setup configures mail.* against a fresh sender registry.
+func setup(keys map[string]any) {
+	resetForTest()
+	for _, k := range []string{"provider", "send_from", "send_from_name", "smtp_host", "smtp_port",
+		"username", "password", "region", "access_key", "secret_key"} {
+		viper.Set("mail."+k, "")
 	}
-
-	// 验证消息结构
-	if msg.To == "" {
-		t.Error("To field should not be empty")
-	}
-	if msg.Subject == "" {
-		t.Error("Subject field should not be empty")
-	}
-	if msg.IsHTML {
-		t.Error("IsHTML should be false for text email")
+	for k, v := range keys {
+		viper.Set("mail."+k, v)
 	}
 }
 
-func TestSendHtmlEmail(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "HTML Email",
-		Body:    "<h1>Hello</h1><p>This is HTML</p>",
-		IsHTML:  true,
-	}
-
-	if !msg.IsHTML {
-		t.Error("IsHTML should be true for HTML email")
-	}
+// wire is one mail as the far end got it.
+type wire struct {
+	from, subject string
+	to, cc, reply []string // header values, or what SES was given
+	rcpt          []string // SMTP only
+	files         map[string]string
 }
 
-func TestSendWithReplyTo(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Test",
-		Body:    "Test",
-		ReplyTo: "noreply@example.com",
-	}
-
-	if msg.ReplyTo != "noreply@example.com" {
-		t.Errorf("Expected ReplyTo to be 'noreply@example.com', got '%s'", msg.ReplyTo)
-	}
-}
-
-func TestSendWithCc(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Test",
-		Body:    "Test",
-		Cc:      []string{"cc1@example.com", "cc2@example.com"},
-	}
-
-	if len(msg.Cc) != 2 {
-		t.Errorf("Expected 2 Cc recipients, got %d", len(msg.Cc))
-	}
-}
-
-func TestSendWithAttachments(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	// 创建测试数据
-	csvData := []byte("Name,Age\nJohn,30\nJane,25")
-	pdfData := []byte("Fake PDF content")
-
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Report with Attachments",
-		Body:    "<h1>Monthly Report</h1>",
-		IsHTML:  true,
-		Attachments: []Attachment{
-			{Filename: "data.csv", Data: csvData},
-			{Filename: "report.pdf", Data: pdfData},
-		},
-	}
-
-	if len(msg.Attachments) != 2 {
-		t.Errorf("Expected 2 attachments, got %d", len(msg.Attachments))
-	}
-
-	if msg.Attachments[0].Filename != "data.csv" {
-		t.Errorf("Expected first attachment to be 'data.csv', got '%s'", msg.Attachments[0].Filename)
-	}
-}
-
-func TestSendValidation(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	// 测试缺少 To
-	err := Send(context.Background(), &Message{
-		Subject: "Test",
-		Body:    "Test",
-	})
-	if err == nil {
-		t.Error("Send should return error when To is missing")
-	}
-
-	// 测试缺少 Subject
-	err = Send(context.Background(), &Message{
-		To:   "recipient@example.com",
-		Body: "Test",
-	})
-	if err == nil {
-		t.Error("Send should return error when Subject is missing")
-	}
-}
-
-func TestAttachBytesValidation(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	// 测试空文件名
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Test",
-		Body:    "Test",
-		Attachments: []Attachment{
-			{Filename: "", Data: []byte("data")},
-		},
-	}
-
-	err := Send(context.Background(), msg)
-	if err == nil {
-		t.Error("Send should return error for empty attachment filename")
-	}
-
-	// 测试空数据
-	msg = &Message{
-		To:      "recipient@example.com",
-		Subject: "Test",
-		Body:    "Test",
-		Attachments: []Attachment{
-			{Filename: "test.txt", Data: []byte{}},
-		},
-	}
-
-	err = Send(context.Background(), msg)
-	if err == nil {
-		t.Error("Send should return error for empty attachment data")
-	}
-}
-
-func TestCompleteEmailWithAllFeatures(t *testing.T) {
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-	resetMailer()
-
-	// 创建临时文件数据
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.txt")
-	fileData := []byte("Test file content")
-	if err := os.WriteFile(testFile, fileData, 0644); err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-
-	// 读取文件数据
-	data, err := os.ReadFile(testFile)
-	if err != nil {
-		t.Fatalf("Failed to read test file: %v", err)
-	}
-
-	// 完整功能测试
-	msg := &Message{
-		To:      "recipient@example.com",
-		Subject: "Complete Test Email",
-		Body:    "<h1>Test</h1><p>This email has all features</p>",
-		IsHTML:  true,
-		ReplyTo: "noreply@example.com",
-		Cc:      []string{"cc@example.com"},
-		Attachments: []Attachment{
-			{Filename: "test.txt", Data: data},
-			{Filename: "inline.csv", Data: []byte("a,b\n1,2")},
-		},
-	}
-
-	// 验证所有字段
-	if msg.To != "recipient@example.com" {
-		t.Error("To field mismatch")
-	}
-	if !msg.IsHTML {
-		t.Error("IsHTML should be true")
-	}
-	if msg.ReplyTo != "noreply@example.com" {
-		t.Error("ReplyTo field mismatch")
-	}
-	if len(msg.Cc) != 1 {
-		t.Error("Cc count mismatch")
-	}
-	if len(msg.Attachments) != 2 {
-		t.Error("Attachments count mismatch")
-	}
-}
-
-func TestMailerInitialization(t *testing.T) {
-	resetMailer()
-	viper.Set("mail.provider", "") // defensive reset; no dependency on prior tests
-	viper.Set("mail.send_from", "init@example.com")
-	viper.Set("mail.username", "init@example.com")
-	viper.Set("mail.password", "initpass")
-	viper.Set("mail.smtp_host", "smtp.init.com")
-	viper.Set("mail.smtp_port", 465)
-
-	snd1, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolveSender returned error: %v", err)
-	}
-	if snd1.smtp == nil {
-		t.Fatal("SMTP dialer should be initialized")
-	}
-	if snd1.cfg.SendFrom != "init@example.com" {
-		t.Errorf("expected from 'init@example.com', got %q", snd1.cfg.SendFrom)
-	}
-
-	// Second resolve must return the cached *sender.
-	snd2, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolveSender returned error: %v", err)
-	}
-	if snd2 != snd1 {
-		t.Error("resolveSender should return cached sender (one *sender per prefix)")
-	}
-}
-
-func TestSendProviderConfig(t *testing.T) {
-	resetMailer()
-	viper.Set("mail.provider", "ses")
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.region", "us-east-1")
-	viper.Set("mail.access_key", "AKIA_TEST")
-	viper.Set("mail.secret_key", "secret_test")
-
-	snd, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolveSender returned error: %v", err)
-	}
-	if snd.cfg.Provider != "ses" {
-		t.Errorf("expected provider 'ses', got %q", snd.cfg.Provider)
-	}
-	if snd.cfg.SendFrom != "test@example.com" {
-		t.Errorf("expected from 'test@example.com', got %q", snd.cfg.SendFrom)
-	}
-	if snd.smtp != nil {
-		t.Error("SMTP dialer should be nil when provider is 'ses'")
-	}
-	if snd.ses == nil {
-		t.Error("SES client should be non-nil when provider is 'ses'")
-	}
-}
-
-func TestSendProviderDefaultSMTP(t *testing.T) {
-	resetMailer()
-	viper.Set("mail.provider", "")
-	viper.Set("mail.send_from", "test@example.com")
-	viper.Set("mail.username", "test@example.com")
-	viper.Set("mail.password", "testpass")
-	viper.Set("mail.smtp_host", "smtp.example.com")
-	viper.Set("mail.smtp_port", 587)
-
-	snd, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolveSender returned error: %v", err)
-	}
-	if snd.cfg.Provider != "smtp" {
-		t.Errorf("expected provider to default to 'smtp', got %q", snd.cfg.Provider)
-	}
-	if snd.smtp == nil {
-		t.Error("SMTP dialer should be initialized for SMTP provider")
-	}
-	if snd.ses != nil {
-		t.Error("SES client should be nil for SMTP provider")
-	}
-}
-
-func TestConfig_PrefixIsolation(t *testing.T) {
-	resetMailer()
-	// Explicit provider resets — viper keys persist across tests, and a prior
-	// test may have set mail.provider to "ses". Set both to empty so loadConfig
-	// defaults to "smtp".
-	viper.Set("mail.provider", "")
-	viper.Set("edm.provider", "")
-
-	viper.Set("mail.send_from", "tx@example.com")
-	viper.Set("mail.username", "tx_user")
-	viper.Set("mail.password", "tx_pass")
-	viper.Set("mail.smtp_host", "smtp.tx.com")
-	viper.Set("mail.smtp_port", 465)
-
-	viper.Set("edm.send_from", "edm@example.com")
-	viper.Set("edm.username", "edm_user")
-	viper.Set("edm.password", "edm_pass")
-	viper.Set("edm.smtp_host", "smtp.edm.com")
-	viper.Set("edm.smtp_port", 587)
-
-	txSnd, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolve mail: %v", err)
-	}
-	edmSnd, err := resolveSender("edm")
-	if err != nil {
-		t.Fatalf("resolve edm: %v", err)
-	}
-
-	if txSnd == edmSnd {
-		t.Fatal("mail and edm must resolve to distinct *sender instances")
-	}
-	if txSnd.cfg.SMTPHost != "smtp.tx.com" {
-		t.Errorf("mail host = %q, want smtp.tx.com", txSnd.cfg.SMTPHost)
-	}
-	if edmSnd.cfg.SMTPHost != "smtp.edm.com" {
-		t.Errorf("edm host = %q, want smtp.edm.com", edmSnd.cfg.SMTPHost)
-	}
-	if txSnd.smtp == edmSnd.smtp {
-		t.Error("mail and edm must have distinct servers")
-	}
-}
-
-func TestConfig_EmptyPrefix(t *testing.T) {
-	resetMailer()
-	err := Config("").Send(context.Background(), &Message{
-		To:      "user@example.com",
-		Subject: "test",
-		Body:    "test",
-	})
-	if !errors.Is(err, ErrEmptyPrefix) {
-		t.Errorf("expected ErrEmptyPrefix, got %v", err)
-	}
-}
-
-func TestConfig_MissingSendFrom(t *testing.T) {
-	resetMailer()
-	// ghost prefix has no config at all
-	err := Config("ghost").Send(context.Background(), &Message{
-		To:      "user@example.com",
-		Subject: "test",
-		Body:    "test",
-	})
-	if !errors.Is(err, ErrMissingConfig) {
-		t.Errorf("expected ErrMissingConfig, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "send_from") {
-		t.Errorf("error should name missing field send_from, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "ghost") {
-		t.Errorf("error should name prefix 'ghost', got %v", err)
-	}
-}
-
-func TestConfig_MissingSMTPHost(t *testing.T) {
-	resetMailer()
-	viper.Set("partial.send_from", "p@example.com")
-	// intentionally omit smtp_host/username/password/smtp_port
-	err := Config("partial").Send(context.Background(), &Message{
-		To:      "user@example.com",
-		Subject: "test",
-		Body:    "test",
-	})
-	if !errors.Is(err, ErrMissingConfig) {
-		t.Errorf("expected ErrMissingConfig, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "smtp_host") {
-		t.Errorf("error should name missing field smtp_host, got %v", err)
-	}
-}
-
-func TestConfig_SESMissingRegion(t *testing.T) {
-	resetMailer()
-	viper.Set("ses_bad.provider", "ses")
-	viper.Set("ses_bad.send_from", "x@example.com")
-	// intentionally omit region / access_key / secret_key
-	err := Config("ses_bad").Send(context.Background(), &Message{
-		To:      "user@example.com",
-		Subject: "test",
-		Body:    "test",
-	})
-	if !errors.Is(err, ErrMissingConfig) {
-		t.Fatalf("expected ErrMissingConfig, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "region") {
-		t.Errorf("error should name missing field region, got %v", err)
-	}
-}
-
-func TestConfig_UnknownProvider(t *testing.T) {
-	resetMailer()
-	viper.Set("weird.provider", "pigeon")
-	viper.Set("weird.send_from", "p@example.com")
-	err := Config("weird").Send(context.Background(), &Message{
-		To:      "user@example.com",
-		Subject: "test",
-		Body:    "test",
-	})
-	if !errors.Is(err, ErrMissingConfig) {
-		t.Errorf("expected ErrMissingConfig for unknown provider, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "pigeon") {
-		t.Errorf("error should name the unknown provider, got %v", err)
-	}
-}
-
-func TestConfig_LazyInit(t *testing.T) {
-	resetMailer()
-	// Create a Sender handle without triggering resolveSender.
-	_ = Config("edm")
-	// Registry must still be empty.
-	if senderFor("edm") != nil {
-		t.Error("Config(prefix) must not populate the registry before Send()")
-	}
-}
-
-func TestSend_EquivalentToConfigMail(t *testing.T) {
-	resetMailer()
-	viper.Set("mail.provider", "") // defensive: prior tests may have set "ses"
-	viper.Set("mail.send_from", "a@example.com")
-	viper.Set("mail.username", "a")
-	viper.Set("mail.password", "b")
-	// Loopback + reserved port: connect refuses immediately (ECONNREFUSED), no DNS,
-	// no hang on hostile/captive networks. Send's dial will fail fast; we only
-	// assert that the registry was populated before the dial was attempted.
-	viper.Set("mail.smtp_host", "127.0.0.1")
-	viper.Set("mail.smtp_port", 1)
-
-	// Send must trigger resolveSender("mail"). The dial error is expected.
-	_ = Send(context.Background(), &Message{
-		To:      "u@example.com",
-		Subject: "s",
-		Body:    "b",
-	})
-
-	direct := senderFor("mail")
-	if direct == nil {
-		t.Fatal("package-level Send should have resolved the 'mail' sender")
-	}
-
-	// Config("mail") must produce a handle whose Send targets the same *sender.
-	viaConfig, err := resolveSender("mail")
-	if err != nil {
-		t.Fatalf("resolveSender: %v", err)
-	}
-	if viaConfig != direct {
-		t.Error("Send(msg) and Config(\"mail\").Send(msg) must share the same *sender")
-	}
-}
-
-func TestConfig_SESMultiIdentity(t *testing.T) {
-	resetMailer()
-
-	viper.Set("ses_a.provider", "ses")
-	viper.Set("ses_a.send_from", "a@example.com")
-	viper.Set("ses_a.region", "us-east-1")
-	viper.Set("ses_a.access_key", "AKIA_A")
-	viper.Set("ses_a.secret_key", "secret_a")
-
-	viper.Set("ses_b.provider", "ses")
-	viper.Set("ses_b.send_from", "b@example.com")
-	viper.Set("ses_b.region", "eu-west-1")
-	viper.Set("ses_b.access_key", "AKIA_B")
-	viper.Set("ses_b.secret_key", "secret_b")
-
-	a, err := resolveSender("ses_a")
-	if err != nil {
-		t.Fatalf("resolve ses_a: %v", err)
-	}
-	b, err := resolveSender("ses_b")
-	if err != nil {
-		t.Fatalf("resolve ses_b: %v", err)
-	}
-
-	if a.ses == nil || b.ses == nil {
-		t.Fatal("both SES senders must have non-nil clients")
-	}
-	if a.ses == b.ses {
-		t.Error("each SES prefix must own its own *sesv2.Client")
-	}
-	if a.ses.Options().Region != "us-east-1" {
-		t.Errorf("ses_a region = %q, want us-east-1", a.ses.Options().Region)
-	}
-	if b.ses.Options().Region != "eu-west-1" {
-		t.Errorf("ses_b region = %q, want eu-west-1", b.ses.Options().Region)
-	}
-}
-
-// captureSMTP starts a minimal in-process SMTP server on 127.0.0.1:<random>.
-// It advertises no extensions (no STARTTLS, no AUTH), so gomail sends plain,
-// unauthenticated mail. It accepts exactly one connection, captures the DATA
-// bytes, and delivers them on the returned channel when the session ends.
-func captureSMTP(t *testing.T) (host string, port int, body <-chan string) {
+// fakes starts a far end for the provider and configures mail.* for it. got returns
+// the one mail that arrived.
+func fakes(t *testing.T, provider string, keys map[string]any) (got func() wire) {
 	t.Helper()
+	all := map[string]any{"send_from": "from@example.com"}
+	if provider == "smtp" {
+		port, seen := fakeSMTP{}.start(t)
+		all["smtp_host"], all["smtp_port"] = "127.0.0.1", port
+		got = func() wire { return parseSMTP(t, <-seen) }
+	} else {
+		bodies := make(chan []byte, 1)
+		fakeSES(t, all, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			bodies <- b
+			_, _ = w.Write([]byte(`{"MessageId":"1"}`))
+		})
+		got = func() wire { return parseSES(t, <-bodies) }
+	}
+	for k, v := range keys {
+		all[k] = v
+	}
+	setup(all)
+	return got
+}
+
+// fakeSES points the SDK at a server of this test and adds the SES keys to keys.
+func fakeSES(t *testing.T, keys map[string]any, handle http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(handle)
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL_SESV2", srv.URL)
+	keys["provider"], keys["region"], keys["access_key"], keys["secret_key"] = "ses", "us-east-1", "AKIA_TEST", "secret"
+}
+
+func parseSES(t *testing.T, body []byte) wire {
+	t.Helper()
+	var in struct {
+		FromEmailAddress string
+		Destination      struct{ ToAddresses, CcAddresses []string }
+		ReplyToAddresses []string
+		Content          struct {
+			Simple struct {
+				Subject     struct{ Data string }
+				Attachments []struct{ FileName, RawContent string }
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		t.Fatal(err)
+	}
+	w := wire{from: in.FromEmailAddress, subject: in.Content.Simple.Subject.Data, to: in.Destination.ToAddresses,
+		cc: in.Destination.CcAddresses, reply: in.ReplyToAddresses, files: map[string]string{}}
+	for _, a := range in.Content.Simple.Attachments {
+		data, _ := base64.StdEncoding.DecodeString(a.RawContent)
+		w.files[a.FileName] = string(data)
+	}
+	return w
+}
+
+func parseSMTP(t *testing.T, s session) wire {
+	t.Helper()
+	w := wire{files: map[string]string{}}
+	envelope, rest, ok := strings.Cut(s.lines, "\nDATA\n")
+	if !ok {
+		t.Fatalf("no message in %q", s.lines)
+	}
+	for _, line := range strings.Split(envelope, "\n") {
+		if a, ok := strings.CutPrefix(line, "RCPT TO:<"); ok {
+			w.rcpt = append(w.rcpt, strings.TrimSuffix(a, ">"))
+		}
+	}
+	data, _, _ := strings.Cut(rest, "\n.\n")
+	m, err := netmail.ReadMessage(strings.NewReader(data + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Header.Get("Bcc") != "" || m.Header.Get("X-Evil") != "" {
+		t.Errorf("an added header: %v", m.Header)
+	}
+	list := func(k string) []string {
+		if v := m.Header.Get(k); v != "" {
+			addrs, err := netmail.ParseAddressList(v)
+			if err != nil {
+				t.Fatalf("%s %q: %v", k, v, err)
+			}
+			var out []string
+			for _, a := range addrs {
+				if !ascii(v) {
+					t.Errorf("%s is not ASCII: %q", k, v)
+				}
+				out = append(out, a.String())
+			}
+			return out
+		}
+		return nil
+	}
+	if from := list("From"); len(from) == 1 {
+		w.from = from[0]
+	}
+	w.to, w.cc, w.reply = list("To"), list("Cc"), list("Reply-To")
+	w.subject, err = new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/mixed" {
+		return w
+	}
+	parts := multipart.NewReader(m.Body, params["boundary"])
+	for {
+		p, err := parts.NextPart()
+		if err == io.EOF {
+			return w
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Header.Get("Content-Disposition") == "" {
+			continue
+		}
+		disp, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+		if err != nil || disp != "attachment" {
+			t.Fatalf("%q: %v", p.Header.Get("Content-Disposition"), err)
+		}
+		if _, _, err := mime.ParseMediaType(p.Header.Get("Content-Type")); err != nil {
+			t.Errorf("%q: %v", p.Header.Get("Content-Type"), err)
+		}
+		if p.Header.Get("X-Evil") != "" {
+			t.Errorf("an added header: %v", p.Header)
+		}
+		body, _ := io.ReadAll(base64.NewDecoder(base64.StdEncoding, p))
+		w.files[params["filename"]] = string(body)
+	}
+}
+
+func ascii(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > 127 })
+}
+
+// same compares address strings by name and address, not by how they are written.
+func same(t *testing.T, field string, got []string, want ...netmail.Address) {
+	t.Helper()
+	var parsed []netmail.Address
+	for _, s := range got {
+		a, err := netmail.ParseAddress(s)
+		if err != nil {
+			t.Errorf("%s %q: %v", field, s, err)
+			return
+		}
+		if !ascii(s) {
+			t.Errorf("%s is not ASCII: %q", field, s)
+		}
+		parsed = append(parsed, *a)
+	}
+	if !slices.Equal(parsed, want) {
+		t.Errorf("%s: got %v, want %v", field, parsed, want)
+	}
+}
+
+func send(t *testing.T, msg *Message) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := Send(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSend_DisplayNames(t *testing.T) {
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			got := fakes(t, provider, nil)
+			send(t, &Message{
+				To:       `"小林, Jr." <a@example.com>`,
+				Cc:       []string{"Zoë Müller <b@example.com>", "c@example.com"},
+				ReplyTo:  "客户服务 <help@example.com>",
+				FromName: "开途",
+				Subject:  "s", Body: "b",
+			})
+			w := got()
+			same(t, "From", []string{w.from}, netmail.Address{Name: "开途", Address: "from@example.com"})
+			same(t, "To", w.to, netmail.Address{Name: "小林, Jr.", Address: "a@example.com"})
+			same(t, "Cc", w.cc, netmail.Address{Name: "Zoë Müller", Address: "b@example.com"}, netmail.Address{Address: "c@example.com"})
+			same(t, "Reply-To", w.reply, netmail.Address{Name: "客户服务", Address: "help@example.com"})
+			if want := []string{"a@example.com", "b@example.com", "c@example.com"}; provider == "smtp" && !slices.Equal(w.rcpt, want) {
+				t.Errorf("RCPT %v", w.rcpt)
+			}
+		})
+	}
+}
+
+// send_from may carry a name of its own; send_from_name and Message.FromName win over it.
+func TestSend_From(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sendFrom, sendFromName, fromName, want string
+	}{
+		"bare":                  {"from@example.com", "", "", ""},
+		"name in send_from":     {"Joshua in Kaitu <from@example.com>", "", "", "Joshua in Kaitu"},
+		"encoded in send_from":  {"=?UTF-8?B?5byA6YCU?= <from@example.com>", "", "", "开途"},
+		"non-ASCII send_from":   {"开途 <from@example.com>", "", "", "开途"},
+		"send_from_name wins":   {"Joshua <from@example.com>", "ANC 会议", "", "ANC 会议"},
+		"Message.FromName wins": {"Joshua <from@example.com>", "ANC", "小林", "小林"},
+		"CR LF in a name":       {"from@example.com", "", "a\r\nBcc: x@evil.com", "a\r\nBcc: x@evil.com"},
+	} {
+		for _, provider := range providers {
+			t.Run(name+" "+provider, func(t *testing.T) {
+				got := fakes(t, provider, map[string]any{"send_from": tc.sendFrom, "send_from_name": tc.sendFromName})
+				send(t, &Message{To: "a@example.com", FromName: tc.fromName, Subject: "s", Body: "b"})
+				w := got()
+				if strings.ContainsAny(w.from, "\r\n") {
+					t.Errorf("From %q", w.from)
+				}
+				same(t, "From", []string{w.from}, netmail.Address{Name: tc.want, Address: "from@example.com"})
+			})
+		}
+	}
+}
+
+func TestCheck_SendFrom(t *testing.T) {
+	for _, from := range []string{"nobody", "a@example.com, b@example.com", "用户@example.com", "a@example.com\r\n"} {
+		setup(map[string]any{"send_from": from, "smtp_host": "127.0.0.1", "smtp_port": 1})
+		err := Config("mail").Check()
+		if !errors.Is(err, ErrMissingConfig) || !strings.Contains(err.Error(), "send_from") {
+			t.Errorf("%q: got %v", from, err)
+		}
+	}
+}
+
+// A message that cannot be sent as written is refused before anything connects.
+func TestSend_RefusedBeforeConnecting(t *testing.T) {
+	bad := map[string]string{
+		"CR LF after":      "a@example.com\r\nBcc: x@evil.com",
+		"CR LF in a name":  "\"a\r\n b\" <a@example.com>",
+		"CR LF in comment": "a@example.com (x\r\n y)",
+		"LF":               "a@example.com\n",
+		"unparsable":       "not an address",
+		"list":             "a@example.com, b@example.com",
+		"non-ASCII":        "用户@example.com",
+	}
+	msgs := map[string]*Message{}
+	for name, addr := range bad {
+		msgs["To "+name] = &Message{To: addr, Subject: "s", Body: "b"}
+		msgs["Cc "+name] = &Message{To: "a@example.com", Cc: []string{addr}, Subject: "s", Body: "b"}
+		msgs["Reply-To "+name] = &Message{To: "a@example.com", ReplyTo: addr, Subject: "s", Body: "b"}
+	}
+	msgs["Cc empty"] = &Message{To: "a@example.com", Cc: []string{""}, Subject: "s", Body: "b"}
+	for name, file := range map[string]string{"CR LF": "a\r\nX-Evil: 1.txt", "NUL": "a\x00.txt", "tab": "a\tb.txt", "DEL": "a\x7f"} {
+		msgs["attachment "+name] = &Message{To: "a@example.com", Subject: "s", Body: "b", Attachments: []Attachment{{file, []byte("x")}}}
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	ch := make(chan string, 1)
-
+	defer ln.Close()
+	var connected atomic.Bool
 	go func() {
-		var raw strings.Builder
-		defer func() { ch <- raw.String() }()
-
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-
-		r := bufio.NewReader(conn)
-		write := func(s string) { _, _ = fmt.Fprint(conn, s) }
-		write("220 localhost test ready\r\n")
-
-		inData := false
 		for {
-			line, err := r.ReadString('\n')
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			if inData {
-				if strings.TrimRight(line, "\r\n") == "." {
-					write("250 2.0.0 OK\r\n")
-					inData = false
-					continue
-				}
-				raw.WriteString(line)
-				continue
-			}
-			cmd := strings.ToUpper(strings.TrimSpace(line))
-			switch {
-			case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
-				write("250 localhost\r\n")
-			case strings.HasPrefix(cmd, "MAIL FROM"), strings.HasPrefix(cmd, "RCPT TO"):
-				write("250 2.1.0 OK\r\n")
-			case cmd == "DATA":
-				write("354 End data with <CRLF>.<CRLF>\r\n")
-				inData = true
-			case cmd == "QUIT":
-				write("221 2.0.0 bye\r\n")
-				return
-			case cmd == "RSET", cmd == "NOOP":
-				write("250 2.0.0 OK\r\n")
-			default:
-				write("502 5.5.1 not implemented\r\n")
-			}
+			connected.Store(true)
+			_ = c.Close()
 		}
 	}()
+	ses := map[string]any{"send_from": "from@example.com"}
+	fakeSES(t, ses, func(w http.ResponseWriter, _ *http.Request) {
+		connected.Store(true)
+		_, _ = w.Write([]byte(`{"MessageId":"1"}`))
+	})
 
-	addrHost, portStr, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		t.Fatalf("split host/port: %v", err)
-	}
-	p, err := strconv.Atoi(portStr)
-	if err != nil {
-		t.Fatalf("parse port: %v", err)
-	}
-
-	return addrHost, p, ch
-}
-
-// TestSMTP_SubjectRFC2047Encoding proves gomail emits an RFC 2047 encoded
-// Subject header (=?UTF-8?...?=) when the Message.Subject contains non-ASCII
-// characters. This is the root-cause fix for the k2app Chinese-subject
-// mojibake incident: gomail applies Q-encoding via mime.QEncoding in its
-// default configuration, while hand-rolled net/smtp did not.
-func TestSMTP_SubjectRFC2047Encoding(t *testing.T) {
-	host, port, bodyCh := captureSMTP(t)
-
-	resetMailer()
-	viper.Set("mail.provider", "")
-	viper.Set("mail.send_from", "from@example.com")
-	viper.Set("mail.username", "u")
-	viper.Set("mail.password", "p")
-	viper.Set("mail.smtp_host", host)
-	viper.Set("mail.smtp_port", port)
-
-	if err := Send(context.Background(), &Message{
-		To:      "rcpt@example.com",
-		Subject: "五月中文主题测试",
-		Body:    "hello",
-	}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-
-	body := <-bodyCh
-	if !strings.Contains(body, "Subject: =?UTF-8?") {
-		t.Errorf("Subject must be RFC 2047 encoded (=?UTF-8?...?=); raw DATA was:\n%s", body)
-	}
-	if strings.Contains(body, "五月中文主题测试") {
-		t.Errorf("raw UTF-8 Chinese must NOT appear in Subject (would mojibake on GBK clients); raw DATA was:\n%s", body)
+	for provider, keys := range map[string]map[string]any{
+		"smtp": {"send_from": "from@example.com", "smtp_host": "127.0.0.1", "smtp_port": ln.Addr().(*net.TCPAddr).Port},
+		"ses":  ses,
+	} {
+		for name, msg := range msgs {
+			t.Run(provider+" "+name, func(t *testing.T) {
+				setup(keys)
+				connected.Store(false)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				err := Send(ctx, msg)
+				if err == nil {
+					t.Error("no error")
+				}
+				if provider == "smtp" {
+					time.Sleep(10 * time.Millisecond) // for Accept to see a connection that was made
+				}
+				if connected.Load() {
+					t.Errorf("connected: %v", err)
+				}
+			})
+		}
 	}
 }
 
-var fromNameCases = []struct {
-	lang string
-	name string
-}{
-	{"zh-Hans", "四合会议"},
-	{"zh-Hant", "四合會議"},
-	{"en", "ANC Meetings"},
-}
-
-func configureCaptureSMTP(t *testing.T, fromName string) <-chan string {
-	t.Helper()
-	host, port, bodyCh := captureSMTP(t)
-	resetMailer()
-	viper.Set("mail.provider", "")
-	viper.Set("mail.send_from", "from@example.com")
-	viper.Set("mail.send_from_name", fromName)
-	viper.Set("mail.username", "u")
-	viper.Set("mail.password", "p")
-	viper.Set("mail.smtp_host", host)
-	viper.Set("mail.smtp_port", port)
-	t.Cleanup(func() { viper.Set("mail.send_from_name", "") })
-	return bodyCh
-}
-
-func parseFromHeader(t *testing.T, raw string) (*netmail.Address, netmail.Header) {
-	t.Helper()
-	m, err := netmail.ReadMessage(strings.NewReader(raw))
-	if err != nil {
-		t.Fatalf("ReadMessage: %v\n%s", err, raw)
+func TestSend_Attachments(t *testing.T) {
+	files := map[string]string{
+		`report "q1".csv`:            "a,b",
+		"报表 2026.pdf":                "pdf",
+		`x"; filename="evil.exe`:     "x",
+		"no extension":               "y",
+		"plain.txt":                  "z",
+		"Ünïcode; semi=colon \\.bin": "w",
 	}
-	addr, err := netmail.ParseAddress(m.Header.Get("From"))
-	if err != nil {
-		t.Fatalf("ParseAddress(%q): %v", m.Header.Get("From"), err)
-	}
-	return addr, m.Header
-}
-
-func TestSMTP_FromName_MessageOverridesConfig(t *testing.T) {
-	for _, tc := range fromNameCases {
-		t.Run(tc.lang, func(t *testing.T) {
-			bodyCh := configureCaptureSMTP(t, "Config Name")
-			if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b", FromName: tc.name}); err != nil {
-				t.Fatalf("Send: %v", err)
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			got := fakes(t, provider, nil)
+			msg := &Message{To: "a@example.com", Subject: "s", Body: "b"}
+			for name, data := range files {
+				msg.Attachments = append(msg.Attachments, Attachment{name, []byte(data)})
 			}
-			addr, _ := parseFromHeader(t, <-bodyCh)
-			if addr.Name != tc.name || addr.Address != "from@example.com" {
-				t.Errorf("got %+v, want name=%q addr=from@example.com", addr, tc.name)
+			send(t, msg)
+			w := got()
+			for name, data := range files {
+				if w.files[name] != data {
+					t.Errorf("%q: got %q in %q", name, w.files[name], w.files)
+				}
+			}
+		})
+	}
+}
+
+func TestSend_SubjectAddsNoHeader(t *testing.T) {
+	subject := "报告 \"q1\"\r\nBcc: x@evil.com"
+	for _, provider := range providers {
+		t.Run(provider, func(t *testing.T) {
+			got := fakes(t, provider, nil)
+			send(t, &Message{To: "a@example.com", Subject: subject, Body: "b"})
+			if w := got(); w.subject != subject {
+				t.Errorf("subject %q", w.subject)
 			}
 		})
 	}
 }
 
-func TestSMTP_FromName_ConfigDefault(t *testing.T) {
-	for _, tc := range fromNameCases {
-		t.Run(tc.lang, func(t *testing.T) {
-			bodyCh := configureCaptureSMTP(t, tc.name)
-			if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
-				t.Fatalf("Send: %v", err)
-			}
-			addr, _ := parseFromHeader(t, <-bodyCh)
-			if addr.Name != tc.name || addr.Address != "from@example.com" {
-				t.Errorf("got %+v, want name=%q addr=from@example.com", addr, tc.name)
-			}
-		})
+// Without a deadline in ctx a server that accepts and never answers ends Send at
+// the limit; with one, at the deadline, also a later one.
+func TestSend_TimeLimit(t *testing.T) {
+	defer func(d time.Duration) { sendLimit = d }(sendLimit)
+	for name, tc := range map[string]struct{ limit, deadline, want time.Duration }{
+		"limit":    {200 * time.Millisecond, 0, 200 * time.Millisecond},
+		"deadline": {50 * time.Millisecond, 400 * time.Millisecond, 400 * time.Millisecond},
+	} {
+		for _, provider := range providers {
+			t.Run(name+" "+provider, func(t *testing.T) {
+				sendLimit = tc.limit
+				keys := map[string]any{"send_from": "from@example.com"}
+				if provider == "smtp" {
+					port, _ := fakeSMTP{stallAt: "CONNECT"}.start(t)
+					keys["smtp_host"], keys["smtp_port"] = "127.0.0.1", port
+				} else {
+					release := make(chan struct{})
+					fakeSES(t, keys, func(_ http.ResponseWriter, r *http.Request) {
+						_, _ = io.Copy(io.Discard, r.Body)
+						<-release
+					})
+					t.Cleanup(func() { close(release) }) // before the server's Close, which waits for the handler
+				}
+				setup(keys)
+				ctx := context.Background()
+				if tc.deadline > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+					defer cancel()
+				}
+				start := time.Now()
+				errs := make(chan error, 1)
+				go func() { errs <- Send(ctx, hello) }()
+				select {
+				case err := <-errs:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("got %v", err)
+					}
+					if took := time.Since(start); took < tc.want {
+						t.Errorf("ended after %v, want %v", took, tc.want)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("Send still waits for the server")
+				}
+			})
+		}
 	}
 }
 
-func TestSMTP_FromName_EmptyKeepsBareAddress(t *testing.T) {
-	bodyCh := configureCaptureSMTP(t, "")
-	if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b"}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	_, hdr := parseFromHeader(t, <-bodyCh)
-	if got := hdr.Get("From"); got != "from@example.com" {
-		t.Errorf("From header = %q, want bare from@example.com", got)
-	}
-}
-
-func TestSMTP_FromName_StripsCRLF(t *testing.T) {
-	bodyCh := configureCaptureSMTP(t, "")
-	if err := Send(context.Background(), &Message{To: "rcpt@example.com", Subject: "s", Body: "b",
-		FromName: "Evil\r\nBcc: victim@example.com"}); err != nil {
-		t.Fatalf("Send: %v", err)
-	}
-	addr, hdr := parseFromHeader(t, <-bodyCh)
-	if hdr.Get("Bcc") != "" {
-		t.Errorf("header injection: Bcc=%q", hdr.Get("Bcc"))
-	}
-	if addr.Name != "EvilBcc: victim@example.com" || addr.Address != "from@example.com" {
-		t.Errorf("got %+v", addr)
+func TestSend_Required(t *testing.T) {
+	setup(map[string]any{"send_from": "from@example.com", "smtp_host": "127.0.0.1", "smtp_port": 1})
+	for name, msg := range map[string]*Message{
+		"To":               {Subject: "s"},
+		"Subject":          {To: "a@example.com"},
+		"attachment name":  {To: "a@example.com", Subject: "s", Attachments: []Attachment{{"", []byte("x")}}},
+		"attachment bytes": {To: "a@example.com", Subject: "s", Attachments: []Attachment{{"a.txt", nil}}},
+	} {
+		if err := Send(context.Background(), msg); err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: got %v", name, err)
+		}
 	}
 }
 
-func TestSESFrom(t *testing.T) {
-	for _, tc := range fromNameCases {
-		t.Run(tc.lang, func(t *testing.T) {
-			for _, c := range []struct {
-				cfg *config
-				msg *Message
-			}{
-				{&config{SendFrom: "from@example.com", SendFromName: "Config Name"}, &Message{FromName: tc.name}},
-				{&config{SendFrom: "from@example.com", SendFromName: tc.name}, &Message{}},
-			} {
-				raw := sesFrom(c.cfg, c.msg)
-				addr, err := netmail.ParseAddress(raw)
-				if err != nil {
-					t.Fatalf("ParseAddress(%q): %v", raw, err)
-				}
-				if addr.Name != tc.name || addr.Address != "from@example.com" {
-					t.Errorf("got %+v from %q", addr, raw)
-				}
-				if tc.lang != "en" && !strings.HasPrefix(raw, "=?utf-8?") {
-					t.Errorf("non-ASCII name must be RFC 2047 encoded, got %q", raw)
-				}
-			}
-		})
+func TestConfig_Errors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keys map[string]any
+		want string
+	}{
+		"no send_from":     {nil, "send_from"},
+		"no host":          {map[string]any{"send_from": "a@example.com"}, "smtp_host"},
+		"ses, no region":   {map[string]any{"send_from": "a@example.com", "provider": "ses"}, "region"},
+		"ses, no key":      {map[string]any{"send_from": "a@example.com", "provider": "ses", "region": "r"}, "access_key"},
+		"ses, no secret":   {map[string]any{"send_from": "a@example.com", "provider": "ses", "region": "r", "access_key": "k"}, "secret_key"},
+		"unknown provider": {map[string]any{"send_from": "a@example.com", "provider": "pigeon"}, "pigeon"},
+	} {
+		setup(tc.keys)
+		err := Config("mail").Check()
+		if !errors.Is(err, ErrMissingConfig) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v", name, err)
+		}
 	}
-	if got := sesFrom(&config{SendFrom: "from@example.com"}, &Message{}); got != "from@example.com" {
-		t.Errorf("empty name: got %q, want bare address", got)
-	}
-	if got := sesFrom(&config{SendFrom: "from@example.com"}, &Message{FromName: "\r\n"}); got != "from@example.com" {
-		t.Errorf("CRLF-only name: got %q, want bare address", got)
+}
+
+// Every prefix is a sender of its own, read once.
+func TestConfig_Prefixes(t *testing.T) {
+	setup(map[string]any{"send_from": "tx@example.com", "smtp_host": "tx.example.com", "smtp_port": 465})
+	viper.Set("edm.send_from", "edm@example.com")
+	viper.Set("edm.smtp_host", "edm.example.com")
+	viper.Set("edm.smtp_port", 587)
+	for prefix, host := range map[string]string{"mail": "tx.example.com", "edm": "edm.example.com"} {
+		snd, err := resolveSender(prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, _ := resolveSender(prefix); again != snd || snd.smtp.host != host {
+			t.Errorf("%s: host %q", prefix, snd.smtp.host)
+		}
 	}
 }
