@@ -17,9 +17,11 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +29,9 @@ import (
 )
 
 var testCert tls.Certificate
+
+// resetForTest forgets the senders, so that the next send reads viper again.
+func resetForTest() { registry = sync.Map{} }
 
 // TestMain makes a certificate for 127.0.0.1 and lets this process trust it, so the
 // TLS paths are tested with verification on. Go reads SSL_CERT_FILE on Linux, where
@@ -179,7 +184,7 @@ func (f fakeSMTP) serve(conn net.Conn, s *session) {
 }
 
 func smtpConfig(port int, user, password string) {
-	resetMailer()
+	resetForTest()
 	viper.Set("mail.provider", "")
 	viper.Set("mail.send_from", "from@example.com")
 	viper.Set("mail.smtp_host", "127.0.0.1")
@@ -238,13 +243,12 @@ func TestSMTP_StalledQuitIsSent(t *testing.T) {
 }
 
 func TestSES_ContextIsPassedOn(t *testing.T) {
-	resetMailer()
-	for k, v := range map[string]string{"provider": "ses", "send_from": "a@example.com", "region": "us-east-1", "access_key": "AKIA_A", "secret_key": "s"} {
-		viper.Set("ses_ctx."+k, v)
-	}
+	keys := map[string]any{"send_from": "a@example.com"}
+	fakeSES(t, keys, func(http.ResponseWriter, *http.Request) { t.Error("sent") })
+	setup(keys)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := Config("ses_ctx").Send(ctx, hello); !errors.Is(err, context.Canceled) {
+	if err := Send(ctx, hello); !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v", err)
 	}
 }

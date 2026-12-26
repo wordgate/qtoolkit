@@ -15,7 +15,6 @@ use (
 	./aws/cloudwatch
 	./aws/ec2
 	./aws/s3
-	./aws/ses
 	./aws/sqs
 	./aws/ssm
 	./crud

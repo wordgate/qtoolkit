@@ -8,10 +8,10 @@ mail:
   # Provider: "smtp" (default) or "ses"
   # provider: smtp
 
-  # Sender email address (required)
+  # Sender email address (required). It may carry a name: "Ann <ann@example.com>"
   send_from: YOUR_EMAIL@example.com
 
-  # Optional default display name shown in the From header.
+  # Optional display name in the From header, instead of one in send_from.
   # Any language is fine (encoded per RFC 2047). Message.FromName overrides it per email.
   # send_from_name: ANC Meetings
 
@@ -32,8 +32,8 @@ mail:
 #   smtp_host: smtp.promo.example.com
 #   smtp_port: 465
 
-# Example: SES-backed sender. No cascading fallback to aws.ses.* —
-# each prefix is self-contained.
+# Example: SES-backed sender. Each prefix is self-contained: nothing is taken
+# from aws.*.
 # notify:
 #   provider: ses
 #   send_from: alert@example.com

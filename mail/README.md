@@ -3,8 +3,6 @@
 Sends mail through SMTP or AWS SES. Configuration is read from viper on first use: see `mail_config.yml`.
 
 ```go
-ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-defer cancel()
 err := mail.Send(ctx, &mail.Message{
 	To:      "user@example.com",
 	Subject: "Monthly report",
@@ -18,15 +16,20 @@ err := mail.Send(ctx, &mail.Message{
 })
 ```
 
-Only `To` and `Subject` are required. `FromName` overrides `send_from_name` for one mail; names and subjects in any
-language are encoded.
+Only `To` and `Subject` are required. `To`, `ReplyTo` and each entry of `Cc` are one RFC 5322 address, with or without
+a display name (`小林 <lin@example.com>`); a list in one string, a line break, or an address
+that is not a plain ASCII `user@domain` (a quoted local part, `[192.0.2.1]`) is an error, before anything connects. Names, subjects and attachment names in any language are encoded. An attachment name with a control
+character is an error.
+
+The sender is `send_from`, which may carry a name (`Ann <ann@example.com>`). `send_from_name` overrides that name, and
+`Message.FromName` overrides both for one mail.
 
 ## Time limit
 
-`ctx` bounds the whole session. When it ends, the connection is closed and `Send` returns an error that matches
-`context.DeadlineExceeded` or `context.Canceled`. **Give it a deadline**: without one, a server that stops answering
-keeps `Send` waiting. If the context ends after the server has received the whole message but before it confirms, the
-mail may arrive although `Send` reported an error.
+`ctx` bounds the whole session, over SMTP and SES. When it ends, the connection is closed and `Send` returns an error
+that matches `context.DeadlineExceeded` or `context.Canceled`. A `ctx` without a deadline gets 2 minutes. If the time
+ends after the server has received the whole message but before it confirms, the mail may arrive although `Send`
+reported an error.
 
 ## Check at startup
 
@@ -59,6 +62,11 @@ err := mail.Config("edm").Send(ctx, msg) // reads edm.*
 ```
 
 Errors match `mail.ErrMissingConfig` or `mail.ErrEmptyPrefix`.
+
+## SES
+
+`provider: ses` needs `region` and either `access_key` and `secret_key`, or `use_imds: true` for the credentials of the
+machine. `send_from` must be verified in SES.
 
 ## SMTP
 
