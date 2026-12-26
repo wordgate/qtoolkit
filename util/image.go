@@ -15,7 +15,8 @@ import (
 )
 
 // A few bytes can claim an image of gigabytes. 40 megapixels is above what
-// phone cameras usually produce and takes about 160 MB to hold.
+// most phone photos have. A decoded image of that size and its opaque copy take
+// 320 MB together, a 16 bit one 480 MB.
 const maxPixels = 40_000_000
 
 // ImageToJpeg returns a JPEG of a JPEG, PNG or WebP image of at most 40
