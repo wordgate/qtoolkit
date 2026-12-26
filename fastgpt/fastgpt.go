@@ -229,7 +229,8 @@ func Chat(ctx context.Context, chatID string, parts ...Part) (Result, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("fastgpt: status %d, body: %s", resp.StatusCode, string(respBody))
+		// Not the body: it can echo the question, and errors end up in logs.
+		return Result{}, fmt.Errorf("fastgpt: status %d", resp.StatusCode)
 	}
 
 	var chatResp response

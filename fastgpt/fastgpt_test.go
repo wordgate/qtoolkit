@@ -86,7 +86,7 @@ func TestChat_ServerError(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte("internal error"))
+		w.Write([]byte("internal error: SECRET"))
 	}))
 	defer server.Close()
 
@@ -98,6 +98,9 @@ func TestChat_ServerError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "500") {
 		t.Errorf("error = %q, should contain status code", err.Error())
+	}
+	if strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("error = %q, should not carry the answer", err.Error())
 	}
 }
 
