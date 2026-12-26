@@ -96,8 +96,9 @@ The per-IP rate limit uses gin's `c.ClientIP()`. Behind a proxy, configure
 
 - `POST /t` — ingest; always `204`.
 - `GET /funnels` — funnel definitions, dimensions, and `dropped`: `{queue_full, rate_limited,
-  bot, invalid}` — counts of events dropped by this process since it started (not shared
-  between processes, reset on restart).
+  bot, invalid, write_failed}` — counts of events dropped by this process since it started
+  (not shared between processes, reset on restart). `write_failed`: the database refused a
+  batch or did not finish it in 10 s; the batch is lost and the log says why.
 - `GET /funnels/:key?from=YYYY-MM-DD&to=YYYY-MM-DD&scope=&filter=dim:v,dim:v&group=` —
   report JSON (`steps`, `daily`, `value`, `groups`). `to` is inclusive; default last 30 days;
   at most 90 days. `400` for a bad range or too many events, `403`, `404`.
@@ -182,7 +183,8 @@ campaign; a referrer inside the site or `growth.cookie_domain` is not a source.
 - `EID(kind, key)` is a deterministic UUID. A retried webhook is stored once:
   `growth.Track(ctx, growth.Event{Name: "paid", EID: growth.EID("paid", orderID), ...})`.
 - `Close(ctx)` writes everything queued. Call it in your shutdown path after the HTTP server
-  has stopped; growth installs no signal handlers. It returns `ctx.Err()` on timeout.
+  and the workers have stopped: what `Track` queues later is lost at exit. growth installs no
+  signal handlers. It returns `ctx.Err()` on timeout.
 
 **Handoff tokens.** `Token(userID, ttl)` returns a signed token; append it to links from the
 app, email or SMS as `?gt=<token>`. growth.js sends it with the first batch, and the server
@@ -199,8 +201,18 @@ anon-only people, show as `unknown`. Without `Users`, such reports fail with `Er
 (400 at the endpoint).
 
 **Erasure.** `Forget(ctx, userID)` deletes the user's events and links, and the anonymous
-events of browsers linked to that user and to no one else. Returns the events deleted;
-`ErrNoUserID` for an empty id.
+events of browsers linked to that user and to no one else. It ignores scopes, as links and
+reports do: an id is one person in all of them. Returns the events deleted; `ErrNoUserID` for
+an empty id.
+- Once it has returned without an error, no process brings the data back, not even one that
+  still had events of the user in its queue: `growth_forgotten` names the user and their
+  browsers, and every process applies it to what it writes. Hosts' clocks must agree within 1 s.
+- After an error call it again until it succeeds. A repeat also finds the browsers whose links
+  are gone.
+- A user who comes back is recorded as usual. If the link to their browser was already stored,
+  it may go with the erasure; their next event with both ids links them again.
+- One limit: a link that another process had not written yet is unknown to `Forget`. That
+  browser's anonymous events stay, linked to nobody.
 
 **Conventions.**
 - Record key steps (signup, checkout, paid) on the server with `Track` or `Facts`; ad
@@ -216,7 +228,9 @@ events of browsers linked to that user and to no one else. Returns the events de
   so payment numbers match your records. Use Facts or Track for them, never both.
 - `Compute(f, events, links, q)` — the pure computation, no database.
 - `Sweep(ctx, olderThan)` — delete events received before now-olderThan; schedule it yourself.
-- `Migrate()` — create or update `growth_events` and `growth_links`.
+  It also deletes entries of `growth_forgotten` older than 24 h.
+- `Migrate()` — create or update `growth_events`, `growth_links` and `growth_forgotten`. Run it
+  before a new version starts: without its tables every write fails.
 
 Limits: at most 500,000 events per report; props over 1 KB are dropped; strings are cut
 to their column width.

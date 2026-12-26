@@ -39,16 +39,27 @@ func (eventRow) TableName() string { return "growth_events" }
 type linkRow struct {
 	ID        uint64    `gorm:"primaryKey"`
 	AnonID    string    `gorm:"type:varchar(64);not null;uniqueIndex:uniq_growth_link,priority:1"`
-	UserID    string    `gorm:"type:varchar(64);not null;uniqueIndex:uniq_growth_link,priority:2"`
+	UserID    string    `gorm:"type:varchar(64);not null;uniqueIndex:uniq_growth_link,priority:2;index:idx_growth_link_user_id"`
 	Scope     string    `gorm:"type:varchar(32);not null;default:''"`
 	CreatedAt time.Time `gorm:"type:datetime(3);not null"`
 }
 
 func (linkRow) TableName() string { return "growth_links" }
 
-// Migrate creates or updates the growth tables.
+// forgottenRow is a growth_forgotten row, written by Forget and applied by every writer to
+// its batch: the user (AnonID empty), or a browser that was the user's alone.
+type forgottenRow struct {
+	UserID string    `gorm:"type:varchar(64);primaryKey"`
+	AnonID string    `gorm:"type:varchar(64);primaryKey;index:idx_growth_forgotten_anon_id"`
+	At     time.Time `gorm:"type:datetime(3);not null;index:idx_growth_forgotten_at"`
+}
+
+func (forgottenRow) TableName() string { return "growth_forgotten" }
+
+// Migrate creates or updates the growth tables. Run it before a new version starts: without
+// its tables every write fails.
 func Migrate() error {
-	return db.Get().AutoMigrate(&eventRow{}, &linkRow{})
+	return db.Get().AutoMigrate(&eventRow{}, &linkRow{}, &forgottenRow{})
 }
 
 const maxPropsBytes = 1024

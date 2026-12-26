@@ -26,3 +26,21 @@ func TestSweep_DeletesOldOnly(t *testing.T) {
 	require.NoError(t, db.Get().Model(&eventRow{}).Order("path").Pluck("path", &left).Error)
 	assert.Equal(t, []string{"c", "d"}, left)
 }
+
+func TestSweep_DeletesOldEntriesOfForget(t *testing.T) {
+	useDB(t)
+	now := time.Now()
+	require.NoError(t, db.Get().Create(&[]forgottenRow{
+		{UserID: "old", At: now.Add(-25 * time.Hour)},
+		{UserID: "old", AnonID: "A", At: now.Add(-25 * time.Hour)},
+		{UserID: "young", At: now.Add(-23 * time.Hour)},
+	}).Error)
+	n, err := Sweep(context.Background(), 90*24*time.Hour)
+	require.NoError(t, err)
+	assert.Zero(t, n, "only events count")
+	_, err = Sweep(context.Background(), time.Hour)
+	require.NoError(t, err)
+	var left []string
+	require.NoError(t, db.Get().Model(&forgottenRow{}).Pluck("user_id", &left).Error)
+	assert.Equal(t, []string{"young"}, left)
+}

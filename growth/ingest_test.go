@@ -599,5 +599,5 @@ func TestIngest_DropCounters(t *testing.T) {
 	post(r, body(many...))      // 50 accepted, 1 beyond the cap
 	post(r, body(many[:50]...)) // eids reused: still counted by the limiter
 	post(r, body(many[:30]...))
-	assert.Equal(t, map[string]int64{"queue_full": 0, "rate_limited": 10, "bot": 2, "invalid": 4}, droppedCounts())
+	assert.Equal(t, map[string]int64{"queue_full": 0, "rate_limited": 10, "bot": 2, "invalid": 4, "write_failed": 0}, droppedCounts())
 }
