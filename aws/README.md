@@ -30,7 +30,7 @@ aws:
   region: "us-west-2"
   use_imds: false  # EC2 IAM 角色设为 true
 
-  # S3 配置（可选覆盖）
+  # S3: bucket and url_prefix are required, the rest overrides the global keys
   s3:
     bucket: "my-bucket"
     url_prefix: "https://my-bucket.s3.us-west-2.amazonaws.com"
