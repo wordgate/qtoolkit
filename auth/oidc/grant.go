@@ -269,7 +269,10 @@ func (s storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthReq
 			return nil, p.fail(ctx, err)
 		}
 	}
-	reused, err := p.spendCode(ctx, row.ID)
+	reused, err := p.spendCode(ctx, row.ID, row.CodeHash)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errSpent // replaced since it was read: it was never used
+	}
 	if err != nil {
 		return nil, p.fail(ctx, err)
 	}
@@ -286,11 +289,12 @@ func (s storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthReq
 	return &authRequest{row: &row, tokenRequest: p.tokenRequest(g)}, nil
 }
 
-// spendCode marks the code of a request as used, or reports that it was.
-func (p *Provider) spendCode(ctx context.Context, id string) (reused bool, err error) {
+// spendCode marks the code of a request as used, or reports that it was. It returns
+// gorm.ErrRecordNotFound if the request has another code by now.
+func (p *Provider) spendCode(ctx context.Context, id string, codeHash []byte) (reused bool, err error) {
 	err = p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var now requestRow
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&now).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND code_hash = ?", id, codeHash).Take(&now).Error
 		if err != nil {
 			return err
 		}
