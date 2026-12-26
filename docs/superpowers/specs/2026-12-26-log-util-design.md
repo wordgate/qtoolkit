@@ -130,8 +130,9 @@ Stays: `NewNumEncoder`, `Encode`, `Decode`, `DbIsDuplicatedErr`, `DbIsNotFoundEr
 
 Only the defects above; the API stays, but for `aliyun.Log`.
 
-- **aws/sqs**: no line contains a message body. `Consume` deletes a message only if the handler or the retry succeeded;
-  otherwise SQS delivers it again.
+- **aws/sqs**: no line contains a message body. `Consume` keeps a message only if its retry could not be sent: SQS delivers it
+  again. One that has used up its retries is deleted, as today, or it would come back for ever. The delay of a retry is at
+  most 900 seconds, the limit of SQS; today the fifth retry asks for 960 and fails.
 - **aliyun**: `Log` goes. Its hook cannot use https, and it is a second logger on logrus, while `log` is the only one
   that stays. The ECS and CloudMonitor clients are created with the scheme https, so no request can forget it. Instance
   ids are encoded with `encoding/json`.
