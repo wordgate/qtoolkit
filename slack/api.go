@@ -155,7 +155,7 @@ func callAPI(ctx context.Context, method string, query url.Values, payload any, 
 func PostMessage(ctx context.Context, channelID, text string, opts *PostOptions) (ts string, err error) {
 	payload := map[string]any{
 		"channel": channelID,
-		"text":    truncateText(text, MaxTextLength, defaultTruncationSuffix),
+		"text":    truncateText(text),
 	}
 	if opts != nil && opts.ThreadTS != "" {
 		payload["thread_ts"] = opts.ThreadTS
@@ -182,7 +182,7 @@ func UpdateMessage(ctx context.Context, channelID, ts, text string) error {
 	payload := map[string]any{
 		"channel": channelID,
 		"ts":      ts,
-		"text":    truncateText(text, MaxTextLength, defaultTruncationSuffix),
+		"text":    truncateText(text),
 	}
 	return callAPI(ctx, "chat.update", nil, payload, nil)
 }
