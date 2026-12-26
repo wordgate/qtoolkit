@@ -15,6 +15,8 @@ AWS services integration for WordGate qtoolkit with automatic configuration load
 
 - **s3/** - S3 文件存储
 - **ses/** - Simple Email Service (邮件服务)
+- **sqs/** - Simple Queue Service (消息队列)
+- **ec2/** - EC2 实例管理
 
 ## 配置结构
 
@@ -38,6 +40,15 @@ aws:
   ses:
     default_from: "noreply@example.com"
     # region: "us-east-1"  # 可选：覆盖全局区域
+
+  # SQS 配置
+  sqs:
+    # 按队列配置
+    queues:
+      notifications:
+        region: "us-east-1"
+      background-jobs:
+        region: "us-west-2"
 ```
 
 ### 配置优先级
@@ -47,6 +58,11 @@ aws:
 1. **服务特定配置** (如 `aws.s3.region`)
 2. **全局 AWS 配置** (如 `aws.region`)
 
+对于 SQS 队列：
+
+1. **队列特定配置** (如 `aws.sqs.queues.notifications.region`)
+2. **SQS 服务配置** (如 `aws.sqs.region`)
+3. **全局 AWS 配置** (如 `aws.region`)
 
 ## 使用示例
 
@@ -92,6 +108,33 @@ func main() {
 }
 ```
 
+### SQS 消息队列
+
+```go
+import (
+    "github.com/wordgate/qtoolkit/aws/sqs"
+)
+
+func main() {
+    // 获取队列客户端（配置自动从 aws.sqs.queues.notifications 加载）
+    client, err := sqs.Get("notifications")
+    if err != nil {
+        panic(err)
+    }
+
+    // 发送消息
+    err = client.Send("user.registered", map[string]interface{}{
+        "user_id": 123,
+        "email": "user@example.com",
+    })
+
+    // 消费消息
+    client.Consume(func(msg sqs.Message) error {
+        fmt.Printf("Received: %s\n", msg.Action)
+        return nil  // 返回 error 会触发重试
+    })
+}
+```
 
 ## 从旧版 API 迁移
 
@@ -165,6 +208,7 @@ go mod tidy
 
 ## 模块文档
 
+- [SQS Module README](sqs/README.md) - 消息队列服务
 - [AWS Configuration Template](aws_config.yml) - 完整配置示例
 
 ## 完成的工作总结
@@ -179,3 +223,5 @@ go mod tidy
 ### ✅ 已实现的模块
 - **aws/s3** - S3 文件存储（包含 presign 功能）
 - **aws/ses** - SES 邮件服务
+- **aws/sqs** - SQS 队列服务
+- **aws/ec2** - EC2 实例管理

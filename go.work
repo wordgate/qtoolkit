@@ -2,6 +2,7 @@ go 1.26.0
 
 use (
 	./ai
+	./aliyun
 	./api
 	./appstore
 	./asynq
@@ -11,21 +12,29 @@ use (
 	./auth/oidc
 	./auth/social
 	./auth/totp
+	./aws/cloudwatch
+	./aws/ec2
 	./aws/s3
 	./aws/ses
+	./aws/sqs
 	./aws/ssm
 	./crud
 	./db
+	./deepl
 	./example
 	./exchange
+	./fastgpt
 	./geoip
+	./godaddy
 	./growth
 	./log
 	./mail
 	./nextpay
 	./openai/filesearch
+	./pg
 	./qt
 	./redis
+	./riverqueue
 	./slack
 	./slogger
 	./tenant

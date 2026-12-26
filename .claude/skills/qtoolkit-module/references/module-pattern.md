@@ -372,7 +372,7 @@ func loadConfigFromViper() (*Config, error) {
 }
 ```
 
-## Multi-Instance Pattern
+## Multi-Instance Pattern (like SQS queues)
 
 For services with multiple instances:
 
