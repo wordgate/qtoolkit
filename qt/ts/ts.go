@@ -10,12 +10,14 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -33,10 +35,12 @@ type fn struct {
 	info *types.Info
 }
 
-// def is the expression a router variable, parameter or field gets its value from.
+// def is the expression a variable, parameter or field gets its value
+// from; again is the place where it gets a second one.
 type def struct {
-	info *types.Info
-	e    ast.Expr
+	info  *types.Info
+	e     ast.Expr
+	again token.Pos
 }
 
 type route struct {
@@ -46,8 +50,13 @@ type route struct {
 }
 
 type field struct {
-	name, ty string
-	optional bool
+	name     string
+	v        *types.Var
+	tag      reflect.StructTag
+	opts     []string // of the json tag
+	tagged   bool     // the json tag gives the name
+	depth    int      // embedded structs around it
+	optional bool     // one of them is a pointer
 }
 
 type gen struct {
@@ -88,7 +97,8 @@ func Write(w io.Writer, dir string, patterns ...string) error {
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	g := &gen{dir: abs, fset: fset, pkgs: pkgs, fns: map[string]fn{}, defs: map[string]def{}, named: map[string]string{}, by: map[string]string{}, open: map[*types.Named]bool{}}
+	g := &gen{dir: abs, fset: fset, pkgs: pkgs, fns: map[string]fn{}, defs: map[string]def{}, named: map[string]string{}, open: map[*types.Named]bool{},
+		by: map[string]string{"Page": "qt's own Page", "PageQuery": "qt's own PageQuery"}} // what write declares itself
 	g.index()
 	rs := g.routes()
 	if len(g.errs) > 0 {
@@ -101,24 +111,42 @@ func Write(w io.Writer, dir string, patterns ...string) error {
 }
 
 func (g *gen) errorf(pos token.Pos, format string, args ...any) {
+	g.errs = append(g.errs, fmt.Errorf("%s: %s", g.place(pos), fmt.Sprintf(format, args...)))
+}
+
+func (g *gen) place(pos token.Pos) string {
 	p := g.fset.Position(pos)
 	if rel, err := filepath.Rel(g.dir, p.Filename); err == nil {
 		p.Filename = rel
 	}
-	g.errs = append(g.errs, fmt.Errorf("%s:%d: %s", p.Filename, p.Line, fmt.Sprintf(format, args...)))
+	return fmt.Sprintf("%s:%d", p.Filename, p.Line)
 }
 
-// index finds the functions and where each router value comes from.
+// index finds the functions and where each variable, parameter and field gets its
+// value. It keeps those of any type: a router can be held as gin.IRoutes or as an
+// interface of the service.
 func (g *gen) index() {
 	for _, p := range g.pkgs {
 		info := p.TypesInfo
 		set := func(o types.Object, e ast.Expr) {
-			t := info.TypeOf(e)
-			if o == nil || t == nil || !is(t, ginPkg, "RouterGroup") && !is(t, ginPkg, "Engine") && !is(t, ginPkg, "IRouter") {
+			if o == nil || info.Types[e].IsNil() {
 				return
 			}
-			if _, ok := g.defs[g.key(o)]; !ok {
-				g.defs[g.key(o)] = def{info, e}
+			d, ok := g.defs[g.key(o)]
+			switch {
+			case !ok:
+				d = def{info: info, e: e}
+			case !d.again.IsValid():
+				d.again = e.Pos()
+			}
+			g.defs[g.key(o)] = d
+		}
+		assign := func(l, e ast.Expr) {
+			switch l := ast.Unparen(l).(type) {
+			case *ast.Ident:
+				set(info.ObjectOf(l), e)
+			case *ast.SelectorExpr:
+				set(info.ObjectOf(l.Sel), e)
 			}
 		}
 		for _, f := range p.Syntax {
@@ -129,22 +157,18 @@ func (g *gen) index() {
 						g.fns[o.FullName()] = fn{x.Body, info}
 					}
 				case *ast.AssignStmt:
-					if len(x.Lhs) == len(x.Rhs) {
-						for i, l := range x.Lhs {
-							if id, ok := l.(*ast.Ident); ok {
-								set(info.ObjectOf(id), x.Rhs[i])
-							}
-						}
+					for i, l := range x.Lhs {
+						assign(l, x.Rhs[min(i, len(x.Rhs)-1)]) // one call can give them all
 					}
 				case *ast.ValueSpec:
-					if len(x.Names) == len(x.Values) {
-						for i, id := range x.Names {
-							set(info.ObjectOf(id), x.Values[i])
+					for i, id := range x.Names {
+						if len(x.Values) > 0 {
+							assign(id, x.Values[min(i, len(x.Values)-1)])
 						}
 					}
 				case *ast.KeyValueExpr:
 					if id, ok := x.Key.(*ast.Ident); ok {
-						set(info.ObjectOf(id), x.Value)
+						assign(id, x.Value)
 					}
 				case *ast.CallExpr:
 					if f := callee(info, x.Fun); f != nil {
@@ -197,11 +221,13 @@ func text(info *types.Info, e ast.Expr) (string, bool) {
 	return "", false
 }
 
-// base is the path of a router expression; false when it cannot be followed
-// back to gin.New or gin.Default.
-func (g *gen) base(info *types.Info, e ast.Expr, depth int) (string, bool) {
+const notConstant = "the path is not a constant"
+
+// base is the path of a router expression; problem says why it cannot be
+// followed back to gin.New or gin.Default.
+func (g *gen) base(info *types.Info, e ast.Expr, depth int) (base, problem string) {
 	if depth > 50 {
-		return "", false
+		return "", notConstant
 	}
 	var o types.Object
 	switch x := ast.Unparen(e).(type) {
@@ -213,22 +239,44 @@ func (g *gen) base(info *types.Info, e ast.Expr, depth int) (string, bool) {
 		f := callee(info, x.Fun)
 		switch {
 		case f == nil || f.Pkg() == nil || f.Pkg().Path() != ginPkg:
-			return "", false
+			return "", notConstant
 		case f.Name() == "New" || f.Name() == "Default":
-			return "", true
+			return "/", ""
 		case f.Name() == "Group":
-			b, ok := g.base(info, x.Fun.(*ast.SelectorExpr).X, depth+1)
-			p, isText := text(info, x.Args[0])
-			return b + p, ok && isText
+			return g.join(info, x, depth+1)
 		}
-		return "", false
+		return "", notConstant
 	}
 	if o != nil {
 		if d, ok := g.defs[g.key(o)]; ok {
+			if d.again.IsValid() {
+				return "", fmt.Sprintf("%s gets a second router at %s", o.Name(), g.place(d.again))
+			}
 			return g.base(d.info, d.e, depth+1)
 		}
 	}
-	return "", false
+	return "", notConstant
+}
+
+// join is the path of c, a call of Group, GET and so on: that of its router and
+// its first argument, joined as gin does (joinPaths in its utils.go).
+func (g *gen) join(info *types.Info, c *ast.CallExpr, depth int) (joined, problem string) {
+	b, problem := g.base(info, c.Fun.(*ast.SelectorExpr).X, depth)
+	if problem != "" {
+		return "", problem
+	}
+	p, ok := text(info, c.Args[0])
+	switch {
+	case !ok:
+		return "", notConstant
+	case p == "":
+		return b, ""
+	}
+	joined = path.Join(b, p)
+	if strings.HasSuffix(p, "/") && !strings.HasSuffix(joined, "/") {
+		joined += "/"
+	}
+	return joined, ""
 }
 
 func (g *gen) routes() (rs []route) {
@@ -254,13 +302,11 @@ func (g *gen) routes() (rs []route) {
 				}
 				last := ast.Unparen(c.Args[len(c.Args)-1])
 				r := route{method: m.Name()}
-				b, okBase := g.base(info, c.Fun.(*ast.SelectorExpr).X, 0)
-				p, okPath := text(info, c.Args[0])
-				if !okBase || !okPath {
-					g.errorf(c.Pos(), "%s: the path is not a constant", r.method)
+				var problem string
+				if r.path, problem = g.join(info, c, 0); problem != "" {
+					g.errorf(c.Pos(), "%s: %s", r.method, problem)
 					return true
 				}
-				r.path = b + p
 				if _, ok := last.(*ast.FuncLit); ok {
 					g.errorf(c.Pos(), "%s %s: the handler is a function literal: give it a name", r.method, r.path)
 					return true
@@ -312,9 +358,9 @@ func (g *gen) read(r *route, f fn, seen map[string]bool) {
 			case "Bind":
 				r.in = g.ts(f.info.TypeOf(c.Args[1]), true)
 			case "OK", "Answer":
-				out = g.value(f, c.Args[1])
+				out = g.value(r, f, c.Args[1])
 			case "List":
-				out = "Page<" + strings.TrimSuffix(g.value(f, c.Args[1]), "[]") + ">"
+				out = "Page<" + strings.TrimSuffix(g.value(r, f, c.Args[1]), "[]") + ">"
 			case "PageFrom":
 				r.paged = true
 			}
@@ -333,13 +379,16 @@ func (g *gen) read(r *route, f fn, seen map[string]bool) {
 }
 
 // value is the type of an answer; a gin.H literal has the types of its values.
-func (g *gen) value(f fn, e ast.Expr) string {
+func (g *gen) value(r *route, f fn, e ast.Expr) string {
 	if l, ok := ast.Unparen(e).(*ast.CompositeLit); ok && is(f.info.TypeOf(l), ginPkg, "H") {
 		var b []string
 		for _, el := range l.Elts {
 			kv := el.(*ast.KeyValueExpr)
-			k, _ := text(f.info, kv.Key)
-			b = append(b, k+": "+g.value(f, kv.Value))
+			k, ok := text(f.info, kv.Key)
+			if !ok {
+				g.errorf(kv.Pos(), "%s: the key is not a constant", r.name)
+			}
+			b = append(b, property(k)+": "+g.value(r, f, kv.Value))
 		}
 		return "{ " + strings.Join(b, "; ") + " }"
 	}
@@ -383,13 +432,9 @@ func (g *gen) ts(t types.Type, in bool) string {
 		if b, ok := u.Elem().Underlying().(*types.Basic); ok && b.Kind() == types.Byte {
 			return "string" // base64
 		}
-		e := g.ts(u.Elem(), in)
-		if strings.Contains(e, "|") {
-			e = "(" + e + ")"
-		}
-		return e + "[]"
+		return g.list(u.Elem(), in)
 	case *types.Array:
-		return g.ts(types.NewSlice(u.Elem()), in)
+		return g.list(u.Elem(), in) // of bytes too: numbers
 	case *types.Map:
 		return "Record<string, " + g.ts(u.Elem(), in) + ">"
 	case *types.Struct:
@@ -408,6 +453,14 @@ func (g *gen) ts(t types.Type, in bool) string {
 		return g.declare(n, func() string { return g.object(u, false) })
 	}
 	return "unknown"
+}
+
+func (g *gen) list(elem types.Type, in bool) string {
+	e := g.ts(elem, in)
+	if strings.Contains(e, "|") {
+		e = "(" + e + ")"
+	}
+	return e + "[]"
 }
 
 // declare writes the type once under its Go name with an upper-case first letter.
@@ -430,7 +483,7 @@ func (g *gen) enum(n *types.Named) string {
 	s := n.Obj().Pkg().Scope()
 	for _, name := range s.Names() {
 		if c, ok := s.Lookup(name).(*types.Const); ok && types.Identical(c.Type(), n) {
-			vs = append(vs, "'"+strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(constant.StringVal(c.Val()))+"'")
+			vs = append(vs, quote(constant.StringVal(c.Val())))
 		}
 	}
 	if len(vs) == 0 {
@@ -439,13 +492,38 @@ func (g *gen) enum(n *types.Named) string {
 	return strings.Join(vs, " | ")
 }
 
+func quote(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`).Replace(s) + "'"
+}
+
+var identifier = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+
+// property is the name of a field in a TypeScript object type.
+func property(name string) string {
+	if identifier.MatchString(name) {
+		return name
+	}
+	return quote(name)
+}
+
 func (g *gen) object(u *types.Struct, in bool) string {
 	var b []string
-	for _, f := range g.fields(u, in) {
-		if f.optional {
-			f.name += "?"
+	for _, f := range visible(fields(u, 0)) {
+		_, ptr := f.v.Type().(*types.Pointer)
+		name, ty := property(f.name), g.ts(f.v.Type(), in)
+		if slices.Contains(f.opts, "string") && ty != "unknown" && quotable(f.v.Type()) {
+			ty = "string"
 		}
-		b = append(b, f.name+": "+f.ty)
+		omit := slices.Contains(f.opts, "omitempty") || slices.Contains(f.opts, "omitzero")
+		optional := f.optional || !in && omit ||
+			in && !slices.Contains(strings.Split(f.tag.Get("binding"), ","), "required")
+		if !in && !omit && ptr {
+			ty += " | null"
+		}
+		if optional {
+			name += "?"
+		}
+		b = append(b, name+": "+ty)
 	}
 	if len(b) == 0 {
 		return "Record<string, never>"
@@ -453,45 +531,72 @@ func (g *gen) object(u *types.Struct, in bool) string {
 	return "{ " + strings.Join(b, "; ") + " }"
 }
 
-// fields follows encoding/json. The fields of an embedded pointer are left out
-// when it is nil, so in an answer they are optional.
-func (g *gen) fields(u *types.Struct, in bool) (out []field) {
+// fields are the fields of u and of the structs it embeds, as encoding/json
+// finds them. Those of an embedded pointer are left out of an answer when it is
+// nil, so they are optional.
+func fields(u *types.Struct, depth int) (out []field) {
 	for i := range u.NumFields() {
-		f, tag := u.Field(i), reflect.StructTag(u.Tag(i))
-		name, opts, _ := strings.Cut(tag.Get("json"), ",")
-		if name == "-" || !f.Exported() && !f.Embedded() {
+		v, tag := u.Field(i), reflect.StructTag(u.Tag(i))
+		if tag.Get("json") == "-" || !v.Exported() && !v.Embedded() {
 			continue
 		}
-		t := f.Type()
+		name, opts, _ := strings.Cut(tag.Get("json"), ",")
+		if strings.ContainsFunc(name, notInName) {
+			name = ""
+		}
+		t := v.Type()
 		p, ptr := t.(*types.Pointer)
 		if ptr {
 			t = p.Elem()
 		}
-		if s, ok := t.Underlying().(*types.Struct); ok && f.Embedded() && name == "" {
-			for _, e := range g.fields(s, in) {
-				e.optional = e.optional || ptr
-				out = append(out, e)
+		if s, ok := t.Underlying().(*types.Struct); ok && v.Embedded() && name == "" {
+			for _, f := range fields(s, depth+1) {
+				f.optional = f.optional || ptr
+				out = append(out, f)
 			}
 			continue
 		}
-		if !f.Exported() {
+		if !v.Exported() {
 			continue
 		}
+		f := field{name: name, v: v, tag: tag, opts: strings.Split(opts, ","), tagged: name != "", depth: depth}
 		if name == "" {
-			name = f.Name()
+			f.name = v.Name()
 		}
-		x := field{name: name, ty: g.ts(f.Type(), in)}
-		switch {
-		case in:
-			x.optional = !slices.Contains(strings.Split(tag.Get("binding"), ","), "required")
-		case strings.Contains(opts, "omitempty") || strings.Contains(opts, "omitzero"):
-			x.optional = true
-		case ptr:
-			x.ty += " | null"
-		}
-		out = append(out, x)
+		out = append(out, f)
 	}
 	return out
+}
+
+// notInName is true for what encoding/json does not take in the name of a tag:
+// it uses the name of the field then (isValidTag in its encode.go).
+func notInName(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r)
+}
+
+// visible keeps the field that encoding/json writes for a name: the outermost,
+// among several there the only one with a tag, else none.
+func visible(all []field) (out []field) {
+	for i, f := range all {
+		if !slices.ContainsFunc(all[:i], func(o field) bool { return hides(o, f) }) &&
+			!slices.ContainsFunc(all[i+1:], func(o field) bool { return hides(o, f) }) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func hides(o, f field) bool {
+	return o.name == f.name && (o.depth < f.depth || o.depth == f.depth && (o.tagged || !f.tagged))
+}
+
+// quotable is true for the types that the option string of a json tag puts in quotes.
+func quotable(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&(types.IsString|types.IsBoolean|types.IsInteger|types.IsFloat) != 0
 }
 
 var param = regexp.MustCompile(`[:*](\w+)`)
