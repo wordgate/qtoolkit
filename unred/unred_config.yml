@@ -1,3 +1,3 @@
 unred:
-  api_endpoint: "api.x.all7.cc"      # Unred API 端点
-  secret_key: "YOUR_SECRET_KEY"       # 管理接口密钥
+  api_endpoint: "api.example.com" # host of the Unred API, without https://
+  secret_key: "YOUR_SECRET_KEY" # key of its management interface
