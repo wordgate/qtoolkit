@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -52,8 +53,24 @@ func godaddyRequest(method string, path string, data interface{}) (*godaddyResp,
 	return nil, fmt.Errorf("request godaddy err with status:%d", resp.StatusCode)
 }
 
+// pathOf joins the values into a path, each as one segment: the request is signed with our key, so a value
+// must not reach another endpoint.
+func pathOf(format string, values ...string) (string, error) {
+	escaped := make([]any, len(values))
+	for i, v := range values {
+		if v == "" || v == "." || v == ".." {
+			return "", fmt.Errorf("godaddy: %q is not a domain or record name", v)
+		}
+		escaped[i] = url.PathEscape(v)
+	}
+	return fmt.Sprintf(format, escaped...), nil
+}
+
 func DomainAddARecord(domain, name, data string) error {
-	path := fmt.Sprintf("/v1/domains/%s/records", domain)
+	path, err := pathOf("/v1/domains/%s/records", domain)
+	if err != nil {
+		return err
+	}
 	body := []interface{}{
 		map[string]interface{}{
 			"data":     data,
@@ -67,26 +84,38 @@ func DomainAddARecord(domain, name, data string) error {
 			"weight":   1,
 		},
 	}
-	_, err := godaddyRequest(http.MethodPatch, path, body)
+	_, err = godaddyRequest(http.MethodPatch, path, body)
 	return err
 }
 
 func DomainDelARecord(domain, name string) error {
-	path := fmt.Sprintf("/v1/domains/%s/records/A/%s", domain, name)
-	_, err := godaddyRequest(http.MethodDelete, path, nil)
+	path, err := pathOf("/v1/domains/%s/records/A/%s", domain, name)
+	if err != nil {
+		return err
+	}
+	_, err = godaddyRequest(http.MethodDelete, path, nil)
 	return err
 }
 
 func DomainGetARecord(domain, name string) (string, error) {
-	path := fmt.Sprintf("/v1/domains/%s/records/A/%s", domain, name)
+	path, err := pathOf("/v1/domains/%s/records/A/%s", domain, name)
+	if err != nil {
+		return "", err
+	}
 	resp, err := godaddyRequest(http.MethodGet, path, nil)
 	if err != nil {
 		return "", err
 	}
 	data := []map[string]interface{}{}
-	err = resp.Sync(&data)
+	if err := resp.Sync(&data); err != nil {
+		// Without the error of encoding/json, which quotes the answer.
+		return "", fmt.Errorf("godaddy: the answer is not a list of records")
+	}
+	if len(data) == 0 {
+		return "", fmt.Errorf("godaddy: %s has no A record %s", domain, name)
+	}
 	if v, ok := data[0]["data"]; ok {
 		return v.(string), nil
 	}
-	return "", err
+	return "", nil
 }

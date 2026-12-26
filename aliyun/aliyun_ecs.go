@@ -1,8 +1,12 @@
 package aliyun
 
 import (
+	"encoding/json"
 	"fmt"
 
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/cms"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/ecs"
 	"github.com/spf13/viper"
@@ -31,6 +35,11 @@ func Regions(config string) ([]string, error) {
 	return regions, nil
 }
 
+// httpsConfig makes https the scheme of every request: the SDK's default is http.
+func httpsConfig() *sdk.Config {
+	return sdk.NewConfig().WithScheme(requests.HTTPS)
+}
+
 func ClientGetDefault() *ecs.Client {
 	return ClientGet("default")
 }
@@ -42,7 +51,7 @@ func ClientGet(config string) *ecs.Client {
 
 	// fmt.Printf("region: %s, access_key: %s, secret: %s\n", region, access_key, secret)
 
-	client, err := ecs.NewClientWithAccessKey(region, access_key, secret)
+	client, err := ecs.NewClientWithOptions(region, httpsConfig(), credentials.NewAccessKeyCredential(access_key, secret))
 	if err != nil {
 		fmt.Println("Error creating Aliyun client:", err)
 		panic("aliyun Ecs config is not correct, config=" + config)
@@ -53,10 +62,10 @@ func ClientGet(config string) *ecs.Client {
 func Metrics(config string, instanceID, metricName, period, startTime, endTime string) (*cms.DescribeMetricLastResponse, error) {
 	client := CmsClient(fmt.Sprintf("aliyun.ecs.%s", config))
 	req := cms.CreateDescribeMetricLastRequest()
-	req.Scheme = "https"
 	req.Namespace = "acs_ecs_dashboard"
 	req.MetricName = metricName
-	req.Dimensions = fmt.Sprintf("[{\"instanceId\":\"%s\"}]", instanceID)
+	dimensions, _ := json.Marshal([]map[string]string{{"instanceId": instanceID}})
+	req.Dimensions = string(dimensions)
 	req.Period = period
 	req.StartTime = startTime
 	req.EndTime = endTime
@@ -87,7 +96,6 @@ func List(config string, regions []string) ([]ecs.Instance, error) {
 
 	for _, region := range regions {
 		req := ecs.CreateDescribeInstancesRequest()
-		req.Scheme = "https"
 		req.RegionId = region
 
 		resp, err := client.DescribeInstances(req)
@@ -101,7 +109,6 @@ func List(config string, regions []string) ([]ecs.Instance, error) {
 
 func Create(config string, region string, instanceType string, imageID string) (string, error) {
 	req := ecs.CreateRunInstancesRequest()
-	req.Scheme = "https"
 	req.RegionId = region
 	req.InstanceType = instanceType
 	req.ImageId = imageID
@@ -117,7 +124,6 @@ func Create(config string, region string, instanceType string, imageID string) (
 
 func Delete(config string, instanceID string) error {
 	req := ecs.CreateDeleteInstanceRequest()
-	req.Scheme = "https"
 	req.InstanceId = instanceID
 
 	client := ClientGet(config)
@@ -127,8 +133,8 @@ func Delete(config string, instanceID string) error {
 
 func Detail(config string, instanceID string) (*ecs.Instance, error) {
 	req := ecs.CreateDescribeInstancesRequest()
-	req.Scheme = "https"
-	req.InstanceIds = fmt.Sprintf("[\"%s\"]", instanceID)
+	ids, _ := json.Marshal([]string{instanceID})
+	req.InstanceIds = string(ids)
 
 	resp, err := ClientGet(config).DescribeInstances(req)
 	if err != nil {
