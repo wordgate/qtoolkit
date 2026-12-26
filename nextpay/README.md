@@ -1,102 +1,98 @@
 # nextpay
 
-Go SDK for the NextPay payment platform: a REST client for orders,
-subscriptions, plans, wallets and recharge contracts, plus an inbound webhook
-receiver for the events NextPay pushes back to your app.
+The SDK for the NextPay payment service: a client for one-time orders, plans, subscriptions and wallets, and the
+receiver for the webhooks NextPay sends to your app.
 
 ## Configuration
 
-Load your viper config once at startup; the client lazy-loads on first use. See
-[`nextpay_config.yml`](./nextpay_config.yml) for the full template.
+See [`nextpay_config.yml`](./nextpay_config.yml). The client reads viper on first use; there is nothing to set up.
 
 ```yaml
 nextpay:
-  access_key: "YOUR_NEXTPAY_ACCESS_KEY" # sent as X-Access-Key on every request
+  access_key: "YOUR_NEXTPAY_ACCESS_KEY"
 ```
 
-## Client
+A test points viper at its fake server and calls `nextpay.ResetForTest()`.
 
-Every network call takes a `context.Context` as its first argument.
+A process that talks to NextPay as more than one app builds a client for each further one:
 
 ```go
-result, err := nextpay.CreateSubscription(ctx, &nextpay.SubscriptionRequest{
-    UserID: "user123",
-    Email:  "user@example.com",
-    Code:   "pro-monthly", // plan referenced by its stable code
-})
+client, err := nextpay.NewClient(nextpay.Config{AccessKey: key}) // Endpoint: empty = production
+ctx = nextpay.WithClient(ctx, client)                            // every call below uses it
 ```
 
-The rest of the surface (`CreateOrder` + `ConfirmPayment` — the latter locks the
-rail and returns the Stripe Checkout URL so the app can skip the hosted page —,
-`GrantSubscription`, plan CRUD,
-`GetSubscriptions`, wallet ops, recharge contracts, ...) is documented inline in
-[`nextpay_config.yml`](./nextpay_config.yml).
+## Calls
+
+```go
+res, err := nextpay.CreateSubscription(ctx, &nextpay.SubscriptionRequest{
+    UserID: "user123",
+    Email:  "user@example.com",
+    Code:   "pro-monthly", // the plan's code
+})
+// send the payer to res.PaymentURL
+```
+
+| Area | Functions |
+|---|---|
+| Orders | `CreateOrder`, `ConfirmPayment` (returns the Stripe Checkout URL, skipping the hosted page), `GetOrder`, `RefundOrder` |
+| Plans | `CreatePlan`, `GetPlan`, `ListPlans`, `UpdatePlan` |
+| Subscriptions | `CreateSubscription`, `GrantSubscription`, `GetSubscription`, `SetAutoRenew`, `CancelSubscription`, `RenewSubscription`, `CreatePaymentMethodSession` |
+| Wallet | `WalletDeposit`, `WalletDeduct`, `GetWalletBalance`, `GetWalletTransactions` (newest 100) |
+
+## Errors
+
+A call succeeds only on a 2xx answer with `code` 0.
+
+- A non-zero `code` is an `*nextpay.APIError` (`errors.As`).
+- Any other non-2xx answer is an error naming the status. Redirects are not followed: the access key would go along.
+- A missing `access_key` is `nextpay.ErrNotConfigured`.
+
+Nothing is retried. A request ends after 30 seconds; a deadline on `ctx` shortens that. After a timeout or a broken
+connection you do not know whether the server acted: repeat a wallet, refund or grant call with the same
+idempotency key.
 
 ## Webhooks
-
-NextPay `POST`s event notifications to your app's configured webhook URL. The
-SDK provides framework-agnostic verification and typed decoding — it does not
-depend on any web framework, so it works the same under gin, echo or net/http.
-
-Two things the receiver must get right, both handled below:
-
-- **Verify before decoding.** The HMAC covers the exact raw request body; verify
-  it before any JSON parse or re-encode, or the signature will not match.
-- **Dedupe on `event.ID`.** Delivery is at-least-once (retried up to 15 times
-  plus a sweeper), so the same event can arrive more than once. Make handlers
-  idempotent by remembering the `evt_<uuid>` id.
-
-### gin
 
 ```go
 r.POST("/webhooks/nextpay", func(c *gin.Context) {
     body, err := io.ReadAll(c.Request.Body)
     if err != nil {
-        c.JSON(http.StatusBadRequest, gin.H{"error": "read body"})
+        c.Status(http.StatusInternalServerError)
         return
     }
 
     evt, err := nextpay.ParseWebhook(body, c.GetHeader("X-NextPay-Signature"), webhookSecret)
-    if err != nil {
-        // Bad signature or malformed body — 400 so NextPay stops retrying.
-        c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+    switch {
+    case errors.Is(err, nextpay.ErrNotConfigured):
+        c.Status(http.StatusInternalServerError) // our fault: NextPay retries
+        return
+    case err != nil:
+        c.Status(http.StatusBadRequest) // NextPay gives up on a 4xx
         return
     }
 
-    // Idempotency: if you have already processed evt.ID, ack and return.
+    // Delivery is at-least-once: if evt.ID was handled already, answer 200 and return.
 
     switch evt.Type {
     case nextpay.WebhookOrderPaid:
-        d, _ := evt.OrderData()
-        _ = d // fulfil the order for d.UserID / d.ObjectID
-    case nextpay.WebhookSubscriptionRenewed, nextpay.WebhookSubscriptionExpired:
-        d, _ := evt.SubscriptionData()
-        _ = d // sync entitlement for d.UserID
-    case nextpay.WebhookWalletDeducted:
-        d, _ := evt.WalletData()
-        _ = d // d.Amount is a signed delta (negative on deduct)
+        d, err := evt.OrderData()
+        _, _ = d, err
+        // fulfil the order for d.UserID / d.ObjectID
+    case nextpay.WebhookSubscriptionRenewed:
+        // the SDK has no type for subscription data: json.Unmarshal(evt.Data, &yourStruct)
     }
 
-    // 2xx acknowledges receipt. Return 5xx to have NextPay retry later.
-    c.JSON(http.StatusOK, gin.H{"received": true})
+    c.Status(http.StatusOK)
 })
 ```
 
-### Events
+`ParseWebhook` needs the exact bytes received, so call it before anything parses the body.
 
-| Type constant | Event | Accessor |
-|---|---|---|
-| `WebhookOrderPaid` / `WebhookOrderExpired` / `WebhookOrderFailed` | `order.*` | `evt.OrderData()` |
-| `WebhookSubscriptionCreated` / `Renewed` / `Cancelled` / `Expired` / `PastDue` / `Paused` / `Resumed` | `subscription.*` | `evt.SubscriptionData()` |
-| `WebhookContractActivated` / `Cancelled` | `contract.*` | `evt.ContractData()` |
-| `WebhookChargeSucceeded` / `Failed` | `charge.*` | `evt.ChargeData()` |
-| `WebhookWalletDeposited` / `Deducted` | `wallet.*` | `evt.WalletData()` |
+| Events | Data |
+|---|---|
+| `order.paid`, `order.expired`, `order.failed` | `evt.OrderData()` |
+| `order.refunded`, `order.refund_failed` | `evt.RefundData()` |
+| `order.dispute.opened`, `order.dispute.closed` | decode `evt.Data` |
+| `subscription.*` | decode `evt.Data` |
 
-Each accessor returns an error if called on an event that does not carry that
-data type, so a wrong `switch` arm fails loudly instead of yielding a zero value.
-
-### Signature format
-
-`X-NextPay-Signature: t=<unix>,v1=<hex>` where the signature is
-`HMAC-SHA256(secret, "<t>.<rawBody>")`. `VerifyWebhookSignature` exposes this
-check on its own if you need to verify without decoding.
+The signature header is `X-NextPay-Signature: t=<unix>,v1=<hex>`, with `HMAC-SHA256(secret, "<t>.<body>")`.

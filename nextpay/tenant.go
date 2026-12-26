@@ -3,6 +3,7 @@ package nextpay
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 )
 
@@ -22,10 +23,11 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.Endpoint == "" {
 		cfg.Endpoint = "https://pay.arbella.group"
 	}
-	if cfg.Timeout == 0 {
-		cfg.Timeout = 30
-	}
-	return createClient(&cfg)
+	return &Client{config: cfg, http: &http.Client{
+		Timeout: requestTimeout,
+		// Go would send X-Access-Key on to wherever a redirect points.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
 }
 
 // WithClient returns a context under which every package-level function (CreateSubscription,
@@ -66,11 +68,11 @@ func RefundOrder(ctx context.Context, orderUUID string, req *RefundRequest) (*Re
 		return nil, fmt.Errorf("%w: order id, amount and idempotency key are required", ErrInvalidInput)
 	}
 	return do(ctx, func(ctx context.Context, c *Client) (*RefundResult, error) {
-		resp, err := c.doRequest(ctx, "POST", "/api/orders/"+url.PathEscape(orderUUID)+"/refund", req)
+		data, err := c.doRequest(ctx, "POST", "/api/orders/"+url.PathEscape(orderUUID)+"/refund", req)
 		if err != nil {
 			return nil, err
 		}
-		return decodeData[RefundResult](resp.Data)
+		return decodeData[RefundResult](data)
 	})
 }
 
@@ -95,11 +97,11 @@ func CreatePaymentMethodSession(ctx context.Context, subscriptionUUID string, re
 		return nil, fmt.Errorf("%w: subscription id and return URL are required", ErrInvalidInput)
 	}
 	return do(ctx, func(ctx context.Context, c *Client) (*PaymentMethodSessionResult, error) {
-		resp, err := c.doRequest(ctx, "POST",
+		data, err := c.doRequest(ctx, "POST",
 			"/api/subscriptions/"+url.PathEscape(subscriptionUUID)+"/payment-method/session", req)
 		if err != nil {
 			return nil, err
 		}
-		return decodeData[PaymentMethodSessionResult](resp.Data)
+		return decodeData[PaymentMethodSessionResult](data)
 	})
 }

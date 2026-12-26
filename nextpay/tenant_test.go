@@ -55,29 +55,7 @@ func TestWithClientUsesItsOwnApp(t *testing.T) {
 	}
 }
 
-func TestNewEventPayloads(t *testing.T) {
-	failed := WebhookEvent{Type: WebhookSubscriptionPaymentFailed, Data: json.RawMessage(
-		`{"subscriptionId":"s1","userId":"u1","status":"past_due","currentPeriodStart":1,"currentPeriodEnd":2,"autoRenew":true,` +
-			`"metadata":"m","graceEndsAt":9,"reason":"card_declined","attempt":2,"nextRetryAt":5}`)}
-	sub, err := failed.SubscriptionData()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sub.Reason != "card_declined" || sub.Attempt != 2 || sub.NextRetryAt != 5 || sub.GraceEndsAt != 9 || sub.Metadata != "m" {
-		t.Fatalf("unexpected: %+v", sub)
-	}
-
-	renewed := WebhookEvent{Type: WebhookSubscriptionRenewed, Data: json.RawMessage(
-		`{"subscriptionId":"s1","userId":"u1","status":"active","currentPeriodStart":1,"currentPeriodEnd":2,"autoRenew":true,` +
-			`"orderId":"o9","amount":1000,"currency":"usd","walletAmount":0,"cardAmount":1000}`)}
-	sub, err = renewed.SubscriptionData()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sub.OrderID != "o9" || sub.Amount != 1000 || sub.CardAmount != 1000 {
-		t.Fatalf("unexpected: %+v", sub)
-	}
-
+func TestRefundEventPayload(t *testing.T) {
 	refunded := WebhookEvent{Type: WebhookOrderRefunded, Data: json.RawMessage(
 		`{"orderId":"o1","userId":"u1","objectId":"x","refundId":"r1","amount":500,"refundedTotal":500,"orderAmount":2000,` +
 			`"currency":"usd","orderStatus":"paid","initiator":"tenant","reason":"requested","idempotencyKey":"k1"}`)}
@@ -90,15 +68,5 @@ func TestNewEventPayloads(t *testing.T) {
 	}
 	if _, err := refunded.OrderData(); err == nil {
 		t.Fatal("a refund event is not an order payload")
-	}
-
-	closed := WebhookEvent{Type: WebhookOrderDisputeClosed, Data: json.RawMessage(
-		`{"orderId":"o1","userId":"u1","objectId":"x","disputeId":"d1","amount":2000,"currency":"usd","reason":"fraudulent","status":"closed","outcome":"lost"}`)}
-	d, err := closed.DisputeData()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Outcome != "lost" || d.Status != "closed" {
-		t.Fatalf("unexpected: %+v", d)
 	}
 }

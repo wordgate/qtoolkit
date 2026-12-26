@@ -1,59 +1,19 @@
-// Package nextpay provides integration with the NextPay payment gateway.
+// Package nextpay is the SDK for the NextPay payment service: one-time orders, plans,
+// subscriptions and wallets over its App-facing endpoints under /api/*, and its webhooks.
 //
-// NextPay supports subscriptions, one-time payments, usage-based (post-paid)
-// billing, and auto-recharge contracts. This package wraps the App-facing
-// endpoints under /api/*, authenticated with the app's AccessKey.
+// It reads nextpay.access_key and nextpay.endpoint from viper on first use. A process that
+// talks to NextPay as more than one app builds further clients with NewClient and WithClient.
 //
-// Authentication: every request carries the app AccessKey in the X-Access-Key
-// header. (The server treats Authorization: Bearer as a JWT, which is a
-// different auth path — do not use it here.)
+// A call succeeds only on a 2xx answer with code 0; a non-zero code is an *APIError.
+// Redirects are not followed and nothing is retried. A request ends after 30 seconds, or
+// earlier with its context.
 //
-// Every network call takes a context.Context as its first argument, so callers
-// control per-request deadlines, cancellation and tracing.
+// Amounts are unsigned integers in cents. Timestamps are Unix seconds, except the period
+// bounds of a grant, which are RFC3339 strings. A plan is referenced by its Code.
 //
-// Conventions that mirror the server contract:
-//   - All amounts are unsigned integers in the smallest currency unit (cents).
-//   - Timestamps are Unix seconds (int64), except the grant response, whose
-//     period bounds are RFC3339 strings.
-//   - A plan is referenced by its stable Code; plans no longer carry a uuid.
-//   - List endpoints return {items, pagination}; the getters here return the
-//     first page (up to 100 items).
-//
-// Usage:
-//
-//	ctx := context.Background()
-//
-//	// One-time payment
-//	res, err := nextpay.CreateOrder(ctx, &nextpay.OrderRequest{
-//	    UserID: "user123", Email: "u@example.com",
-//	    ProductName: "Premium", Amount: 999, // $9.99
-//	})
-//
-//	// Lock the rail and get the Stripe Checkout URL (skip the hosted page)
-//	conf, err := nextpay.ConfirmPayment(ctx, res.OrderID, &nextpay.ConfirmPaymentRequest{PaymentMethod: "more"})
-//
-//	// Subscription checkout
 //	res, err := nextpay.CreateSubscription(ctx, &nextpay.SubscriptionRequest{
 //	    UserID: "user123", Email: "u@example.com", Code: "pro-monthly",
 //	})
-//
-//	// Grant a comped subscription (no first payment)
-//	g, err := nextpay.GrantSubscription(ctx, &nextpay.GrantSubscriptionRequest{
-//	    UserID: "user123", Code: "pro-monthly",
-//	    IdempotencyKey: "grant-2026-07-01-user123-pro",
-//	})
-//
-//	// Plan management
-//	plans, err := nextpay.ListPlans(ctx, false)
-//	plan,  err := nextpay.CreatePlan(ctx, &nextpay.CreatePlanRequest{
-//	    Code: "pro-monthly", Name: "Pro", Amount: 999, IntervalType: "month",
-//	})
-//
-//	// Subscription lifecycle — one call per intent:
-//	err := nextpay.SetAutoRenew(ctx, "sub_123", false) // stop auto-renew, keep access to period end
-//	sub, err := nextpay.PauseSubscription(ctx, "sub_123")
-//	sub, err := nextpay.ResumeSubscription(ctx, "sub_123")
-//	err := nextpay.CancelSubscription(ctx, "sub_123")  // hard cancel now (admin/support)
 package nextpay
 
 import (
@@ -91,102 +51,50 @@ func (e *APIError) Error() string {
 type Config struct {
 	AccessKey string `yaml:"access_key"`
 	Endpoint  string `yaml:"endpoint"`
-	Timeout   int    `yaml:"timeout"` // seconds
 }
+
+// A variable so that tests can shorten it.
+var requestTimeout = 30 * time.Second
 
 var (
-	globalConfig *Config
 	globalClient *Client
-	clientOnce   sync.Once
 	initErr      error
-	configMux    sync.RWMutex
+	clientOnce   sync.Once
 )
 
-// loadConfigFromViper loads configuration from viper.
-func loadConfigFromViper() (*Config, error) {
-	cfg := &Config{
-		AccessKey: viper.GetString("nextpay.access_key"),
-		Endpoint:  viper.GetString("nextpay.endpoint"),
-		Timeout:   viper.GetInt("nextpay.timeout"),
-	}
-
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = "https://pay.arbella.group"
-	}
-	if cfg.Timeout == 0 {
-		cfg.Timeout = 30
-	}
-
-	if cfg.AccessKey == "" {
-		return nil, fmt.Errorf("nextpay.access_key is required")
-	}
-
-	return cfg, nil
-}
-
-func initialize() {
-	cfg, err := loadConfigFromViper()
-	if err != nil {
-		configMux.RLock()
-		cfg = globalConfig
-		configMux.RUnlock()
-
-		if cfg == nil {
-			initErr = fmt.Errorf("config not available: %v", err)
+func defaultClient() (*Client, error) {
+	clientOnce.Do(func() {
+		cfg := Config{
+			AccessKey: viper.GetString("nextpay.access_key"),
+			Endpoint:  viper.GetString("nextpay.endpoint"),
+		}
+		if cfg.AccessKey == "" {
+			initErr = fmt.Errorf("%w: nextpay.access_key is required", ErrNotConfigured)
 			return
 		}
-	} else {
-		configMux.Lock()
-		globalConfig = cfg
-		configMux.Unlock()
-	}
-
-	globalClient, initErr = createClient(cfg)
+		globalClient, initErr = NewClient(cfg)
+	})
+	return globalClient, initErr
 }
 
-func ensureInitialized() error {
-	clientOnce.Do(initialize)
-	return initErr
-}
-
-// SetConfig sets configuration manually (for testing).
-func SetConfig(cfg *Config) {
-	configMux.Lock()
-	defer configMux.Unlock()
-	globalConfig = cfg
+// ResetForTest makes the next call read viper again.
+func ResetForTest() {
 	clientOnce = sync.Once{}
-	globalClient = nil
-	initErr = nil
-}
-
-func createClient(cfg *Config) (*Client, error) {
-	return &Client{
-		config: cfg,
-		http: &http.Client{
-			Timeout: time.Duration(cfg.Timeout) * time.Second,
-		},
-	}, nil
+	globalClient, initErr = nil, nil
 }
 
 // Client is the NextPay API client.
 type Client struct {
-	config *Config
+	config Config
 	http   *http.Client
 }
 
-// Get returns the initialized client.
-func Get() (*Client, error) {
-	if err := ensureInitialized(); err != nil {
-		return nil, err
-	}
-	return globalClient, nil
-}
-
-// Response is the standard API envelope: {code, message, data}.
-type Response struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
+// envelope is the server's answer: {code, message, data}. Code is a pointer because a JSON
+// body without it (a proxy's error, say) must not read as 0, success.
+type envelope struct {
+	Code    *int            `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
 }
 
 // --- Data types (mirror the server DTOs) ---
@@ -204,7 +112,7 @@ type Plan struct {
 	CreatedAt    int64  `json:"createdAt"` // unix seconds
 }
 
-// User is the slim user view embedded in orders, subscriptions and contracts.
+// User is the slim user view embedded in orders and subscriptions.
 // The App side only ever sees its own UserID (the external id it supplied); the
 // server's internal uuid is never exposed on these App-facing endpoints.
 type User struct {
@@ -251,36 +159,6 @@ type Subscription struct {
 	CreatedAt          int64  `json:"createdAt"`
 	Plan               *Plan  `json:"plan,omitempty"`
 	User               *User  `json:"user,omitempty"`
-}
-
-// PendingCharge is a post-paid charge as returned by list/get.
-type PendingCharge struct {
-	UUID             string `json:"uuid"`
-	SubscriptionUUID string `json:"subscriptionUuid"`
-	Amount           uint64 `json:"amount"`
-	Currency         string `json:"currency"`
-	Description      string `json:"description"`
-	BillingPeriod    string `json:"billingPeriod"` // YYYY-MM
-	Status           string `json:"status"`
-	BilledAt         int64  `json:"billedAt,omitempty"`
-	Metadata         string `json:"metadata,omitempty"`
-	CreatedAt        int64  `json:"createdAt"`
-}
-
-// RechargeContract is an auto-recharge contract as returned by get.
-type RechargeContract struct {
-	UUID                  string `json:"uuid"`
-	DefaultAmount         uint64 `json:"defaultAmount"`
-	Currency              string `json:"currency"`
-	Status                string `json:"status"` // pending_setup, active, cancelled, failed
-	PaymentMethodLast4    string `json:"paymentMethodLast4,omitempty"`
-	PaymentMethodBrand    string `json:"paymentMethodBrand,omitempty"`
-	PaymentMethodExpMonth int    `json:"paymentMethodExpMonth,omitempty"`
-	PaymentMethodExpYear  int    `json:"paymentMethodExpYear,omitempty"`
-	WebhookURL            string `json:"webhookUrl,omitempty"`
-	ActivatedAt           int64  `json:"activatedAt,omitempty"`
-	CreatedAt             int64  `json:"createdAt"`
-	User                  *User  `json:"user,omitempty"`
 }
 
 // --- Request/result types ---
@@ -361,8 +239,8 @@ type SubscriptionResult struct {
 // GrantSubscriptionRequest directly grants a user an active subscription with
 // no first payment (comps, partnerships, operational make-goods).
 type GrantSubscriptionRequest struct {
-	UserID         string `json:"userId,omitempty"` // app-side user id; one of UserID/Email required
-	Email          string `json:"email,omitempty"`  // used to create the user if UserID absent
+	UserID         string `json:"userId,omitempty"` // app-side user id (required)
+	Email          string `json:"email,omitempty"`  // used when the grant creates the user
 	Name           string `json:"name,omitempty"`   // optional display name
 	Code           string `json:"code"`             // plan code (required)
 	ObjectID       string `json:"objectId,omitempty"`
@@ -422,73 +300,6 @@ type RenewResult struct {
 	PaymentURL string `json:"paymentUrl"`
 }
 
-// PendingChargeRequest creates a post-paid charge.
-type PendingChargeRequest struct {
-	SubscriptionID string `json:"subscriptionId"`
-	Amount         uint64 `json:"amount"` // in cents, > 0
-	Description    string `json:"description"`
-	Metadata       string `json:"metadata,omitempty"`
-}
-
-// PendingChargeResult is the result of CreatePendingCharge (distinct from the
-// PendingCharge shape returned by list/get).
-type PendingChargeResult struct {
-	ChargeID            string `json:"chargeId"`
-	AppID               string `json:"appId"`
-	UserID              string `json:"userId"`
-	SubscriptionID      string `json:"subscriptionId"`
-	Amount              uint64 `json:"amount"`
-	Currency            string `json:"currency"`
-	Description         string `json:"description"`
-	BillingPeriod       string `json:"billingPeriod"`
-	Status              string `json:"status"`
-	StripeInvoiceItemID string `json:"stripeInvoiceItemId,omitempty"`
-	CreatedAt           int64  `json:"createdAt"`
-}
-
-// RechargeContractRequest creates an auto-recharge contract.
-type RechargeContractRequest struct {
-	UserID        string `json:"userId"`
-	Email         string `json:"email"`
-	Name          string `json:"name,omitempty"`
-	DefaultAmount uint64 `json:"defaultAmount"` // in cents, > 0
-	Currency      string `json:"currency,omitempty"`
-	OrderUUID     string `json:"orderUuid"`               // required; related order used on fallback
-	AllowFallback *bool  `json:"allowFallback,omitempty"` // allow degrade to one-time payment; default true
-	SuccessURL    string `json:"successUrl,omitempty"`
-	CancelURL     string `json:"cancelUrl,omitempty"`
-	WebhookURL    string `json:"webhookUrl,omitempty"`
-}
-
-// RechargeContractResult is the result of CreateRechargeContract.
-type RechargeContractResult struct {
-	ContractID       string `json:"contractId"`
-	UserID           string `json:"userId"`
-	DefaultAmount    uint64 `json:"defaultAmount"`
-	Currency         string `json:"currency"`
-	Status           string `json:"status"`
-	PaymentURL       string `json:"paymentUrl"`
-	AuthorizationURL string `json:"authorizationUrl"`
-	CreatedAt        int64  `json:"createdAt"`
-}
-
-// ChargeRequest executes a charge against a contract.
-type ChargeRequest struct {
-	Amount         uint64 `json:"amount"` // in cents, > 0
-	IdempotencyKey string `json:"idempotencyKey"`
-	Description    string `json:"description,omitempty"`
-	Metadata       string `json:"metadata,omitempty"`
-}
-
-// ChargeResult is the result of ChargeContract.
-type ChargeResult struct {
-	ChargeID              string `json:"chargeId"`
-	Status                string `json:"status"`
-	Amount                uint64 `json:"amount"`
-	Currency              string `json:"currency"`
-	StripePaymentIntentID string `json:"stripePaymentIntentId,omitempty"`
-}
-
 // WalletDepositRequest credits a user's wallet. The user (identified by UserID,
 // the app-side user id) is created on demand, so Email is required here.
 type WalletDepositRequest struct {
@@ -546,8 +357,8 @@ func CreateOrder(ctx context.Context, req *OrderRequest) (*OrderResult, error) {
 }
 
 // ConfirmPayment locks the payment method of a pending order and returns the
-// Stripe Checkout URL. The server rejects orders older than 30 minutes (order
-// expired) and orders that are no longer pending; both surface as *APIError.
+// Stripe Checkout URL. The server rejects expired orders and orders that are no
+// longer pending; both surface as *APIError.
 func ConfirmPayment(ctx context.Context, orderUUID string, req *ConfirmPaymentRequest) (*ConfirmPaymentResult, error) {
 	return do(ctx, func(ctx context.Context, c *Client) (*ConfirmPaymentResult, error) {
 		return c.confirmPayment(ctx, orderUUID, req)
@@ -575,7 +386,7 @@ func CreateSubscription(ctx context.Context, req *SubscriptionRequest) (*Subscri
 // So to make a granted paid subscription keep auto-charging, keep the user's
 // wallet topped up (see WalletDeposit) — renewal is wallet-first. Off-session
 // card auto-renewal is NOT possible after a grant: that requires a card mandate
-// the user established through normal checkout or a recharge contract.
+// the user established through normal checkout.
 //
 // Idempotent on req.IdempotencyKey: a retry with the same key and parameters
 // returns the same subscription. No webhook is emitted — the caller already has
@@ -586,11 +397,6 @@ func CreateSubscription(ctx context.Context, req *SubscriptionRequest) (*Subscri
 //   - 400301: the plan does not exist
 func GrantSubscription(ctx context.Context, req *GrantSubscriptionRequest) (*GrantResult, error) {
 	return do(ctx, func(ctx context.Context, c *Client) (*GrantResult, error) { return c.grantSubscription(ctx, req) })
-}
-
-// GetOrders returns the first page of orders for a user.
-func GetOrders(ctx context.Context, userID string) ([]Order, error) {
-	return do(ctx, func(ctx context.Context, c *Client) ([]Order, error) { return c.getOrders(ctx, userID) })
 }
 
 // GetOrder returns a single order by its uuid.
@@ -623,17 +429,6 @@ func UpdatePlan(ctx context.Context, code string, req *UpdatePlanRequest) error 
 	return err
 }
 
-// DeletePlan soft-deletes a plan identified by its code.
-func DeletePlan(ctx context.Context, code string) error {
-	_, err := do(ctx, func(ctx context.Context, c *Client) (struct{}, error) { return struct{}{}, c.deletePlan(ctx, code) })
-	return err
-}
-
-// GetSubscriptions returns the first page of subscriptions for a user.
-func GetSubscriptions(ctx context.Context, userID string) ([]Subscription, error) {
-	return do(ctx, func(ctx context.Context, c *Client) ([]Subscription, error) { return c.getSubscriptions(ctx, userID) })
-}
-
 // GetSubscription returns a single subscription by its uuid.
 func GetSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
 	return do(ctx, func(ctx context.Context, c *Client) (*Subscription, error) {
@@ -654,9 +449,8 @@ func SetAutoRenew(ctx context.Context, subscriptionUUID string, enabled bool) er
 // CancelSubscription immediately and permanently terminates a subscription.
 //
 // This is the hard "cancel now" path — typically an admin/support action
-// (refund, fraud, account deletion). For everyday customer flows prefer:
-//   - SetAutoRenew(id, false): stop auto-renew, keep access until period end
-//   - PauseSubscription(id):   suspend with the option to resume later
+// (refund, fraud, account deletion). For an everyday customer flow prefer
+// SetAutoRenew(id, false): stop auto-renew, keep access until the period end.
 func CancelSubscription(ctx context.Context, subscriptionUUID string) error {
 	_, err := do(ctx, func(ctx context.Context, c *Client) (struct{}, error) {
 		return struct{}{}, c.cancelSubscription(ctx, subscriptionUUID)
@@ -664,86 +458,14 @@ func CancelSubscription(ctx context.Context, subscriptionUUID string) error {
 	return err
 }
 
-// PauseSubscription pauses an active subscription.
-func PauseSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*Subscription, error) {
-		return c.pauseSubscription(ctx, subscriptionUUID)
-	})
-}
-
-// ResumeSubscription resumes a paused subscription (or clears a pending
-// pause-at-period-end). If the current period has already expired the server
-// asks the caller to renew manually via RenewSubscription.
-func ResumeSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*Subscription, error) {
-		return c.resumeSubscription(ctx, subscriptionUUID)
-	})
-}
-
 // RenewSubscription creates a manual renewal order and returns its payment URL.
-// The payer returns to the app's default success / cancel URLs; use
-// RenewSubscriptionWith to choose them per call.
-func RenewSubscription(ctx context.Context, subscriptionUUID string) (*RenewResult, error) {
-	return RenewSubscriptionWith(ctx, subscriptionUUID, nil)
-}
-
-// RenewSubscriptionWith is RenewSubscription with per-call options. A repeated
-// call for the same unpaid period returns the same order and applies the URLs
-// given in that call. opts may be nil.
-func RenewSubscriptionWith(ctx context.Context, subscriptionUUID string, opts *RenewOptions) (*RenewResult, error) {
+// A repeated call for the same unpaid period returns the same order and applies
+// the URLs given in that call. opts may be nil: the payer then returns to the
+// app's default URLs.
+func RenewSubscription(ctx context.Context, subscriptionUUID string, opts *RenewOptions) (*RenewResult, error) {
 	return do(ctx, func(ctx context.Context, c *Client) (*RenewResult, error) {
 		return c.renewSubscription(ctx, subscriptionUUID, opts)
 	})
-}
-
-// CreatePendingCharge creates a post-paid charge for a subscription.
-func CreatePendingCharge(ctx context.Context, req *PendingChargeRequest) (*PendingChargeResult, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*PendingChargeResult, error) {
-		return c.createPendingCharge(ctx, req)
-	})
-}
-
-// GetPendingCharges returns the first page of pending charges for a subscription.
-func GetPendingCharges(ctx context.Context, subscriptionUUID string) ([]PendingCharge, error) {
-	return do(ctx, func(ctx context.Context, c *Client) ([]PendingCharge, error) {
-		return c.getPendingCharges(ctx, subscriptionUUID)
-	})
-}
-
-// GetPendingCharge returns a single pending charge by its uuid.
-func GetPendingCharge(ctx context.Context, chargeUUID string) (*PendingCharge, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*PendingCharge, error) {
-		return c.getPendingCharge(ctx, chargeUUID)
-	})
-}
-
-// CreateRechargeContract creates a new auto-recharge contract.
-func CreateRechargeContract(ctx context.Context, req *RechargeContractRequest) (*RechargeContractResult, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*RechargeContractResult, error) {
-		return c.createRechargeContract(ctx, req)
-	})
-}
-
-// GetRechargeContract returns a recharge contract by its uuid.
-func GetRechargeContract(ctx context.Context, contractUUID string) (*RechargeContract, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*RechargeContract, error) {
-		return c.getRechargeContract(ctx, contractUUID)
-	})
-}
-
-// ChargeContract executes a charge against a contract.
-func ChargeContract(ctx context.Context, contractUUID string, req *ChargeRequest) (*ChargeResult, error) {
-	return do(ctx, func(ctx context.Context, c *Client) (*ChargeResult, error) {
-		return c.chargeContract(ctx, contractUUID, req)
-	})
-}
-
-// CancelRechargeContract cancels a recharge contract.
-func CancelRechargeContract(ctx context.Context, contractUUID string) error {
-	_, err := do(ctx, func(ctx context.Context, c *Client) (struct{}, error) {
-		return struct{}{}, c.cancelRechargeContract(ctx, contractUUID)
-	})
-	return err
 }
 
 // WalletDeposit credits a user's wallet (creating the user on demand).
@@ -779,59 +501,60 @@ func do[T any](ctx context.Context, fn func(context.Context, *Client) (T, error)
 	if client, ok := ctx.Value(clientCtxKey{}).(*Client); ok && client != nil {
 		return fn(ctx, client)
 	}
-	client, err := Get()
+	client, err := defaultClient()
 	if err != nil {
 		return zero, err
 	}
 	return fn(ctx, client)
 }
 
-// doRequest performs an authenticated request and returns the decoded envelope.
-// A non-zero response code is mapped to *APIError.
-func (c *Client) doRequest(ctx context.Context, method, path string, body any) (*Response, error) {
+// doRequest performs an authenticated request and returns the data of a successful answer.
+// The response body never goes into an error: a proxy's error page may echo the access key.
+func (c *Client) doRequest(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
 	var reqBody io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal request: %w", err)
+			return nil, fmt.Errorf("nextpay: marshal request: %w", err)
 		}
 		reqBody = bytes.NewReader(data)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.config.Endpoint+path, reqBody)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("nextpay: create request: %w", err)
 	}
 
-	// AccessKey auth: the server reads X-Access-Key. (Authorization: Bearer is
-	// parsed as a JWT and would be rejected.)
+	// The server reads the access key from this header; it parses Authorization: Bearer as a JWT.
 	req.Header.Set("X-Access-Key", c.config.AccessKey)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
+		return nil, fmt.Errorf("nextpay: request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, fmt.Errorf("nextpay: read response: %w", err)
 	}
 
-	var apiResp Response
-	if err := json.Unmarshal(respBody, &apiResp); err != nil {
-		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
-		}
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	var env envelope
+	decodeErr := json.Unmarshal(respBody, &env)
+	if env.Code != nil && *env.Code != 0 {
+		return nil, &APIError{Code: *env.Code, Message: env.Message}
 	}
-
-	if apiResp.Code != 0 {
-		return nil, &APIError{Code: apiResp.Code, Message: apiResp.Message}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("nextpay: HTTP %d", resp.StatusCode)
 	}
-
-	return &apiResp, nil
+	if decodeErr != nil {
+		return nil, fmt.Errorf("nextpay: decode response: %w", decodeErr)
+	}
+	if env.Code == nil {
+		return nil, fmt.Errorf("nextpay: HTTP %d: response has no code", resp.StatusCode)
+	}
+	return env.Data, nil
 }
 
 // decodeData unmarshals a single-object data payload into T.
@@ -857,53 +580,45 @@ func decodeItems[T any](raw json.RawMessage) ([]T, error) {
 // --- Client methods: checkout ---
 
 func (c *Client) createOrder(ctx context.Context, req *OrderRequest) (*OrderResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/checkout/order", req)
+	data, err := c.doRequest(ctx, "POST", "/api/checkout/order", req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[OrderResult](resp.Data)
+	return decodeData[OrderResult](data)
 }
 
 func (c *Client) createSubscription(ctx context.Context, req *SubscriptionRequest) (*SubscriptionResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/checkout/subscription", req)
+	data, err := c.doRequest(ctx, "POST", "/api/checkout/subscription", req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[SubscriptionResult](resp.Data)
+	return decodeData[SubscriptionResult](data)
 }
 
 func (c *Client) confirmPayment(ctx context.Context, orderUUID string, req *ConfirmPaymentRequest) (*ConfirmPaymentResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/checkout/"+url.PathEscape(orderUUID)+"/confirm", req)
+	data, err := c.doRequest(ctx, "POST", "/api/checkout/"+url.PathEscape(orderUUID)+"/confirm", req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[ConfirmPaymentResult](resp.Data)
+	return decodeData[ConfirmPaymentResult](data)
 }
 
 func (c *Client) grantSubscription(ctx context.Context, req *GrantSubscriptionRequest) (*GrantResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/checkout/subscription/grant", req)
+	data, err := c.doRequest(ctx, "POST", "/api/checkout/subscription/grant", req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[GrantResult](resp.Data)
+	return decodeData[GrantResult](data)
 }
 
 // --- Client methods: orders ---
 
-func (c *Client) getOrders(ctx context.Context, userID string) ([]Order, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/users/"+url.PathEscape(userID)+"/orders?pageSize=100", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeItems[Order](resp.Data)
-}
-
 func (c *Client) getOrder(ctx context.Context, orderUUID string) (*Order, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/orders/"+url.PathEscape(orderUUID), nil)
+	data, err := c.doRequest(ctx, "GET", "/api/orders/"+url.PathEscape(orderUUID), nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Order](resp.Data)
+	return decodeData[Order](data)
 }
 
 // --- Client methods: plans ---
@@ -913,27 +628,27 @@ func (c *Client) listPlans(ctx context.Context, includeInactive bool) ([]Plan, e
 	if includeInactive {
 		path += "?activeOnly=false"
 	}
-	resp, err := c.doRequest(ctx, "GET", path, nil)
+	data, err := c.doRequest(ctx, "GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeItems[Plan](resp.Data)
+	return decodeItems[Plan](data)
 }
 
 func (c *Client) getPlan(ctx context.Context, code string) (*Plan, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/plans/"+url.PathEscape(code), nil)
+	data, err := c.doRequest(ctx, "GET", "/api/plans/"+url.PathEscape(code), nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Plan](resp.Data)
+	return decodeData[Plan](data)
 }
 
 func (c *Client) createPlan(ctx context.Context, req *CreatePlanRequest) (*Plan, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/plans", req)
+	data, err := c.doRequest(ctx, "POST", "/api/plans", req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Plan](resp.Data)
+	return decodeData[Plan](data)
 }
 
 func (c *Client) updatePlan(ctx context.Context, code string, req *UpdatePlanRequest) error {
@@ -941,27 +656,14 @@ func (c *Client) updatePlan(ctx context.Context, code string, req *UpdatePlanReq
 	return err
 }
 
-func (c *Client) deletePlan(ctx context.Context, code string) error {
-	_, err := c.doRequest(ctx, "DELETE", "/api/plans/"+url.PathEscape(code), nil)
-	return err
-}
-
 // --- Client methods: subscriptions ---
 
-func (c *Client) getSubscriptions(ctx context.Context, userID string) ([]Subscription, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/users/"+url.PathEscape(userID)+"/subscriptions?pageSize=100", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeItems[Subscription](resp.Data)
-}
-
 func (c *Client) getSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/subscriptions/"+url.PathEscape(subscriptionUUID), nil)
+	data, err := c.doRequest(ctx, "GET", "/api/subscriptions/"+url.PathEscape(subscriptionUUID), nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[Subscription](resp.Data)
+	return decodeData[Subscription](data)
 }
 
 func (c *Client) setAutoRenew(ctx context.Context, subscriptionUUID string, enabled bool) error {
@@ -978,90 +680,16 @@ func (c *Client) cancelSubscription(ctx context.Context, subscriptionUUID string
 	return err
 }
 
-func (c *Client) pauseSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/subscriptions/"+url.PathEscape(subscriptionUUID)+"/pause", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[Subscription](resp.Data)
-}
-
-func (c *Client) resumeSubscription(ctx context.Context, subscriptionUUID string) (*Subscription, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/subscriptions/"+url.PathEscape(subscriptionUUID)+"/resume", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[Subscription](resp.Data)
-}
-
 func (c *Client) renewSubscription(ctx context.Context, subscriptionUUID string, opts *RenewOptions) (*RenewResult, error) {
-	var body any // no body at all when there are no options, as before
+	var body any // no body at all when there are no options
 	if opts != nil && (opts.SuccessURL != "" || opts.CancelURL != "") {
 		body = opts
 	}
-	resp, err := c.doRequest(ctx, "POST", "/api/subscriptions/"+url.PathEscape(subscriptionUUID)+"/renew", body)
+	data, err := c.doRequest(ctx, "POST", "/api/subscriptions/"+url.PathEscape(subscriptionUUID)+"/renew", body)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[RenewResult](resp.Data)
-}
-
-// --- Client methods: billing (post-paid) ---
-
-func (c *Client) createPendingCharge(ctx context.Context, req *PendingChargeRequest) (*PendingChargeResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/billing/pending-charges", req)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[PendingChargeResult](resp.Data)
-}
-
-func (c *Client) getPendingCharges(ctx context.Context, subscriptionUUID string) ([]PendingCharge, error) {
-	resp, err := c.doRequest(ctx, "GET",
-		"/api/billing/pending-charges?subscriptionId="+url.QueryEscape(subscriptionUUID)+"&pageSize=100", nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeItems[PendingCharge](resp.Data)
-}
-
-func (c *Client) getPendingCharge(ctx context.Context, chargeUUID string) (*PendingCharge, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/billing/pending-charges/"+url.PathEscape(chargeUUID), nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[PendingCharge](resp.Data)
-}
-
-// --- Client methods: recharge contracts ---
-
-func (c *Client) createRechargeContract(ctx context.Context, req *RechargeContractRequest) (*RechargeContractResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/recharge-contracts", req)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[RechargeContractResult](resp.Data)
-}
-
-func (c *Client) getRechargeContract(ctx context.Context, contractUUID string) (*RechargeContract, error) {
-	resp, err := c.doRequest(ctx, "GET", "/api/recharge-contracts/"+url.PathEscape(contractUUID), nil)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[RechargeContract](resp.Data)
-}
-
-func (c *Client) chargeContract(ctx context.Context, contractUUID string, req *ChargeRequest) (*ChargeResult, error) {
-	resp, err := c.doRequest(ctx, "POST", "/api/recharge-contracts/"+url.PathEscape(contractUUID)+"/charge", req)
-	if err != nil {
-		return nil, err
-	}
-	return decodeData[ChargeResult](resp.Data)
-}
-
-func (c *Client) cancelRechargeContract(ctx context.Context, contractUUID string) error {
-	_, err := c.doRequest(ctx, "DELETE", "/api/recharge-contracts/"+url.PathEscape(contractUUID), nil)
-	return err
+	return decodeData[RenewResult](data)
 }
 
 // --- Client methods: wallets ---
@@ -1073,33 +701,33 @@ func walletPath(userID, action string) string {
 }
 
 func (c *Client) walletDeposit(ctx context.Context, req *WalletDepositRequest) (*WalletOperation, error) {
-	resp, err := c.doRequest(ctx, "POST", walletPath(req.UserID, "deposit"), req)
+	data, err := c.doRequest(ctx, "POST", walletPath(req.UserID, "deposit"), req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[WalletOperation](resp.Data)
+	return decodeData[WalletOperation](data)
 }
 
 func (c *Client) walletDeduct(ctx context.Context, req *WalletDeductRequest) (*WalletOperation, error) {
-	resp, err := c.doRequest(ctx, "POST", walletPath(req.UserID, "deduct"), req)
+	data, err := c.doRequest(ctx, "POST", walletPath(req.UserID, "deduct"), req)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[WalletOperation](resp.Data)
+	return decodeData[WalletOperation](data)
 }
 
 func (c *Client) walletBalance(ctx context.Context, userID string) (*WalletBalance, error) {
-	resp, err := c.doRequest(ctx, "GET", walletPath(userID, "balance"), nil)
+	data, err := c.doRequest(ctx, "GET", walletPath(userID, "balance"), nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeData[WalletBalance](resp.Data)
+	return decodeData[WalletBalance](data)
 }
 
 func (c *Client) walletTransactions(ctx context.Context, userID string) ([]WalletTransaction, error) {
-	resp, err := c.doRequest(ctx, "GET", walletPath(userID, "transactions")+"?pageSize=100", nil)
+	data, err := c.doRequest(ctx, "GET", walletPath(userID, "transactions")+"?pageSize=100", nil)
 	if err != nil {
 		return nil, err
 	}
-	return decodeItems[WalletTransaction](resp.Data)
+	return decodeItems[WalletTransaction](data)
 }
