@@ -1,0 +1,4 @@
+# Keys that util reads. It is a top-level key, not util.*.
+
+# Development mode: IsDev() returns true, and SetConfigFile leaves gin in debug mode.
+is_dev: false

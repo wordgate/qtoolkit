@@ -1,92 +1,80 @@
 package util
 
-/*
-邀请码容量对照表（约等于最大可编码ID+1）
-
-| 长度 | 区分大小写（55种字符） | 不区分大小写（32种字符） |
-|------|----------------------|-------------------------|
-| 4    | 9,150,625            | 1,048,576               |
-| 5    | 503,284,375          | 33,554,432              |
-| 6    | 27,680,640,625       | 1,073,741,824           |
-| 7    | 1,522,435,234,375    | 34,359,738,368          |
-| 8    | 83,734,937,890,625   | 1,099,511,627,776       |
-
-说明：
-- 区分大小写：CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"（共55种字符）
-- 不区分大小写：CHARSET_CASE_INSENSITIVE = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"（共32种字符）
-- 实际可用数量 = pow(字符集长度, 邀请码长度)
-*/
-
 import (
 	"errors"
+	"math/bits"
 	"math/rand"
 	"strings"
 )
 
+// Codes already issued depend on these two alphabets, on the shuffle and on the
+// arithmetic below: none of them may ever change.
 const (
-	// 此处绝对不可再变更，因为已经有业务使用
-	CHARSET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"
-	// 只包含大写字母和数字，去除易混淆字符（0, 1, O, I, L）
-	CHARSET_CASE_INSENSITIVE = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	charsetCaseSensitive   = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"
+	charsetCaseInsensitive = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 )
 
+var errInvalidCode = errors.New("invalid code")
+
+// NumEncoder turns ids into fixed-length codes and back, for invite codes.
 type NumEncoder struct {
 	length        int
 	coprime       int
 	decodeFactor  uint16
 	maxSupport    uint64
-	charset       string
+	charset       string // shuffled by the seed
 	caseSensitive bool
-	base          uint64 // 字符集长度（区分大小写时为55，不区分时为32）
+	base          uint64
 }
 
-// NewNumEncoder 创建一个数字编码器
-// length 编码长度
-// seed 随机种子
-// caseSensitive 是否区分大小写
+// NewNumEncoder returns the encoder of codes of the given length: 1 to 11
+// characters with case, 1 to 12 without. The seed chooses the codes.
 func NewNumEncoder(length uint8, seed int64, caseSensitive bool) (*NumEncoder, error) {
-	var charset string
-	if caseSensitive {
-		charset = CHARSET
-	} else {
-		charset = CHARSET_CASE_INSENSITIVE
+	if length == 0 {
+		return nil, errors.New("code length must not be 0")
 	}
-	shuffledCharset := shuffleCharset(charset, seed)
-	base := uint64(len(charset)) // 根据实际字符集长度设置 base
+	charset := charsetCaseInsensitive
+	if caseSensitive {
+		charset = charsetCaseSensitive
+	}
+	base := uint64(len(charset))
 
-	encoder := &NumEncoder{
+	// The number of ids, base^length, has to fit into a uint64.
+	capacity := uint64(1)
+	for range length {
+		high, low := bits.Mul64(capacity, base)
+		if high != 0 {
+			return nil, errors.New("code length too large")
+		}
+		capacity = low
+	}
+
+	return &NumEncoder{
 		length:        int(length),
 		coprime:       int(minCoprime(uint64(length))),
 		decodeFactor:  uint16(len(charset)) * uint16(length),
-		maxSupport:    pow(uint64(len(charset)), uint64(length)) - 1,
-		charset:       shuffledCharset,
+		maxSupport:    capacity - 1,
+		charset:       shuffleCharset(charset, seed),
 		caseSensitive: caseSensitive,
-		base:          base, // 初始化实例的 base 字段
-	}
-
-	return encoder, nil
+		base:          base,
+	}, nil
 }
 
-func (g *NumEncoder) MaxSupportID() uint64 {
-	return g.maxSupport
-}
-
-// Encode 通过id获取指定邀请码（进制法+扩散+混淆）
+// Encode returns the code of id.
 func (g *NumEncoder) Encode(id uint64) (string, error) {
 	if id > g.maxSupport {
 		return "", errors.New("id out of range")
 	}
 
+	// Digits of id, each shifted by the first one so that neighbours differ.
 	idx := make([]uint16, g.length)
-
-	// 扩散
 	for i := 0; i < g.length; i++ {
-		idx[i] = uint16(id % g.base)                          // 使用实例的 base
-		idx[i] = (idx[i] + uint16(i)*idx[0]) % uint16(g.base) // 使用实例的 base
-		id /= g.base                                          // 使用实例的 base
+		idx[i] = uint16(id % g.base)
+		idx[i] = (idx[i] + uint16(i)*idx[0]) % uint16(g.base)
+		id /= g.base
 	}
 
-	// 混淆
+	// The digits are written out of order.
 	var buf strings.Builder
 	buf.Grow(g.length)
 	for i := 0; i < g.length; i++ {
@@ -97,50 +85,53 @@ func (g *NumEncoder) Encode(id uint64) (string, error) {
 	return buf.String(), nil
 }
 
-// Decode 通过邀请码反推id
-func (g *NumEncoder) Decode(code string) uint64 {
+// Decode returns the id of a code. Anything Encode cannot have written is an
+// error: another length, or a character outside the alphabet. When case does not
+// count, lower case is accepted. A typo inside the alphabet gives another id.
+func (g *NumEncoder) Decode(code string) (uint64, error) {
 	if !g.caseSensitive {
 		code = strings.ToUpper(code)
 	}
-	var idx = make([]uint16, g.length)
-	for i, c := range code {
-		idx[i*g.coprime%g.length] = uint16(strings.IndexRune(g.charset, c)) // 反推下标数组
+	if len(code) != g.length {
+		return 0, errInvalidCode
+	}
+	idx := make([]uint16, g.length)
+	for i := 0; i < g.length; i++ {
+		n := strings.IndexByte(g.charset, code[i])
+		if n < 0 {
+			return 0, errInvalidCode
+		}
+		idx[i*g.coprime%g.length] = uint16(n)
 	}
 
 	var id uint64
 	for i := g.length - 1; i >= 0; i-- {
-		id *= g.base                                                           // 使用实例的 base
-		idx[i] = (idx[i] + g.decodeFactor - idx[0]*uint16(i)) % uint16(g.base) // 使用实例的 base
+		id *= g.base
+		idx[i] = (idx[i] + g.decodeFactor - idx[0]*uint16(i)) % uint16(g.base)
 		id += uint64(idx[i])
 	}
 
-	return id
+	return id, nil
 }
 
-// 求uint64类型n的最小互质数
+// minCoprime returns the smallest number above 1 that is coprime to n.
 func minCoprime(n uint64) uint64 {
-	// 如果n是1，那么最小互质数是2
 	if n == 1 {
 		return 2
 	}
-	// 从2开始遍历，找到第一个和n互质的数
 	for i := uint64(2); i < n; i++ {
-		// 如果i和n的最大公约数是1，那么i就是最小互质数
 		if isCoprime(i, n) {
 			return i
 		}
 	}
-	// 如果没有找到，那么返回n+1，因为n+1一定和n互质
+	// Only n == 2 gets here; n+1 is always coprime to n.
 	return n + 1
 }
 
-// 判断两个数是否互质
 func isCoprime(n, m uint64) bool {
-	// 求最大公因数
 	return gcd(n, m) == 1
 }
 
-// 辗转相除法求最大公因数
 func gcd(n, m uint64) uint64 {
 	if m == 0 {
 		return n
@@ -148,23 +139,13 @@ func gcd(n, m uint64) uint64 {
 	return gcd(m, n%m)
 }
 
-// 求n的m次方
-func pow(n, m uint64) uint64 {
-	sum := n
-	for i := uint64(1); i < m; i++ {
-		sum *= n
-	}
-	return sum
-}
-
+// math/rand, not v2: issued codes depend on its sequence for a seed.
 func shuffleCharset(charset string, seed int64) string {
-	// 将字符串转换为 rune 切片以便打乱
 	chars := []rune(charset)
 
-	// 使用提供的 seed 创建随机数生成器
 	r := rand.New(rand.NewSource(seed))
 
-	// Fisher-Yates 洗牌算法
+	// Fisher-Yates.
 	for i := len(chars) - 1; i > 0; i-- {
 		j := r.Intn(i + 1)
 		chars[i], chars[j] = chars[j], chars[i]

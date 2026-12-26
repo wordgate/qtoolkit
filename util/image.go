@@ -1,125 +1,64 @@
 package util
 
 import (
-	"context"
 	"bytes"
-	"encoding/base64"
+	"context"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
-	"strings"
 
-	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 )
 
-func ImageToPng(ctx context.Context, imageBytes []byte) ([]byte, error) {
-	var img image.Image
-	var err error
+// A few bytes can claim an image of gigabytes. 40 megapixels is above what
+// most phone photos have. A decoded image of that size and its opaque copy take
+// 320 MB together, a 16 bit one 480 MB.
+const maxPixels = 40_000_000
 
-	contentType := http.DetectContentType(imageBytes)
-	switch contentType {
-	case "image/png":
-		return imageBytes, nil
-	case "image/webp":
-		img, err = webp.Decode(bytes.NewReader(imageBytes))
-	case "image/jpeg":
-		// Decode the PNG image bytes
-		img, err = jpeg.Decode(bytes.NewReader(imageBytes))
-	default:
-		return nil, fmt.Errorf("unable to convert %#v to jpeg", contentType)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	buf := new(bytes.Buffer)
-	if err := png.Encode(buf, img); err != nil {
-		return nil, err
-	}
-
-	return buf.Bytes(), nil
-}
-
+// ImageToJpeg returns a JPEG of a JPEG, PNG or WebP image of at most 40
+// megapixels. A JPEG is returned as it is; transparency becomes white.
 func ImageToJpeg(ctx context.Context, imageBytes []byte) ([]byte, error) {
-	var img image.Image
-	var err error
-
-	contentType := http.DetectContentType(imageBytes)
-	switch contentType {
+	var config func(io.Reader) (image.Config, error)
+	var decode func(io.Reader) (image.Image, error)
+	switch contentType := http.DetectContentType(imageBytes); contentType {
 	case "image/jpeg":
-		return imageBytes, nil
-	case "image/webp":
-		img, err = webp.Decode(bytes.NewReader(imageBytes))
+		config = jpeg.DecodeConfig
 	case "image/png":
-		// Decode the PNG image bytes
-		img, err = png.Decode(bytes.NewReader(imageBytes))
+		config, decode = png.DecodeConfig, png.Decode
+	case "image/webp":
+		config, decode = webp.DecodeConfig, webp.Decode
 	default:
-		return nil, fmt.Errorf("unable to convert %#v to jpeg", contentType)
+		return nil, fmt.Errorf("unable to convert %q to jpeg", contentType)
 	}
 
+	// The size comes from the header, before any pixel is allocated.
+	header, err := config(bytes.NewReader(imageBytes))
 	if err != nil {
 		return nil, err
 	}
+	if uint64(header.Width)*uint64(header.Height) > maxPixels {
+		return nil, fmt.Errorf("%dx%d image is over %d megapixels", header.Width, header.Height, maxPixels/1_000_000)
+	}
+	if decode == nil {
+		return imageBytes, nil
+	}
+
+	img, err := decode(bytes.NewReader(imageBytes))
+	if err != nil {
+		return nil, err
+	}
+	// JPEG has no transparency and would show it black.
+	flat := image.NewRGBA(img.Bounds())
+	draw.Draw(flat, flat.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(flat, flat.Bounds(), img, img.Bounds().Min, draw.Over)
 
 	buf := new(bytes.Buffer)
-	// encode the image as a JPEG file
-	if err := jpeg.Encode(buf, img, nil); err != nil {
+	if err := jpeg.Encode(buf, flat, nil); err != nil {
 		return nil, err
 	}
-
 	return buf.Bytes(), nil
-}
-
-func ImageAsBase64(ctx context.Context, imageBytes []byte) (string, error) {
-	bt, err := ImageToPng(ctx, imageBytes)
-	if err != nil {
-		return "", err
-	}
-	s := base64.StdEncoding.EncodeToString(bt)
-	return "data:image/png;base64," + s, nil
-}
-
-func ImageFromBase64(ctx context.Context, b64 string) ([]byte, error) {
-	s := strings.TrimPrefix(b64, "data:image/png;base64,")
-	if s == b64 {
-		return nil, fmt.Errorf("string is not start with 'data:base64/png;base64,'")
-	}
-	return base64.StdEncoding.DecodeString(s)
-}
-
-func ImageIsBase64(b64 string) bool {
-	s := strings.TrimPrefix(b64, "data:image/png;base64,")
-	return s != b64
-}
-
-func ImageResizeThenCorp(img image.Image, size int) image.Image {
-	// Determine the new dimensions preserving aspect ratio
-	var newWidth, newHeight int
-	if img.Bounds().Dx() > img.Bounds().Dy() {
-		newHeight = size
-		newWidth = img.Bounds().Dx() * size / img.Bounds().Dy()
-	} else {
-		newWidth = size
-		newHeight = img.Bounds().Dy() * size / img.Bounds().Dx()
-	}
-
-	// Resize the image
-	resizedImg := image.NewRGBA(image.Rect(0, 0, newWidth, newHeight))
-	draw.BiLinear.Scale(resizedImg, resizedImg.Bounds(), img, img.Bounds(), draw.Over, nil)
-
-	// Center crop the image to a square
-	cropRect := image.Rect(
-		(newWidth-size)/2,
-		(newHeight-size)/2,
-		(newWidth+size)/2,
-		(newHeight+size)/2,
-	)
-	croppedImg := image.NewRGBA(image.Rect(0, 0, size, size))
-	draw.Draw(croppedImg, croppedImg.Bounds(), resizedImg, cropRect.Min, draw.Src)
-
-	return croppedImg
 }
