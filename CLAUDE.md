@@ -42,7 +42,7 @@ Keys are `<module>.*`, except:
 | `riverqueue` | `river.*`; the service passes the pool, usually from `pg` |
 | `slogger` | `slog.*` |
 | `auth/oidc` | `auth.oidc.*`; the issuer and the session lifetime from `auth.*` |
-| `exchange` | `exchange_rate.*` |
+| `exchange` | `exchange_rate.api_key`, nothing else |
 | `openai/filesearch` | `openai.filesearch.*` → `ai.providers.openai.*` |
 
 ## Commands
@@ -66,5 +66,5 @@ the exception: it points at its siblings with `replace`, so it always builds aga
 ## Design documents
 
 Specs and plans are in `docs/superpowers/{specs,plans}/`. The TLA+ models are in `auth/spec/`,
-`redis/spec/` (the broadcast), `asynq/spec/` (the cron) and `growth/spec/` (Forget): change the model with the code it describes. How to run
+`redis/spec/` (the broadcast), `asynq/spec/` (the cron), `growth/spec/` (Forget) and `exchange/spec/` (callers sharing a fetch): change the model with the code it describes. How to run
 them: `auth/README.md` for the login kit, the `formal-verify` skill with `.matrix` and `.mutations` for the others.

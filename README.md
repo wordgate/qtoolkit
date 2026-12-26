@@ -72,7 +72,7 @@ Replace the following placeholders:
 - `YOUR_ISSUER_ID`: Your App Store Connect issuer ID
 - `YOUR_PRIVATE_KEY_CONTENT_HERE`: Your App Store Connect private key content
 
-#### Exchange Rate API (`exchange_rate_api_test.go`)
+#### Exchange Rate API (`exchange/exchange_config.yml`)
 - `YOUR_EXCHANGE_RATE_API_KEY`: Your exchange rate API key
 
 ## Security Best Practices
