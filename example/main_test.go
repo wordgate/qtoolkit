@@ -120,7 +120,7 @@ func TestExample_TenantFromPrincipal(t *testing.T) {
 
 func TestExample_AuthStoreBesideGuard(t *testing.T) {
 	a := start(t)
-	assert.ErrorIs(t, db.MustGet().Find(&[]course.Course{}).Error, tenant.ErrUnsafe, "the guard is open")
+	assert.ErrorIs(t, db.Get().Find(&[]course.Course{}).Error, tenant.ErrUnsafe, "the guard is open")
 
 	tokens, _ := a.member("ann@store.test", 21, "admin")
 	refresh := fmt.Sprintf(`{"refreshToken":%q}`, tokens["refreshToken"])
@@ -227,7 +227,7 @@ func TestNewPasswordWithACode(t *testing.T) {
 
 	// A code that went to an address that is no longer hers.
 	code = a.code("/auth/password/code", "ann@reset.test")
-	users := db.MustGet().Model(&access.User{})
+	users := db.Get().Model(&access.User{})
 	require.NoError(t, users.Where("email = ?", "ann@reset.test").Update("email", "ann@moved.test").Error)
 	status, _ = a.do("", "POST", "/auth/password", fmt.Sprintf(`{"email":"ann@moved.test","code":%q,"password":"another password"}`, code))
 	assert.Equal(t, 422, status)
@@ -237,7 +237,7 @@ func TestNewPasswordWithACode(t *testing.T) {
 func TestStorePassword(t *testing.T) {
 	a := start(t)
 	a.member("ann@store-password.test", 71, "member")
-	g, ctx := db.MustGet(), context.Background()
+	g, ctx := db.Get(), context.Background()
 	was, err := findAccount(g)(ctx, auth.Identity{Type: auth.Email, Value: "ann@store-password.test"})
 	require.NoError(t, err)
 	for name, change := range map[string]func(a *auth.Account){
@@ -263,7 +263,7 @@ func TestStorePassword(t *testing.T) {
 func TestOldPasswordHash(t *testing.T) {
 	a := start(t)
 	a.member("ann@old-hash.test", 72, "member")
-	users := func() *gorm.DB { return db.MustGet().Model(&access.User{}).Where("email = ?", "ann@old-hash.test") }
+	users := func() *gorm.DB { return db.Get().Model(&access.User{}).Where("email = ?", "ann@old-hash.test") }
 	old, err := bcrypt.GenerateFromPassword([]byte("abc12"), bcrypt.MinCost)
 	require.NoError(t, err)
 	require.NoError(t, users().Update("password_hash", string(old)).Error)

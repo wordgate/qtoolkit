@@ -1,10 +1,16 @@
 package db
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/spf13/viper"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -43,16 +49,16 @@ const (
 	defaultConnMaxIdleTime = 5 * time.Minute
 )
 
-// Config represents database configuration
-type Config struct {
-	DSN   string `yaml:"dsn" json:"dsn"`     // MySQL DSN connection string
-	Debug bool   `yaml:"debug" json:"debug"` // Enable debug mode
+// config is database.* as read from viper
+type config struct {
+	DSN   string // MySQL DSN connection string
+	Debug bool   // Enable debug mode
 
 	// Connection pool tuning (all optional; <= 0 means "use default").
-	MaxOpenConns    int `yaml:"max_open_conns" json:"max_open_conns"`                         // 0 = unlimited (default)
-	MaxIdleConns    int `yaml:"max_idle_conns" json:"max_idle_conns"`                         // defaults to defaultMaxIdleConns
-	ConnMaxLifetime int `yaml:"conn_max_lifetime_seconds" json:"conn_max_lifetime_seconds"`   // seconds; defaults to defaultConnMaxLifetime
-	ConnMaxIdleTime int `yaml:"conn_max_idle_time_seconds" json:"conn_max_idle_time_seconds"` // seconds; 0 = no idle timeout (default)
+	MaxOpenConns    int // 0 = unlimited (default)
+	MaxIdleConns    int // defaults to defaultMaxIdleConns
+	ConnMaxLifetime int // seconds; defaults to defaultConnMaxLifetime
+	ConnMaxIdleTime int // seconds; 0 = no idle timeout (default)
 }
 
 // poolSettings holds the effective pool parameters after defaults are applied.
@@ -66,7 +72,7 @@ type poolSettings struct {
 // resolvePool computes the effective connection-pool settings from cfg,
 // applying the defaults above where a field is unset (<= 0). Kept pure
 // (no *sql.DB) so the defaults are unit-testable without a live database.
-func resolvePool(cfg *Config) poolSettings {
+func resolvePool(cfg *config) poolSettings {
 	p := poolSettings{
 		maxOpen:     defaultMaxOpenConns,
 		maxIdle:     defaultMaxIdleConns,
@@ -89,129 +95,119 @@ func resolvePool(cfg *Config) poolSettings {
 }
 
 var (
-	globalDB *gorm.DB
-	initOnce sync.Once
-	initErr  error
+	// Variables so that tests can shorten them.
+	connectTimeout = 5 * time.Second // the longest an attempt to connect may take
+	retryAfter     = time.Second     // how long a failed attempt answers every Get
+
+	handle atomic.Pointer[gorm.DB] // set once, read without the lock
+
+	mu       sync.Mutex // one attempt at a time; guards failure and failedAt
+	failure  error
+	failedAt time.Time
 )
 
-// loadConfigFromViper loads database configuration from viper
-// Configuration path: database.dsn and database.debug
-func loadConfigFromViper() (*Config, error) {
-	cfg := &Config{}
-
-	// Load from viper
-	cfg.DSN = viper.GetString("database.dsn")
-	cfg.Debug = viper.GetBool("database.debug")
-	cfg.MaxOpenConns = viper.GetInt("database.max_open_conns")
-	cfg.MaxIdleConns = viper.GetInt("database.max_idle_conns")
-	cfg.ConnMaxLifetime = viper.GetInt("database.conn_max_lifetime_seconds")
-	cfg.ConnMaxIdleTime = viper.GetInt("database.conn_max_idle_time_seconds")
-
-	// Validate required fields
-	if cfg.DSN == "" {
-		return nil, fmt.Errorf("database DSN not configured (check database.dsn)")
+// loadConfig reads database.* from viper.
+func loadConfig() (*config, error) {
+	cfg := &config{
+		DSN:             viper.GetString("database.dsn"),
+		Debug:           viper.GetBool("database.debug"),
+		MaxOpenConns:    viper.GetInt("database.max_open_conns"),
+		MaxIdleConns:    viper.GetInt("database.max_idle_conns"),
+		ConnMaxLifetime: viper.GetInt("database.conn_max_lifetime_seconds"),
+		ConnMaxIdleTime: viper.GetInt("database.conn_max_idle_time_seconds"),
 	}
-
+	if cfg.DSN == "" {
+		return nil, errors.New("database.dsn is required")
+	}
 	return cfg, nil
 }
 
-// initialize performs the actual database initialization
-// This is called once via sync.Once
-func initialize() {
-	cfg, err := loadConfigFromViper()
-	if err != nil {
-		initErr = fmt.Errorf("failed to load database config: %v", err)
-		return
+// Get returns the database handle, connecting on the first call. There is one handle
+// for the life of the process, and it reconnects by itself: what is registered on it,
+// such as tenant.Guard, stays in force.
+//
+// Get panics with an error when database.dsn is missing or the server does not answer.
+// A failure is not kept: a call that comes retryAfter later tries again.
+func Get() *gorm.DB {
+	if g := handle.Load(); g != nil {
+		return g
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	if g := handle.Load(); g != nil {
+		return g
+	}
+	// during an outage, callers must not line up behind one dial after another
+	if failure != nil && time.Since(failedAt) < retryAfter {
+		panic(failure)
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		panic(err)
+	}
+	g, err := open(cfg)
+	if err != nil {
+		failure, failedAt = fmt.Errorf("database: %w", err), time.Now()
+		panic(failure)
+	}
+	handle.Store(g)
+	return g
+}
 
-	var dbErr error
-	globalDB, dbErr = gorm.Open(mysql.Open(cfg.DSN), &gorm.Config{
+// boundedPool makes the query for the server's version, which gorm.Open runs without a
+// context, end with the attempt.
+type boundedPool struct {
+	*sql.DB
+	ctx context.Context
+}
+
+func (p boundedPool) QueryRowContext(_ context.Context, query string, args ...any) *sql.Row {
+	return p.DB.QueryRowContext(p.ctx, query, args...)
+}
+
+// open makes one attempt to connect, of connectTimeout at most. A readTimeout in the DSN
+// would bound it too, but would also end every long query.
+func open(cfg *config) (*gorm.DB, error) {
+	// The driver's errors can quote a DSN that it cannot read, password included. Without
+	// the "@" it takes user and password for the network's name, which the dial error quotes.
+	if dsn, err := mysqldriver.ParseDSN(cfg.DSN); err != nil || strings.Contains(dsn.Net, ":") {
+		return nil, errors.New("database.dsn is not a valid MySQL DSN")
+	}
+	sqlDB, err := sql.Open("mysql", cfg.DSN)
+	if err != nil {
+		return nil, err
+	}
+	p := resolvePool(cfg)
+	if p.maxOpen > 0 {
+		sqlDB.SetMaxOpenConns(p.maxOpen)
+	}
+	sqlDB.SetMaxIdleConns(p.maxIdle)
+	sqlDB.SetConnMaxLifetime(p.maxLifetime)
+	sqlDB.SetConnMaxIdleTime(p.maxIdleTime)
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+	if err := sqlDB.PingContext(ctx); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+	dialector := mysql.New(mysql.Config{Conn: boundedPool{sqlDB, ctx}, DSN: cfg.DSN})
+	g, err := gorm.Open(dialector, &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
 		// "Duplicate entry '<value>'" becomes gorm.ErrDuplicatedKey
-		TranslateError: true,
-		Logger:         newLogger(),
+		TranslateError:       true,
+		Logger:               newLogger(),
+		DisableAutomaticPing: true, // done above, with the context
 	})
-	if dbErr != nil {
-		initErr = fmt.Errorf("failed to connect to database: %v", dbErr)
-		return
-	}
-
-	if cfg.Debug {
-		globalDB = globalDB.Debug()
-	}
-
-	// Apply connection-pool settings via the standard database/sql knobs
-	// (the GORM-recommended approach). Failure to reach the underlying *sql.DB
-	// is non-fatal: the pool simply keeps stdlib defaults.
-	if sqlDB, sqlErr := globalDB.DB(); sqlErr == nil {
-		p := resolvePool(cfg)
-		if p.maxOpen > 0 {
-			sqlDB.SetMaxOpenConns(p.maxOpen)
-		}
-		sqlDB.SetMaxIdleConns(p.maxIdle)
-		sqlDB.SetConnMaxLifetime(p.maxLifetime)
-		if p.maxIdleTime > 0 {
-			sqlDB.SetConnMaxIdleTime(p.maxIdleTime)
-		}
-	}
-
-	initErr = nil
-}
-
-// Get returns the global database instance with lazy loading
-// The database is initialized on the first call to Get()
-// Returns nil if initialization failed
-func Get() *gorm.DB {
-	initOnce.Do(initialize)
-	return globalDB
-}
-
-// MustGet returns the global database instance or panics if not initialized
-// The database is initialized on the first call
-func MustGet() *gorm.DB {
-	initOnce.Do(initialize)
-
-	if initErr != nil {
-		panic(fmt.Sprintf("database initialization failed: %v", initErr))
-	}
-
-	if globalDB == nil {
-		panic("database is nil after initialization")
-	}
-
-	return globalDB
-}
-
-// GetError returns the initialization error if any
-func GetError() error {
-	return initErr
-}
-
-// Close closes the database connection
-func Close() error {
-	if globalDB == nil {
-		return nil
-	}
-
-	sqlDB, err := globalDB.DB()
 	if err != nil {
-		return err
+		sqlDB.Close()
+		return nil, err
 	}
-
-	return sqlDB.Close()
-}
-
-// Reset resets the database instance and initialization state
-// This is mainly useful for testing
-func Reset() {
-	if globalDB != nil {
-		sqlDB, _ := globalDB.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
+	// The attempt is over: from here on every statement has its own context.
+	dialector.(*mysql.Dialector).Conn = sqlDB
+	g.ConnPool, g.Statement.ConnPool = sqlDB, sqlDB
+	if cfg.Debug {
+		g = g.Debug()
 	}
-
-	globalDB = nil
-	initErr = nil
-	initOnce = sync.Once{}
+	return g, nil
 }

@@ -146,7 +146,7 @@ With a table of identities, `findAccount` joins it, returns the identity as it i
 
 ## 5. In main
 
-Order: `db.MustGet()`, `AutoMigrate` of your tables, `tenant.Guard` if rows belong to tenants, `gin.Default()`, `signIn(r, g)`, then the other routes behind `kit.Required()`. In a handler the user is `p, _ := auth.From(c.Request.Context())`, with `p.UserID` the `ID` that `findAccount` returned.
+Order: `db.Get()`, `AutoMigrate` of your tables, `tenant.Guard` if rows belong to tenants, `gin.Default()`, `signIn(r, g)`, then the other routes behind `kit.Required()`. In a handler the user is `p, _ := auth.From(c.Request.Context())`, with `p.UserID` the `ID` that `findAccount` returned.
 
 ## What clients call
 

@@ -64,7 +64,7 @@ func TestLogHoldsNoValues(t *testing.T) {
 func storeTwice(t *testing.T, dsn string, debug bool) {
 	viper.Set("database.dsn", dsn)
 	viper.Set("database.debug", debug)
-	g := MustGet()
+	g := Get()
 	if err := g.AutoMigrate(&logPerson{}); err != nil {
 		t.Fatal(err)
 	}
