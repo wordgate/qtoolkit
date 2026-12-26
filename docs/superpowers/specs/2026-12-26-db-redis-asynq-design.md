@@ -1,6 +1,6 @@
 # db, redis, asynq: redesign
 
-Status: proposed, waiting for the owner. Batch 2 of the rebuild (taskboard #15, #18).
+Status: approved by the owner on 2026-12-26. Batch 2 of the rebuild (taskboard #15, #18).
 
 ## Why
 
@@ -37,18 +37,23 @@ Read in the code at 715ef98 and in the services that use it. Each defect gets a 
 `Get() *gorm.DB` is the whole API; `MustGet`, `GetError`, `Close` and `Reset` go.
 
 - A missing `database.dsn` panics with the key's name: it is a deployment error.
-- There is one `sql.DB`, opened once; it reconnects by itself. When the server does not answer the first `Get`, gorm
-  cannot learn its version, so `Get` returns a handle without version-specific SQL: its queries return the connection
-  error now and work once the server is back, also for a caller that kept the handle.
-- Later calls of `Get` try again to build the full handle, at most one attempt per second, so an outage does not queue
-  every request behind a dial.
+- There is one handle for the life of the process, and it reconnects by itself. When the server does not answer, `Get`
+  panics with the reason and does not remember the failure: the next call tries again. gin's and asynq's recovery turn
+  the panic into a failed request or task; at startup the process ends and its supervisor starts it again.
+- An attempt takes at most 5 s. For one second after a failure `Get` panics at once, so an outage does not queue every
+  request behind a dial.
+- Changed on 2026-12-26, before the code: `Get` was to return a reduced handle during an outage and the full one later.
+  `tenant.Guard` and gorm plugins live in the callbacks of the handle they were given, so the second handle would have
+  had no tenant isolation. Keeping the reduced one is no way out either: without the server's version gorm does not read
+  back column defaults on MariaDB.
 
 ### redis
 
 - `Client()` stays.
 - `CacheGet`, `CacheSet`, `CacheDel`, `CacheGetDel`, `CacheGetEx` take a context and a `time.Duration`.
-- Deleted, no caller: the hash helpers, `Subscribe`, `Publish`, `ReleaseLock`, `HttpSub`, `WsSub`, the metrics, the
-  late-message cache. `TryLock` has one caller, an alert window that is never released: it becomes `Client().SetNX`.
+- Deleted, no caller: `Delete`, `Del`, `Load`, the hash helpers, `Subscribe`, `Publish`, `ReleaseLock`, `HttpSub`,
+  `WsSub`, the metrics, the late-message cache. `TryLock` has one caller, an alert window that is never released: it
+  becomes `Client().SetNX`.
 - `NewBroadcast(namespace, opts...)` is the only constructor; the shared key without a namespace goes.
 - A WebSocket subscription is accepted only while Redis has confirmed ours; otherwise it is answered 503.
 - When the subscription is lost, every local subscriber is closed with code 1012, so a gap becomes a resync instead of a
@@ -89,7 +94,8 @@ err := asynq.Run(ctx)            // worker and cron; after ctx ends it waits for
   failed for good never blocks a later tick.
 - How long a failing run can block: with our defaults (3 retries, 30 min per run) about 2 h, so a daily task never loses
   a day. A cron that sets more retries or a longer timeout moves that limit.
-- `Cron` panics at registration on `Unique` (the defect), on `@every` (no common tick time across replicas; no service
+- `Cron` panics at registration on an invalid expression, on the options `Unique` (the defect), `TaskID`, `ProcessIn`,
+  `ProcessAt` and `Group` (the tick decides these), on `@every` (no common tick time across replicas; no service
   uses it) and on a second cron for the same type (the two would share task ids; no service has one).
 - The time zone stays the server's; `CRON_TZ=` in the expression overrides it, as today.
 - When Redis does not answer at a tick, the script is run again for up to a minute; running it twice changes nothing.
@@ -125,4 +131,4 @@ service can use the new `db` together with `growth`.
 
 ## Left to the builder
 
-The drain time limit (hibiken's default is 8 s).
+Decided: the drain waits 30 s.
