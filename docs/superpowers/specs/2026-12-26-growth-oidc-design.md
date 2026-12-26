@@ -69,11 +69,14 @@ An entry covers rows received up to its time plus 1 s (hosts' clocks agree withi
 
 So a user who goes on is recorded again, and a shared browser keeps its other users' data. A writer may remove the
 links once it sees the entries, so the entries, not the links, remember the browsers: after a failed step 3 a repeat
-finds them. A repeat moves the time of the entries it reads again; older anon entries keep theirs. When the call has
-returned, no replica can bring covered data back.
+finds them. A repeat moves the time of every entry of the user, except of browsers that somebody else is linked to by
+now (changed on 2026-12-26: the model showed that older anon entries that keep their time miss what the browser sent
+between the two calls). When the call has returned, no replica can bring covered data back.
 
-One limit stays: a link that another replica had not committed when step 2 read is unknown. That browser's events
-without a user remain, linked to nobody.
+Two limits stay. A link that another replica had not committed when step 2 read is unknown: that browser's events
+without a user remain, linked to nobody. And a link keeps the time of its first event, so when a user returns before
+step 3 has deleted the old link, it goes, and their next event with both ids links them again. (Moving the link's time
+instead would change reports, where the earliest link of a browser wins.)
 
 `Sweep` also deletes entries older than 24 h. No row can wait that long: a full queue against a stalled database is
 empty after 100 deadlines, under 20 minutes. Without `Sweep` the table grows by a few rows per erasure.

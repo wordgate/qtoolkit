@@ -1,20 +1,24 @@
 package growth
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/wordgate/qtoolkit/db"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 const (
 	queueCap      = 10000
 	batchSize     = 100
 	flushInterval = 2 * time.Second
-	seenCap       = 10000
 )
 
 var (
@@ -22,8 +26,8 @@ var (
 	flushReq  = make(chan chan struct{})
 	startOnce sync.Once
 
-	seenMu sync.Mutex
-	seen   = map[[2]string]struct{}{} // (anon, user) pairs already linked
+	// A variable so that tests can shorten it.
+	writeTimeout = 10 * time.Second // the longest one batch may take
 )
 
 // Track records an event from the server. It never blocks: when the queue is
@@ -41,7 +45,7 @@ func Track(ctx context.Context, e Event) bool {
 }
 
 func enqueue(r eventRow) bool {
-	startOnce.Do(func() { go run() })
+	startOnce.Do(func() { go loop() })
 	select {
 	case queue <- r:
 		return true
@@ -53,20 +57,7 @@ func enqueue(r eventRow) bool {
 	}
 }
 
-// run is the single writer goroutine; a panic in one pass is logged and the loop restarts.
-func run() {
-	for {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("growth: writer panic", "panic", r)
-				}
-			}()
-			loop()
-		}()
-	}
-}
-
+// loop is the single writer goroutine.
 func loop() {
 	batch := make([]eventRow, 0, batchSize)
 	tick := time.NewTicker(flushInterval)
@@ -87,15 +78,12 @@ func loop() {
 		case <-tick.C:
 			write()
 		case ack := <-flushReq:
-			for drained := false; !drained; {
-				select {
-				case r := <-queue:
-					batch = append(batch, r)
-					if len(batch) == batchSize {
-						write()
-					}
-				default:
-					drained = true
+			// What is queued now, not until the queue is empty: under steady traffic and a slow
+			// database it never is. Only this goroutine receives, so these receives do not block.
+			for range len(queue) {
+				batch = append(batch, <-queue)
+				if len(batch) == batchSize {
+					write()
 				}
 			}
 			write()
@@ -104,56 +92,80 @@ func loop() {
 	}
 }
 
-// writeBatch inserts events and their anon→user links. Duplicate eids and links
-// are ignored. A failure drops the batch with one log line: analytics never
-// affects the product.
+// writeBatch stores the rows in one transaction. A failure of any kind, a panic included,
+// loses the batch with one log line and is counted: analytics never affects the product.
 func writeBatch(rows []eventRow) {
-	g := db.Get()
-	if g == nil {
-		slog.Warn("growth: database unavailable, dropping events", "count", len(rows), "err", db.GetError())
-		return
-	}
-	if err := g.Clauses(clause.Insert{Modifier: "IGNORE"}).CreateInBatches(rows, batchSize).Error; err != nil {
-		slog.Warn("growth: write failed, dropping events", "count", len(rows), "err", err)
-		return
-	}
-	var links []linkRow
-	seenMu.Lock()
-	for i := range rows {
-		r := &rows[i]
-		if r.AnonID == "" || r.UserID == "" {
-			continue
+	var failure any
+	defer func() {
+		if r := recover(); r != nil {
+			failure = r
 		}
-		k := [2]string{r.AnonID, r.UserID}
-		if _, ok := seen[k]; ok {
-			continue
+		if failure != nil {
+			dropWriteFailed.Add(int64(len(rows)))
+			slog.Warn("growth: write failed, dropping events", "count", len(rows), "err", failure)
 		}
-		if len(seen) >= seenCap {
-			seen = map[[2]string]struct{}{}
-		}
-		seen[k] = struct{}{}
-		links = append(links, linkRow{AnonID: r.AnonID, UserID: r.UserID, Scope: r.Scope, CreatedAt: r.ReceivedAt})
-	}
-	seenMu.Unlock()
-	if len(links) > 0 {
-		if err := db.Get().Clauses(clause.Insert{Modifier: "IGNORE"}).Create(&links).Error; err != nil {
-			slog.Warn("growth: link write failed", "count", len(links), "err", err)
-			seenMu.Lock()
-			for _, l := range links {
-				delete(seen, [2]string{l.AnonID, l.UserID})
-			}
-			seenMu.Unlock()
-		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	// gorm's own line would repeat the failure with the whole statement.
+	g := db.Get().Session(&gorm.Session{Context: ctx, Logger: logger.Discard})
+	if err := g.Transaction(func(tx *gorm.DB) error { return writeRows(tx, rows) }, readCommitted); err != nil {
+		failure = err
 	}
 }
 
-// Close writes everything queued so far. Call it from the application's
-// shutdown path; Track still works afterwards.
+// writeRows inserts events and their anon→user links, ignoring eids and links that are
+// stored already, then deletes what belongs to forgotten users.
+//
+// The order matters. An entry of Forget that is committed before the read below is applied
+// here; one committed later belongs to a Forget whose delete starts after these inserts and
+// waits for them.
+func writeRows(tx *gorm.DB, rows []eventRow) error {
+	ignore := clause.Insert{Modifier: "IGNORE"}
+	if err := tx.Clauses(ignore).Create(&rows).Error; err != nil {
+		return err
+	}
+	var links []linkRow
+	var users, anons []string // anons: of the rows without a user
+	for _, r := range rows {
+		switch {
+		case r.UserID == "" && r.AnonID != "":
+			anons = append(anons, r.AnonID)
+		case r.UserID != "":
+			users = append(users, r.UserID)
+			if r.AnonID != "" {
+				links = append(links, linkRow{AnonID: r.AnonID, UserID: r.UserID, Scope: r.Scope, CreatedAt: r.ReceivedAt})
+			}
+		}
+	}
+	// Sorted, so that two writers with the same links do not deadlock; the earliest of a pair stays.
+	pair := func(a, b linkRow) int {
+		return cmp.Or(strings.Compare(a.AnonID, b.AnonID), strings.Compare(a.UserID, b.UserID))
+	}
+	slices.SortStableFunc(links, pair)
+	links = slices.CompactFunc(links, func(a, b linkRow) bool { return pair(a, b) == 0 })
+	if len(links) > 0 {
+		if err := tx.Clauses(ignore).Create(&links).Error; err != nil {
+			return err
+		}
+	}
+	var entries []forgottenRow
+	if err := tx.Where("(user_id IN ? AND anon_id = '') OR (anon_id IN ? AND anon_id <> '')", users, anons).
+		Find(&entries).Error; err != nil {
+		return err
+	}
+	_, err := deleteCovered(tx, entries)
+	return err
+}
+
+// Close writes everything queued so far; a batch that cannot be written is dropped and
+// counted. Call it from the application's shutdown path, after the HTTP server and the
+// workers have stopped: Track still works afterwards, but what it queues is lost at exit.
 func Close(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	startOnce.Do(func() { go run() })
+	startOnce.Do(func() { go loop() })
 	ack := make(chan struct{})
 	select {
 	case flushReq <- ack:
@@ -166,10 +178,4 @@ func Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func resetSeen() {
-	seenMu.Lock()
-	seen = map[[2]string]struct{}{}
-	seenMu.Unlock()
 }

@@ -154,12 +154,8 @@ func loadEvents(ctx context.Context, names, scopes []string, from, to time.Time)
 	if len(names) == 0 {
 		return nil, nil
 	}
-	g := db.Get()
-	if g == nil {
-		return nil, fmt.Errorf("growth: database unavailable: %w", db.GetError())
-	}
 	query := func() *gorm.DB {
-		tx := g.WithContext(ctx).Model(&eventRow{}).Where("name IN ? AND at >= ? AND at < ?", names, from, to)
+		tx := db.Get().WithContext(ctx).Model(&eventRow{}).Where("name IN ? AND at >= ? AND at < ?", names, from, to)
 		if len(scopes) > 0 {
 			tx = tx.Where("scope IN ?", scopes)
 		}

@@ -14,7 +14,7 @@ import (
 )
 
 // useDB points qtoolkit/db at GROWTH_TEST_DSN (a real MySQL), migrates, and
-// empties both tables. The k2ci suite fails on any skip.
+// empties the tables. The k2ci suite fails on any skip.
 func useDB(t *testing.T) {
 	t.Helper()
 	dsn := os.Getenv("GROWTH_TEST_DSN")
@@ -24,15 +24,12 @@ func useDB(t *testing.T) {
 		}
 		t.Skip("GROWTH_TEST_DSN not set")
 	}
-	if viper.GetString("database.dsn") != dsn {
-		viper.Set("database.dsn", dsn)
-		db.Reset()
-	}
+	viper.Set("database.dsn", dsn)
 	require.NoError(t, Migrate())
 	flush()
 	require.NoError(t, db.Get().Exec("TRUNCATE TABLE growth_events").Error)
 	require.NoError(t, db.Get().Exec("TRUNCATE TABLE growth_links").Error)
-	resetSeen()
+	require.NoError(t, db.Get().Exec("TRUNCATE TABLE growth_forgotten").Error)
 }
 
 func storedEvents(t *testing.T) []eventRow {
