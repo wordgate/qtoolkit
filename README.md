@@ -67,7 +67,7 @@ Replace the following placeholders:
 #### Slack (`slack_config.yml`)
 - `YOUR_SLACK_WEBHOOK_URL`: Your Slack webhook URL path
 
-#### App Store (`appstore/appstore.yml`)
+#### App Store (`appstore/appstore_config.yml`)
 - `YOUR_APP_STORE_API_KEY_ID`: Your App Store Connect API key ID
 - `YOUR_ISSUER_ID`: Your App Store Connect issuer ID
 - `YOUR_PRIVATE_KEY_CONTENT_HERE`: Your App Store Connect private key content
