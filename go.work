@@ -12,7 +12,6 @@ use (
 	./auth/oidc
 	./auth/social
 	./auth/totp
-	./aws/cloudwatch
 	./aws/ec2
 	./aws/s3
 	./aws/sqs
