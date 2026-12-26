@@ -1,12 +1,9 @@
-// Package geoip provides country-level IP geolocation using MaxMind GeoLite2-Country.
+// Package geoip looks up the country of an IP address in MaxMind's GeoLite2-Country database.
 //
-// Zero configuration required. The database is automatically downloaded from a
-// GitHub mirror and refreshed every 24 hours.
+// It needs no configuration. The database is downloaded from a mirror into the user cache directory and downloaded
+// again when the file is more than a day old.
 //
-// Usage:
-//
-//	country, err := geoip.Country("8.8.8.8")   // "US"
-//	country, err := geoip.Country("1.1.1.1")   // "AU"
+//	country, err := geoip.Country("8.8.8.8") // "US"
 package geoip
 
 import (
@@ -16,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,214 +26,143 @@ import (
 const (
 	defaultDownloadURL = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/GeoLite2-Country.mmdb"
 	dbFileName         = "GeoLite2-Country.mmdb"
-	updateInterval     = 24 * time.Hour
+	maxAge             = 24 * time.Hour
+	retryAfter         = time.Minute
 	downloadTimeout    = 5 * time.Minute
 )
 
-// Errors
 var (
+	// ErrNotInitialized means there is no database yet. A download is running or will be tried again.
 	ErrNotInitialized = errors.New("geoip: not initialized")
 	ErrInvalidIP      = errors.New("geoip: invalid IP address")
-	ErrDownloadFailed = errors.New("geoip: database download failed")
 )
 
-var (
-	globalReader *geoip2.Reader
-	readerMux    sync.RWMutex
-	initOnce     sync.Once
-	initErr      error
-	stopCh       chan struct{}
-	downloadURL  string
-	dbPath       string
-)
+type database struct {
+	path    string // the cache file
+	opened  sync.Once
+	pathErr error
+	running sync.WaitGroup // the download
 
-// Country returns the ISO 3166-1 alpha-2 country code for an IP address.
-// Returns "" if the IP is not found (e.g., private IPs).
+	mu      sync.Mutex // guards the fields below, and the reader against being closed during a lookup
+	reader  *geoip2.Reader
+	saved   time.Time // when the reader's file was downloaded
+	busy    bool
+	lastTry time.Time
+}
+
+var current = &database{}
+
+// Country returns the ISO 3166-1 alpha-2 country code of an IP address, "" for an address the database does not
+// know, such as a private one. It never waits for a download.
 func Country(ip string) (string, error) {
-	initOnce.Do(initialize)
-	if initErr != nil {
-		return "", initErr
+	d := current
+	d.opened.Do(d.openCached)
+	if d.pathErr != nil {
+		return "", d.pathErr
 	}
-
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return "", fmt.Errorf("%w: %s", ErrInvalidIP, ip)
 	}
 
-	readerMux.RLock()
-	defer readerMux.RUnlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
-	record, err := globalReader.Country(parsed)
+	// Checked on every lookup, so that a process that runs for weeks refreshes too.
+	if (d.reader == nil || time.Since(d.saved) > maxAge) && !d.busy && time.Since(d.lastTry) >= retryAfter {
+		d.busy, d.lastTry = true, time.Now()
+		from := viper.GetString("geoip.download_url")
+		if from == "" {
+			from = defaultDownloadURL
+		}
+		d.running.Go(func() { d.refresh(from) })
+	}
+	if d.reader == nil {
+		return "", ErrNotInitialized
+	}
+	record, err := d.reader.Country(parsed)
 	if err != nil {
 		return "", fmt.Errorf("geoip: lookup failed: %w", err)
 	}
-
 	return record.Country.IsoCode, nil
 }
 
-// Close stops the background updater and releases the database reader.
-func Close() error {
-	if stopCh != nil {
-		close(stopCh)
-	}
-
-	readerMux.Lock()
-	defer readerMux.Unlock()
-
-	if globalReader != nil {
-		err := globalReader.Close()
-		globalReader = nil
-		return err
-	}
-	return nil
-}
-
-// SetConfig sets the download URL and database path for testing.
-func SetConfig(url, path string) {
-	readerMux.Lock()
-	defer readerMux.Unlock()
-	downloadURL = url
-	dbPath = path
-	initOnce = sync.Once{}
-	initErr = nil
-	if globalReader != nil {
-		globalReader.Close()
-		globalReader = nil
-	}
-	if stopCh != nil {
-		close(stopCh)
-		stopCh = nil
-	}
-}
-
-func initialize() {
-	if downloadURL == "" {
-		downloadURL = viper.GetString("geoip.download_url")
-	}
-	if downloadURL == "" {
-		downloadURL = defaultDownloadURL
-	}
-
-	if dbPath == "" {
-		path, err := resolveDBPath()
+// openCached loads the file an earlier run left, however old it is.
+func (d *database) openCached() {
+	if d.path == "" {
+		dir, err := os.UserCacheDir()
 		if err != nil {
-			initErr = fmt.Errorf("geoip: cannot determine cache directory: %w", err)
+			d.pathErr = fmt.Errorf("geoip: cannot determine cache directory: %w", err)
 			return
 		}
-		dbPath = path
+		d.path = filepath.Join(dir, "qtoolkit", "geoip", dbFileName)
 	}
-
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
-		initErr = fmt.Errorf("geoip: cannot create cache directory: %w", err)
+	info, err := os.Stat(d.path)
+	if err != nil {
 		return
 	}
-
-	// If cached DB exists, open it directly (non-blocking first call)
-	if _, err := os.Stat(dbPath); err == nil {
-		reader, err := geoip2.Open(dbPath)
-		if err != nil {
-			// Cached file is corrupted, re-download
-			log.Printf("geoip: cached database corrupted, re-downloading: %v", err)
-		} else {
-			globalReader = reader
-		}
-	}
-
-	// If no reader yet, download synchronously (blocking first call)
-	if globalReader == nil {
-		if err := downloadDB(downloadURL, dbPath); err != nil {
-			initErr = fmt.Errorf("%w: %v", ErrDownloadFailed, err)
-			return
-		}
-		reader, err := geoip2.Open(dbPath)
-		if err != nil {
-			initErr = fmt.Errorf("geoip: cannot open downloaded database: %w", err)
-			return
-		}
-		globalReader = reader
-	}
-
-	stopCh = make(chan struct{})
-	startUpdater()
-}
-
-func resolveDBPath() (string, error) {
-	cacheDir, err := os.UserCacheDir()
+	reader, err := geoip2.Open(d.path)
 	if err != nil {
-		return "", err
+		log.Printf("geoip: cached database is broken: %v", err)
+		return
 	}
-	return filepath.Join(cacheDir, "qtoolkit", "geoip", dbFileName), nil
+	d.reader, d.saved = reader, info.ModTime()
 }
 
-func downloadDB(url, destPath string) error {
+func (d *database) refresh(from string) {
+	if err := d.download(from); err != nil {
+		// A download URL can carry a licence key; url.Error would print it.
+		var withURL *url.Error
+		if errors.As(err, &withURL) {
+			err = withURL.Err
+		}
+		log.Printf("geoip: database download failed: %v", err)
+	}
+	d.mu.Lock()
+	d.busy = false
+	d.mu.Unlock()
+}
+
+// download replaces the cache file and the reader, but only with a file that arrived whole and opens.
+func (d *database) download(from string) error {
 	client := &http.Client{Timeout: downloadTimeout}
-	resp, err := client.Get(url)
+	resp, err := client.Get(from)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	tmpPath := destPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	dir := filepath.Dir(d.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// A name of its own: other processes on the machine share the cache directory.
+	tmp, err := os.CreateTemp(dir, dbFileName+".*")
 	if err != nil {
 		return err
 	}
-
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+	defer os.Remove(tmp.Name()) // finds nothing after the rename
+	_, err = io.Copy(tmp, resp.Body)
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-
-	return os.Rename(tmpPath, destPath)
-}
-
-func refreshDB() {
-	tmpPath := dbPath + ".new"
-	if err := downloadDB(downloadURL, tmpPath); err != nil {
-		log.Printf("geoip: update download failed: %v", err)
-		return
-	}
-
-	newReader, err := geoip2.Open(tmpPath)
+	reader, err := geoip2.Open(tmp.Name())
 	if err != nil {
-		log.Printf("geoip: updated database invalid: %v", err)
-		os.Remove(tmpPath)
-		return
+		return err
+	}
+	if err := os.Rename(tmp.Name(), d.path); err != nil {
+		reader.Close()
+		return err
 	}
 
-	readerMux.Lock()
-	oldReader := globalReader
-	globalReader = newReader
-	readerMux.Unlock()
-
-	if oldReader != nil {
-		oldReader.Close()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.reader != nil {
+		d.reader.Close()
 	}
-
-	// Replace the main DB file
-	os.Rename(tmpPath, dbPath)
-}
-
-func startUpdater() {
-	ticker := time.NewTicker(updateInterval)
-	go func() {
-		for {
-			select {
-			case <-ticker.C:
-				refreshDB()
-			case <-stopCh:
-				ticker.Stop()
-				return
-			}
-		}
-	}()
+	d.reader, d.saved = reader, time.Now()
+	return nil
 }
