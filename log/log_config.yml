@@ -1,0 +1,11 @@
+# Log Configuration Template (module: github.com/wordgate/qtoolkit/log)
+
+log:
+  # debug, info, warn or error; info if missing or unknown. trace is debug, fatal and panic are error.
+  level: info
+  # The log file. It is rotated at 500 MB; 3 old files are kept, for at most 28 days.
+  # Without it, or if it cannot be opened, the log goes to stdout.
+  path: /var/log/app.log
+
+# true: what gin writes to its error writer (panics caught by gin.Recovery) is logged too. false: it is dropped.
+is_dev: false
