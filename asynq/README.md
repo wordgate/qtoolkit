@@ -73,7 +73,8 @@ A task can run twice: its worker died, it did not end in time, or someone ran it
   `ProcessAt` and `Group`: the tick decides these.
 
 Redis holds the last tick of a cron under `asynq:{<queue>}:cron:<type>`. If that key is evicted or lost, one task too
-many can be made.
+many can be made. Moving a cron to another queue has the same effect, because the new queue knows no last tick: around
+that deploy a tick can make a second task, or one that overlaps a task still in the old queue.
 
 The check of the last tick and asynq's enqueue are one Lua script. It holds a copy of asynq's script, so an upgrade of
 hibiken/asynq that changes it makes every tick fail with an error; `TestEnqueueScriptIsTheOneWeCopied` finds that first.

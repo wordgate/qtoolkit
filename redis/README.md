@@ -72,7 +72,9 @@ jitter, and fetches the state again.
 | Close code 1013 | The client reads too slowly and its buffer is full |
 
 When Redis drops the connection, all clients of the service get 1012 at about the same time. A half-open connection to
-Redis is found within 15 s.
+Redis is found within 15 s. That limit covers only finding it: go-redis dials again before it reports the error, so
+while the Redis host cannot be reached at all, the clients are closed only when that dial has failed. Its timeout is 5 s
+by default, so expect about 5 s more; that is from reading go-redis v9.23.0, not measured.
 
 A client that answers no ping (sent every 30 s) for 70 s is closed, and so is one that blocks a write for 10 s.
 
