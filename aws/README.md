@@ -13,7 +13,8 @@ AWS services integration for WordGate qtoolkit with automatic configuration load
 
 ## 子模块
 
-- **s3/** - S3 文件存储
+- **s3/** - uploads to S3 ([README](s3/README.md))
+- **ssm/** - reads SSM parameters ([README](ssm/README.md))
 - **sqs/** - Simple Queue Service (消息队列)
 - **ec2/** - EC2 实例管理
 
@@ -29,11 +30,11 @@ aws:
   region: "us-west-2"
   use_imds: false  # EC2 IAM 角色设为 true
 
-  # S3 配置（可选覆盖）
+  # S3: bucket and url_prefix are required, the rest overrides the global keys
   s3:
     bucket: "my-bucket"
     url_prefix: "https://my-bucket.s3.us-west-2.amazonaws.com"
-    # region: "us-west-2"  # 可选：覆盖全局区域
+    # region: "us-west-2"  # Optional: override the global region
 
   # SQS 配置
   sqs:
@@ -60,26 +61,16 @@ aws:
 
 ## 使用示例
 
-### S3 文件上传
+### S3 upload
 
 ```go
-import (
-    "github.com/wordgate/qtoolkit/aws/s3"
-    "github.com/spf13/viper"
-)
+url, err := s3.UploadBytes("path/to/file.jpg", data) // url_prefix + "/" + key
+```
 
-func main() {
-    // 加载配置文件
-    viper.SetConfigFile("config.yml")
-    viper.ReadInConfig()
+### SSM parameter
 
-    // 直接使用（配置自动加载）
-    url, err := s3.UploadBytes("path/to/file.jpg", data)
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println("Uploaded:", url)
-}
+```go
+value, err := ssm.GetParameter("/app/secret_key")
 ```
 
 ### SQS 消息队列
@@ -108,41 +99,6 @@ func main() {
         return nil  // 返回 error 会触发重试
     })
 }
-```
-
-## 从旧版 API 迁移
-
-### 之前 (v0.x) - 需要手动配置
-
-```go
-// 旧方式：手动设置配置
-s3Config := &s3.Config{
-    AccessKey: "...",
-    SecretKey: "...",
-    Region: "us-west-2",
-    Bucket: "my-bucket",
-}
-s3.SetConfig(s3Config)
-s3.Upload("file.jpg", data)
-```
-
-### 现在 (v1.0) - 自动加载
-
-```yaml
-# config.yml
-aws:
-  access_key: "..."
-  secret_key: "..."
-  region: "us-west-2"
-  s3:
-    bucket: "my-bucket"
-```
-
-```go
-// 新方式：直接使用！
-viper.SetConfigFile("config.yml")
-viper.ReadInConfig()
-s3.Upload("file.jpg", data)  // 配置自动加载
 ```
 
 ## 安全最佳实践
@@ -182,6 +138,8 @@ go mod tidy
 
 ## 模块文档
 
+- [S3 README](s3/README.md)
+- [SSM README](ssm/README.md)
 - [SQS Module README](sqs/README.md) - 消息队列服务
 - [AWS Configuration Template](aws_config.yml) - 完整配置示例
 
@@ -191,10 +149,10 @@ go mod tidy
 1. **自动配置** - 所有模块支持 viper 自动加载
 2. **级联回退** - 服务配置 → 全局配置的三级回退
 3. **独立模块** - 每个 AWS 服务独立的 go.mod
-4. **向后兼容** - 保留 SetConfig() 作为备用接口
-5. **统一配置** - aws_config.yml 完整示例
+4. **统一配置** - aws_config.yml 完整示例
 
 ### ✅ 已实现的模块
-- **aws/s3** - S3 文件存储（包含 presign 功能）
+- **aws/s3** - S3 uploads
+- **aws/ssm** - SSM parameters
 - **aws/sqs** - SQS 队列服务
 - **aws/ec2** - EC2 实例管理

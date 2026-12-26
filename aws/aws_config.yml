@@ -13,13 +13,19 @@ aws:
   # Set to false to use static credentials (access_key/secret_key)
   use_imds: false
 
-  # S3 Configuration
+  # S3 Configuration (bucket and url_prefix are required)
   s3:
     bucket: "your-s3-bucket-name"
     url_prefix: "https://your-s3-bucket-name.s3.us-west-2.amazonaws.com"
     # region: "us-west-2"  # Optional: override global region
     # access_key: "S3_SPECIFIC_KEY"  # Optional: override global credentials
     # secret_key: "S3_SPECIFIC_SECRET"
+
+  # SSM Parameter Store Configuration
+  ssm:
+    # region: "us-west-2"  # Optional: override global region
+    # access_key: "SSM_SPECIFIC_KEY"  # Optional: override global credentials
+    # secret_key: "SSM_SPECIFIC_SECRET"
 
   # SQS (Simple Queue Service) Configuration
   sqs:
@@ -64,7 +70,7 @@ aws:
 # S3:
 # - Bucket must exist before using
 # - Configure appropriate bucket policies and CORS settings
-# - url_prefix can be CloudFront CDN or custom domain
+# - url_prefix can be a CloudFront CDN or a custom domain; Upload returns url_prefix/key
 #
 # SQS:
 # - Queues are created automatically if they don't exist
