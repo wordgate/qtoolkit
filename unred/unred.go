@@ -10,15 +10,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/spf13/viper"
 )
 
-var httpClient = &http.Client{Timeout: 30 * time.Second}
+// Redirects are not followed: Go would send X-Secret-Key on to the other host.
+var httpClient = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 var (
 	clientOnce sync.Once
@@ -61,8 +67,14 @@ func send(method, path string, body []byte, result any, ok ...int) (answered boo
 	if initErr != nil {
 		return false, initErr
 	}
-	url := "https://" + endpoint + "/" + strings.TrimPrefix(path, "/")
-	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	// A server or a proxy resolves dot segments, which would name another link.
+	segments := strings.Split(path, "/")
+	if strings.ContainsFunc(path, unicode.IsControl) || slices.Contains(segments, ".") || slices.Contains(segments, "..") {
+		return false, errors.New("unred: path has a dot segment or a control character")
+	}
+	// url.URL escapes what would otherwise end the path or be decoded: ?, # and %.
+	target := url.URL{Scheme: "https", Host: endpoint, Path: "/" + strings.TrimPrefix(path, "/")}
+	req, err := http.NewRequest(method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return false, fmt.Errorf("unred: %w", err)
 	}
@@ -89,7 +101,7 @@ func send(method, path string, body []byte, result any, ok ...int) (answered boo
 }
 
 // CreateLink makes path redirect to targetURL until expireAt, a Unix time in seconds; 0 means for ever.
-// When the server refuses, the response carries its message.
+// path is taken literally, not as an escaped URL; "." and ".." segments and control characters are refused.
 func CreateLink(path, targetURL string, expireAt int64) (*CreateLinkResponse, error) {
 	body, err := json.Marshal(struct {
 		TargetURL string `json:"target_url"`
