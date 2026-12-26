@@ -179,7 +179,8 @@ func TestSecretWithSeparators_Hidden(t *testing.T) {
 		"a=token%3Dabc%20S3CR3T", "a=token%3Dabc%26S3CR3T", "a=token%3Dabc%23S3CR3T", "token%3Dabc%20S3CR3T",
 		"/l?next=%2Fx%3Ftoken%3Dabc%2520S3CR3T%2526S3CR3T%2523S3CR3T&b=1", "/l?next=/x?token=abc%20S3CR3T%26S3CR3T",
 		"password=two S3CR3T", "password = S3CR3T", "a=1&password=x&S3CR3T#S3CR3T", "x%3Ftoken%3DS3CR3T=1",
-		`a={"b":"c&d", "token":"S3CR3T"}`, `a={"token": "x S3CR3T"}`, "a=100%&%74oken=S3CR3T", "a=100%25%26%2574oken%3DS3CR3T",
+		`a={"b":"c&d", "token":"S3CR3T"}`, `a={"token": "x S3CR3T"}`,
+		`"{\"token\":\"S3CR3T\"}"`, `answer: {"token":"S3CR3T"}`, `answer: {"b":"c&d","token":"S3CR3T"}`, "a=100%&%74oken=S3CR3T", "a=100%25%26%2574oken%3DS3CR3T",
 	} {
 		body, _ := json.Marshal(map[string]string{"text": text})
 		escaped := url.QueryEscape(text)

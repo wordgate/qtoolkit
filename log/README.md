@@ -35,8 +35,8 @@ route, not the URL), `method`, `params`, and except for GET `contentType` and `b
 
 - **Secrets are `***`.** A secret is the value of a key that contains `password`, `passwd`, `secret`, `token`,
   `authorization`, `accesskey`, `apikey`, `credential` or `privatekey`; case, `_` and `-` do not count. This holds for
-  JSON at any depth, form values, the query, path parameters, the `location`, and JSON or a URL inside a string. In a URL
-  or `key=value` text, nothing after the first secret is logged: `/cb?state=1&token=***`.
+  JSON at any depth, form values, the query, path parameters, the `location`, and JSON or a URL inside a string. In a URL,
+  `key=value` text or JSON between words, nothing after the first secret is logged: `/cb?state=1&token=***`.
 - **Everything else is logged as it is**: a secret under another name (`code`, `key`, `sign`), in words (`the password
   is x`), in a JSON key, or in a message of yours. Leave the middleware off routes with such data.
 - **Sizes instead of text**, `<70000 bytes omitted>`: a body over 64 KB, which is not held in memory either; a query, path

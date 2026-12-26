@@ -118,8 +118,8 @@ func maskText(s string, nested int) string {
 	start, inForm := 0, false
 	for part := range strings.FieldsFuncSeq(s, func(c rune) bool { return c == '?' || c == '&' || c == '#' }) {
 		start += strings.Index(s[start:], part)
-		// Words without = or an escape are text, such as "reset your password", or a path.
-		if (inForm || strings.ContainsAny(part, "=%")) && mayHide(part) {
+		// Without =, an escape or a quote, as JSON has, it is text, such as: reset your password. Or it is a path.
+		if (inForm || strings.ContainsAny(part, `=%"`)) && mayHide(part) {
 			if key, _, found := strings.Cut(part, "="); found && name.MatchString(key) {
 				return s[:start] + key + "=***"
 			}
