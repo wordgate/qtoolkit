@@ -99,3 +99,11 @@ detects ReplaceKeepsGrant
 only replaced, failing end
 -   /\ granted # None /\ ~used
 +   /\ granted # None
+
+mutation a code replaced before the read ends the grant
+detects ReplaceKeepsGrant
+only one redeemer, code replaced
+-   /\ held' = [held EXCEPT ![r] = code - 1]
+-   /\ To(r, "refused")
++   /\ held' = [held EXCEPT ![r] = code - 1]
++   /\ To(r, "reuse")
