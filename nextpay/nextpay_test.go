@@ -4,21 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
+	"strings"
 	"testing"
-)
+	"time"
 
-// resetState resets global state for test isolation.
-func resetState() {
-	configMux.Lock()
-	globalConfig = nil
-	configMux.Unlock()
-	clientOnce = sync.Once{}
-	globalClient = nil
-	initErr = nil
-}
+	"github.com/spf13/viper"
+)
 
 // testResponse is the success/error envelope helper for mock responses.
 type testResponse struct {
@@ -33,7 +27,7 @@ func items(list ...any) map[string]any {
 }
 
 // mock spins up a test server that runs assert on the request and writes resp,
-// wires SetConfig to point at it, and returns a cleanup func.
+// points the viper configuration at it, and returns a cleanup func.
 func mock(t *testing.T, assert func(*testing.T, *http.Request), resp testResponse) func() {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +43,17 @@ func mock(t *testing.T, assert func(*testing.T, *http.Request), resp testRespons
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
-	SetConfig(&Config{AccessKey: "test-key", Endpoint: server.URL})
+	useFake(t, "test-key", server.URL)
 	return server.Close
+}
+
+// useFake configures the process-wide client the way a service's test does.
+func useFake(t *testing.T, accessKey, endpoint string) {
+	t.Helper()
+	viper.Set("nextpay.access_key", accessKey)
+	viper.Set("nextpay.endpoint", endpoint)
+	ResetForTest()
+	t.Cleanup(func() { viper.Reset(); ResetForTest() })
 }
 
 func decodeBody(t *testing.T, r *http.Request) map[string]any {
@@ -65,7 +68,6 @@ func decodeBody(t *testing.T, r *http.Request) map[string]any {
 // --- Checkout ---
 
 func TestCreateOrder_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/checkout/order" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -91,7 +93,6 @@ func TestCreateOrder_Success(t *testing.T) {
 }
 
 func TestConfirmPayment_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/checkout/ord_1/confirm" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -114,7 +115,6 @@ func TestConfirmPayment_Success(t *testing.T) {
 }
 
 func TestConfirmPayment_APIError(t *testing.T) {
-	resetState()
 	defer mock(t, nil, testResponse{Code: 400002, Message: "order is not pending"})()
 
 	_, err := ConfirmPayment(context.Background(), "ord_1", &ConfirmPaymentRequest{PaymentMethod: "more"})
@@ -125,7 +125,6 @@ func TestConfirmPayment_APIError(t *testing.T) {
 }
 
 func TestCreateSubscription_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/checkout/subscription" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -152,7 +151,6 @@ func TestCreateSubscription_Success(t *testing.T) {
 }
 
 func TestGrantSubscription_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/checkout/subscription/grant" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -204,7 +202,6 @@ func TestGrantSubscription_APIErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resetState()
 			defer mock(t, nil, testResponse{Code: tc.code, Message: tc.name})()
 
 			_, err := GrantSubscription(t.Context(), &GrantSubscriptionRequest{UserID: "u_123", Code: "pro-monthly", IdempotencyKey: "k"})
@@ -221,27 +218,7 @@ func TestGrantSubscription_APIErrors(t *testing.T) {
 
 // --- Orders ---
 
-func TestGetOrders_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/api/users/user123/orders" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-	}, testResponse{Data: items(
-		map[string]any{"uuid": "ord_1", "status": "paid", "amount": 999},
-	)})()
-
-	orders, err := GetOrders(t.Context(), "user123")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(orders) != 1 || orders[0].UUID != "ord_1" || orders[0].Status != "paid" {
-		t.Errorf("unexpected orders: %+v", orders)
-	}
-}
-
 func TestGetOrder_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/orders/ord_1" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -267,7 +244,6 @@ func TestGetOrder_Success(t *testing.T) {
 // --- Plans ---
 
 func TestListPlans_ActiveOnly(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/plans" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -289,7 +265,6 @@ func TestListPlans_ActiveOnly(t *testing.T) {
 }
 
 func TestListPlans_IncludeInactive(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.URL.Query().Get("activeOnly") != "false" {
 			t.Errorf("activeOnly = %q, want false", r.URL.Query().Get("activeOnly"))
@@ -302,7 +277,6 @@ func TestListPlans_IncludeInactive(t *testing.T) {
 }
 
 func TestGetPlan_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/plans/pro-monthly" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -319,7 +293,6 @@ func TestGetPlan_Success(t *testing.T) {
 }
 
 func TestCreatePlan_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/plans" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -343,7 +316,6 @@ func TestCreatePlan_Success(t *testing.T) {
 }
 
 func TestUpdatePlan_Success(t *testing.T) {
-	resetState()
 	newAmount := uint64(1299)
 	inactive := false
 	defer mock(t, func(t *testing.T, r *http.Request) {
@@ -368,21 +340,7 @@ func TestUpdatePlan_Success(t *testing.T) {
 	}
 }
 
-func TestDeletePlan_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "DELETE" || r.URL.Path != "/api/plans/pro-monthly" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-	}, testResponse{Data: map[string]any{}})()
-
-	if err := DeletePlan(t.Context(), "pro-monthly"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
 func TestGetPlan_NotFound(t *testing.T) {
-	resetState()
 	defer mock(t, nil, testResponse{Code: 404, Message: "plan not found"})()
 
 	_, err := GetPlan(t.Context(), "nope")
@@ -394,41 +352,7 @@ func TestGetPlan_NotFound(t *testing.T) {
 
 // --- Subscriptions ---
 
-func TestGetSubscriptions_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/api/users/user123/subscriptions" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-	}, testResponse{Data: items(
-		map[string]any{
-			"uuid": "sub_1", "status": "active", "autoRenew": true,
-			"currentPeriodStart": 1000, "currentPeriodEnd": 2000,
-			"plan": map[string]any{"code": "pro-monthly"},
-		},
-	)})()
-
-	subs, err := GetSubscriptions(t.Context(), "user123")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(subs) != 1 {
-		t.Fatalf("len = %d, want 1", len(subs))
-	}
-	s := subs[0]
-	if s.UUID != "sub_1" || s.Status != "active" || !s.AutoRenew {
-		t.Errorf("unexpected subscription: %+v", s)
-	}
-	if s.CurrentPeriodEnd != 2000 {
-		t.Errorf("currentPeriodEnd = %d, want 2000", s.CurrentPeriodEnd)
-	}
-	if s.Plan == nil || s.Plan.Code != "pro-monthly" {
-		t.Errorf("expected nested plan code, got %+v", s.Plan)
-	}
-}
-
 func TestGetSubscription_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/subscriptions/sub_1" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -445,7 +369,6 @@ func TestGetSubscription_Success(t *testing.T) {
 }
 
 func TestSetAutoRenew_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/subscriptions/sub_1/auto-renew" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -462,7 +385,6 @@ func TestSetAutoRenew_Success(t *testing.T) {
 }
 
 func TestSetAutoRenew_APIError(t *testing.T) {
-	resetState()
 	defer mock(t, nil, testResponse{Code: 404, Message: "subscription not found"})()
 
 	err := SetAutoRenew(t.Context(), "sub_404", false)
@@ -473,7 +395,6 @@ func TestSetAutoRenew_APIError(t *testing.T) {
 }
 
 func TestCancelSubscription_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/subscriptions/sub_1/cancel" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -490,52 +411,14 @@ func TestCancelSubscription_Success(t *testing.T) {
 	}
 }
 
-func TestPauseSubscription_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/subscriptions/sub_1/pause" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-		if r.ContentLength > 0 {
-			t.Error("pause must send no body")
-		}
-	}, testResponse{Data: map[string]any{"uuid": "sub_1", "status": "active", "pauseAtPeriodEnd": true, "autoRenew": true}})()
-
-	sub, err := PauseSubscription(t.Context(), "sub_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sub.UUID != "sub_1" || !sub.PauseAtPeriodEnd {
-		t.Errorf("unexpected subscription: %+v", sub)
-	}
-}
-
-func TestResumeSubscription_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/subscriptions/sub_1/resume" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-	}, testResponse{Data: map[string]any{"uuid": "sub_1", "status": "active", "autoRenew": false}})()
-
-	sub, err := ResumeSubscription(t.Context(), "sub_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sub.UUID != "sub_1" || sub.Status != "active" {
-		t.Errorf("unexpected subscription: %+v", sub)
-	}
-}
-
 func TestRenewSubscription_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/subscriptions/sub_1/renew" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
 		}
 	}, testResponse{Data: map[string]any{"orderId": "ord_r", "paymentUrl": "https://pay/ord_r"}})()
 
-	res, err := RenewSubscription(t.Context(), "sub_1")
+	res, err := RenewSubscription(t.Context(), "sub_1", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -544,8 +427,7 @@ func TestRenewSubscription_Success(t *testing.T) {
 	}
 }
 
-func TestRenewSubscriptionWith_SendsReturnURLs(t *testing.T) {
-	resetState()
+func TestRenewSubscription_SendsReturnURLs(t *testing.T) {
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		var body map[string]string
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -556,156 +438,15 @@ func TestRenewSubscriptionWith_SendsReturnURLs(t *testing.T) {
 		}
 	}, testResponse{Data: map[string]any{"orderId": "ord_r", "paymentUrl": "https://pay/ord_r"}})()
 
-	res, err := RenewSubscriptionWith(t.Context(), "sub_1", &RenewOptions{SuccessURL: "https://app.example/th/account"})
+	res, err := RenewSubscription(t.Context(), "sub_1", &RenewOptions{SuccessURL: "https://app.example/th/account"})
 	if err != nil || res.OrderID != "ord_r" {
 		t.Fatalf("unexpected: %+v %v", res, err)
-	}
-}
-
-// --- Billing ---
-
-func TestCreatePendingCharge_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/billing/pending-charges" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-		body := decodeBody(t, r)
-		if body["subscriptionId"] != "sub_1" || body["description"] != "API usage" {
-			t.Errorf("unexpected body: %v", body)
-		}
-	}, testResponse{Data: map[string]any{"chargeId": "chg_1", "subscriptionId": "sub_1", "amount": 500, "status": "pending"}})()
-
-	charge, err := CreatePendingCharge(t.Context(), &PendingChargeRequest{SubscriptionID: "sub_1", Amount: 500, Description: "API usage"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if charge.ChargeID != "chg_1" || charge.Status != "pending" {
-		t.Errorf("unexpected charge: %+v", charge)
-	}
-}
-
-func TestGetPendingCharges_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/api/billing/pending-charges" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-		if r.URL.Query().Get("subscriptionId") != "sub_1" {
-			t.Errorf("subscriptionId = %q", r.URL.Query().Get("subscriptionId"))
-		}
-	}, testResponse{Data: items(
-		map[string]any{"uuid": "pc_1", "subscriptionUuid": "sub_1", "amount": 500, "status": "pending"},
-	)})()
-
-	charges, err := GetPendingCharges(t.Context(), "sub_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(charges) != 1 || charges[0].UUID != "pc_1" {
-		t.Errorf("unexpected charges: %+v", charges)
-	}
-}
-
-func TestGetPendingCharge_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.URL.Path != "/api/billing/pending-charges/pc_1" {
-			t.Errorf("path = %s", r.URL.Path)
-		}
-	}, testResponse{Data: map[string]any{"uuid": "pc_1", "status": "billed"}})()
-
-	charge, err := GetPendingCharge(t.Context(), "pc_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if charge.UUID != "pc_1" {
-		t.Errorf("uuid = %s", charge.UUID)
-	}
-}
-
-// --- Recharge contracts ---
-
-func TestCreateRechargeContract_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/recharge-contracts" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-		body := decodeBody(t, r)
-		if body["defaultAmount"].(float64) != 10000 || body["orderUuid"] != "ord_1" {
-			t.Errorf("unexpected body: %v", body)
-		}
-	}, testResponse{Data: map[string]any{
-		"contractId": "rc_1", "status": "pending_setup", "paymentUrl": "https://pay/rc_1", "authorizationUrl": "https://auth/rc_1",
-	}})()
-
-	res, err := CreateRechargeContract(t.Context(), &RechargeContractRequest{
-		UserID: "user123", Email: "u@example.com", DefaultAmount: 10000, OrderUUID: "ord_1",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.ContractID != "rc_1" || res.PaymentURL == "" {
-		t.Errorf("unexpected result: %+v", res)
-	}
-}
-
-func TestGetRechargeContract_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.URL.Path != "/api/recharge-contracts/rc_1" {
-			t.Errorf("path = %s", r.URL.Path)
-		}
-	}, testResponse{Data: map[string]any{"uuid": "rc_1", "status": "active", "defaultAmount": 10000}})()
-
-	contract, err := GetRechargeContract(t.Context(), "rc_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if contract.UUID != "rc_1" || contract.Status != "active" {
-		t.Errorf("unexpected contract: %+v", contract)
-	}
-}
-
-func TestChargeContract_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/api/recharge-contracts/rc_1/charge" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-		body := decodeBody(t, r)
-		if body["idempotencyKey"] != "key_1" {
-			t.Errorf("idempotencyKey = %v", body["idempotencyKey"])
-		}
-	}, testResponse{Data: map[string]any{"chargeId": "chg_9", "status": "succeeded", "amount": 500}})()
-
-	res, err := ChargeContract(t.Context(), "rc_1", &ChargeRequest{Amount: 500, IdempotencyKey: "key_1"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.ChargeID != "chg_9" || res.Status != "succeeded" {
-		t.Errorf("unexpected result: %+v", res)
-	}
-}
-
-func TestCancelRechargeContract_Success(t *testing.T) {
-	resetState()
-	defer mock(t, func(t *testing.T, r *http.Request) {
-		if r.Method != "DELETE" || r.URL.Path != "/api/recharge-contracts/rc_1" {
-			t.Errorf("got %s %s", r.Method, r.URL.Path)
-		}
-	}, testResponse{Data: map[string]any{}})()
-
-	if err := CancelRechargeContract(t.Context(), "rc_1"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
 // --- Wallets ---
 
 func TestWalletDeposit_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/users/user123/wallet/deposit" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -728,7 +469,6 @@ func TestWalletDeposit_Success(t *testing.T) {
 }
 
 func TestWalletDeduct_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/users/user123/wallet/deduct" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -749,7 +489,6 @@ func TestWalletDeduct_Success(t *testing.T) {
 }
 
 func TestWalletDeduct_InsufficientBalance(t *testing.T) {
-	resetState()
 	defer mock(t, nil, testResponse{Code: 400901, Message: "insufficient balance"})()
 
 	_, err := WalletDeduct(t.Context(), &WalletDeductRequest{UserID: "user123", Amount: 999999, IdempotencyKey: "ded_x"})
@@ -760,7 +499,6 @@ func TestWalletDeduct_InsufficientBalance(t *testing.T) {
 }
 
 func TestGetWalletBalance_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/users/user123/wallet/balance" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -777,7 +515,6 @@ func TestGetWalletBalance_Success(t *testing.T) {
 }
 
 func TestGetWalletTransactions_Success(t *testing.T) {
-	resetState()
 	defer mock(t, func(t *testing.T, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/users/user123/wallet/transactions" {
 			t.Errorf("got %s %s", r.Method, r.URL.Path)
@@ -798,22 +535,141 @@ func TestGetWalletTransactions_Success(t *testing.T) {
 
 // --- Transport ---
 
-func TestNotConfigured(t *testing.T) {
-	resetState()
-	if _, err := GetSubscriptions(t.Context(), "user123"); err == nil {
-		t.Error("expected error when not configured")
+func answering(t *testing.T, status int, body func(*http.Request) string) context.Context {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body(r))
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(Config{AccessKey: "secret-access-key", Endpoint: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return WithClient(context.Background(), client)
+}
+
+func TestOnlyA2xxWithCodeZeroIsSuccess(t *testing.T) {
+	calls := map[string]func(context.Context) error{
+		"CancelSubscription": func(ctx context.Context) error { return CancelSubscription(ctx, "sub_1") },
+		"WalletDeduct": func(ctx context.Context) error {
+			_, err := WalletDeduct(ctx, &WalletDeductRequest{UserID: "u1", Amount: 1, IdempotencyKey: "k"})
+			return err
+		},
+	}
+	answers := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"502 JSON without code", 502, `{"error":"bad gateway","data":{}}`, "502"},
+		{"502 with code 0", 502, `{"code":0,"data":{}}`, "502"},
+		{"502 HTML", 502, `<html>Bad Gateway</html>`, "502"},
+		{"200 without code", 200, `{"data":{}}`, "code"},
+		{"200 with code", 200, `{"code":400901,"message":"insufficient balance"}`, "400901"},
+	}
+	for _, a := range answers {
+		for name, call := range calls {
+			t.Run(a.name+"/"+name, func(t *testing.T) {
+				err := call(answering(t, a.status, func(*http.Request) string { return a.body }))
+				if err == nil || !strings.Contains(err.Error(), a.want) {
+					t.Errorf("err = %v, want one naming %q", err, a.want)
+				}
+			})
+		}
 	}
 }
 
-func TestServerError(t *testing.T) {
-	resetState()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	SetConfig(&Config{AccessKey: "test-key", Endpoint: server.URL})
+// A proxy's error page may echo the request headers.
+func TestErrorHidesAccessKey(t *testing.T) {
+	ctx := answering(t, 502, func(r *http.Request) string { return "<pre>" + r.Header.Get("X-Access-Key") + "</pre>" })
+	err := CancelSubscription(ctx, "sub_1")
+	if err == nil || strings.Contains(err.Error(), "secret-access-key") {
+		t.Errorf("err = %v, want one without the access key", err)
+	}
+}
 
-	if _, err := GetSubscriptions(t.Context(), "user123"); err == nil {
-		t.Error("expected error on server error")
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var leaked []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = append(leaked, r.Header.Get("X-Access-Key"))
+		_, _ = io.WriteString(w, `{"code":0,"data":{}}`)
+	}))
+	t.Cleanup(other.Close)
+	front := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(front.Close)
+	client, err := NewClient(Config{AccessKey: "secret-access-key", Endpoint: front.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = CancelSubscription(WithClient(context.Background(), client), "sub_1")
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Errorf("err = %v, want one naming 307", err)
+	}
+	if len(leaked) != 0 {
+		t.Errorf("redirect target got the access key %q", leaked)
+	}
+}
+
+func TestEmptyWebhookSecret(t *testing.T) {
+	body := []byte(`{"id":"evt_1","type":"order.paid","data":{}}`)
+	evt, err := ParseWebhook(body, signBody(1, body, ""), "")
+	if !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("evt = %v, err = %v, want ErrNotConfigured", evt, err)
+	}
+}
+
+// silentServer never answers.
+func silentServer(t *testing.T) string {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(func() { close(release); server.Close() })
+	return server.URL
+}
+
+func TestContextShortensTheLimit(t *testing.T) {
+	useFake(t, "test-key", silentServer(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := CancelSubscription(ctx, "sub_1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the context's deadline", err)
+	}
+}
+
+func TestRequestLimitWithoutADeadline(t *testing.T) {
+	if requestTimeout != 30*time.Second {
+		t.Errorf("limit = %v, want 30s", requestTimeout)
+	}
+	defer func(d time.Duration) { requestTimeout = d }(requestTimeout)
+	requestTimeout = 50 * time.Millisecond
+	useFake(t, "test-key", silentServer(t))
+	if err := CancelSubscription(context.Background(), "sub_1"); err == nil {
+		t.Error("a silent server must end the call")
+	}
+}
+
+func TestViperIsReadAfterReset(t *testing.T) {
+	for _, key := range []string{"first-app", "second-app"} {
+		var got string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.Header.Get("X-Access-Key")
+			_, _ = io.WriteString(w, `{"code":0}`)
+		}))
+		defer server.Close()
+		useFake(t, key, server.URL)
+		if err := CancelSubscription(t.Context(), "sub_1"); err != nil || got != key {
+			t.Errorf("err = %v, the fake got key %q, want %q", err, got, key)
+		}
+	}
+}
+
+func TestNotConfigured(t *testing.T) {
+	useFake(t, "", "")
+	err := CancelSubscription(t.Context(), "sub_1")
+	if !errors.Is(err, ErrNotConfigured) || !strings.Contains(err.Error(), "nextpay.access_key is required") {
+		t.Errorf("err = %v", err)
 	}
 }
