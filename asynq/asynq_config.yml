@@ -1,17 +1,18 @@
-# Asynq Configuration Template
-# Add to your main config.yml
+# asynq configuration template. Add it to your config.yml.
 
-redis:
-  addr: "localhost:6379"
+redis:                         # the connection, shared with the redis module
+  addr: "localhost:6379"       # required
   password: ""
   db: 0
 
 asynq:
-  concurrency: 10              # Worker concurrency (default: 10)
-  queues:                      # Queue priorities (higher = more priority)
+  concurrency: 10              # tasks at the same time in one process (default: 10)
+  queues:                      # queue: weight. Only the queues named here and "default" are worked on
     critical: 6
     default: 3
     low: 1
-  strict_priority: false       # Strict priority mode (default: false)
-  default_max_retry: 3         # Default max retry (default: 3)
-  default_timeout: "30m"       # Default task timeout (default: 30m)
+  strict_priority: false       # true: a queue waits until those with more weight are empty (default: false)
+  default_max_retry: 3         # retries of a task without MaxRetry (default: 3)
+  default_timeout: "30m"       # time for one run of a task without Timeout (default: 30m)
+  monitor:
+    readonly: false            # true: the UI shows tasks but cannot change them (default: false)
