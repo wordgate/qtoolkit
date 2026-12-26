@@ -3,9 +3,15 @@
    task, none while the last one is unfinished, and does a dead run leave later ticks
    alone?
 
-   Source: models the design at ad61266, not code: there is no code yet. The design is
+   Source: asynq/cron.go. Written from the design before the code, now describes the code.
+   Source read at a651da4. The design is
    docs/superpowers/specs/2026-12-26-db-redis-asynq-design.md, section asynq.
-   Source read at ad61266; the design was then changed to the algorithm below.
+     Fire    runCron, nextTick     cron.go:73-99
+     Script  tickScript            cron.go:187-208, sent by runTickScript, 293-317
+             a run again           fireTick, cron.go:103-124 (also after a lost reply)
+     Crash   the process ends, or fireTick gives up, cron.go:111-117
+   The other actions are hibiken/asynq's, below. asynq.go:106-147 (Run) starts one runCron
+   per cron and process.
 
    THE ALGORITHM. Redis holds, per cron type, the last tick enqueued (no TTL). A replica
    whose clock reached tick t enqueues the task "<type>:<t>" with ONE script, which
@@ -50,10 +56,15 @@
    the task, and RunTask moves an archived one back to pending.
 
    Assumptions:
-     - The script keeps asynq's writes and its EXISTS guard on the task key; a test must
-       hold it against the pinned asynq version.
+     - The script keeps asynq's writes and its EXISTS guard on the task key: it contains
+       asynq's script (cron.go:167-177), and TestEnqueueScriptIsTheOneWeCopied holds that
+       against the pinned version. The hook refuses any other script (cron.go:236-270).
      - Redis does not lose the last-tick key (persistence, no eviction, no failover to a
        replica that lags). The key and the task keys share the hash tag of the queue.
+       Outside the model, when the key is lost but the task of t exists, the script
+       creates nothing and writes last := t again (cron.go:201-206).
+     - All replicas give a cron the same queue: the last tick is held per queue and type,
+       so a deploy that moves a cron to another queue starts without a last tick.
      - The tick t is the nominal time of the cron schedule, the same on every replica,
        not the replica's clock.
    Clocks, skew and stalls: now is the newest tick that any replica's clock has reached.
