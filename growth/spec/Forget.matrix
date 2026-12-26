@@ -1,0 +1,42 @@
+# TLC matrix for Forget.tla. The names of the rows are in its header.
+
+# Late rows of x and of others on the two replicas, one failure, one repeat. MaxNow=3 lets a row be
+# received after everything an entry covers; with MaxNow=1 the first entry of a browser covers all rows.
+spec Forget.tla
+check INVARIANTS TypeOK Erased OnlyCovered
+reach ForgetWaits | inv queued
+reach WriterWaits | inv queued
+reach LinkWaits | inv queued
+reach WriterErases | inv queued
+reach ForgetDeadlock | inv queued
+reach WriterDeadlock | inv two writers
+reach LimitReached | inv limit
+reach RepeatKnowsBrowser | inv repeat
+reach RepeatLimit | inv repeat limit
+reach Recorded | inv returns
+run inv queued | Late={"xa"} MaxNow=1 Calls=1 Faults=1 SkewF=0 SkewW=0
+run inv anonymous | Late={"pa"} MaxNow=1 Calls=1 Faults=1 SkewF=0 SkewW=0
+run inv here | Late={"xc"} MaxNow=1 Calls=1 Faults=1 SkewF=0 SkewW=0
+run inv limit | Late={"xd"} MaxNow=1 Calls=1 Faults=0 SkewF=0 SkewW=0
+run inv login | Late={"ya"} MaxNow=1 Calls=1 Faults=1 SkewF=0 SkewW=0
+run inv shared | Late={"pb","xa"} MaxNow=1 Calls=1 Faults=1 SkewF=0 SkewW=0
+run inv two writers | Late={"xa","xh"} MaxNow=1 Calls=1 Faults=0 SkewF=0 SkewW=0
+run inv repeat | Late={"xa"} MaxNow=1 Calls=2 Faults=1 SkewF=0 SkewW=0
+run inv repeat later | Late={"xa","pa"} MaxNow=2 Calls=2 Faults=1 SkewF=0 SkewW=0
+run inv repeat limit | Late={"xd","xa"} MaxNow=0 Calls=2 Faults=1 SkewF=0 SkewW=0
+run inv twice failed | Late={"xa"} MaxNow=0 Calls=3 Faults=2 SkewF=0 SkewW=0
+run inv repeat login | Late={"xa","ya"} MaxNow=1 Calls=2 Faults=1 SkewF=0 SkewW=0
+run inv shared since | Late={"ya","pa"} MaxNow=3 Calls=2 Faults=0 SkewF=0 SkewW=0
+run inv returns | Late={"xa","pa"} MaxNow=3 Calls=1 Faults=0 SkewF=0 SkewW=0
+run inv skew writer | Late={"xa"} MaxNow=3 Calls=1 Faults=0 SkewF=0 SkewW=1
+run inv skew forget | Late={"xa"} MaxNow=3 Calls=1 Faults=0 SkewF=1 SkewW=0
+
+# A user who goes on with a browser that had no link of theirs.
+spec Forget.tla
+check INVARIANTS Linked
+run linked new | Late={"xd"} MaxNow=3 Calls=1 Faults=0 SkewF=0 SkewW=0
+
+# Forget returns: with a lost batch or a crash on either replica, and out of a deadlock.
+spec Forget.tla
+check PROPERTIES ForgetReturns
+run live | Late={"xa","xh"} MaxNow=0 Calls=1 Faults=1 SkewF=0 SkewW=0

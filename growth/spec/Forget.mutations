@@ -1,0 +1,255 @@
+# Bugs that the properties of Forget.tla must catch. For mutate.py. They include the seven that
+# the design names.
+
+mutation the writer reads the entries before it inserts
+detects Erased
+only inv queued
+-        /\ ins' = [ins EXCEPT ![w] = {"ev"} \X S]
+-   /\ wpc' = [wpc EXCEPT ![w] = "links"]
+-   /\ UNCHANGED <<clock, db, del, target, seen, forget, faults, ghosts>>
+- 
+- \* One link for each pair of the batch, with the time of any of its rows; ignored when the pair is stored.
+- InsertLinks(w) ==
+-   /\ wpc[w] = "links"
+-   /\ ~Blocked(w)
+-   /\ \E S \in SUBSET {r \in batch[w] : U(r) # ""} :
+-        /\ \A r \in batch[w] : U(r) # "" => \E s \in S : SamePair(r, s)
+-        /\ \A r, s \in S : SamePair(r, s) => r = s
+-        /\ ins' = [ins EXCEPT ![w] = @ \cup ({"ln"} \X {r \in S : ~\E i \in db : i[1] = "ln" /\ SamePair(r, i[2])})]
+-   /\ wpc' = [wpc EXCEPT ![w] = "read"]
+-   /\ UNCHANGED <<clock, db, del, target, queue, batch, seen, forget, faults, ghosts>>
+- 
+- \* The entries of the batch's users, and of the browsers of its rows without a user.
+- ReadEntries(w) ==
+-   /\ wpc[w] = "read"
+-   /\ seen' = [seen EXCEPT ![w] = [k \in Keys |->
+-        IF \E r \in batch[w] : (k = "user" /\ U(r) = "x") \/ (k = B(r) /\ U(r) = "") THEN forgot[k] ELSE None]]
++        /\ ins' = ins
++   /\ wpc' = [wpc EXCEPT ![w] = "links"]
++   /\ seen' = [seen EXCEPT ![w] = forgot]
++   /\ UNCHANGED <<clock, db, del, target, forget, faults, ghosts>>
++ 
++ \* One link for each pair of the batch, with the time of any of its rows; ignored when the pair is stored.
++ InsertLinks(w) ==
++   /\ wpc[w] = "links"
++   /\ ~Blocked(w)
++   /\ \E S \in SUBSET {r \in batch[w] : U(r) # ""} :
++        /\ \A r \in batch[w] : U(r) # "" => \E s \in S : SamePair(r, s)
++        /\ \A r, s \in S : SamePair(r, s) => r = s
++        /\ ins' = [ins EXCEPT ![w] = @ \cup ({"ev"} \X batch[w]) \cup ({"ln"} \X {r \in S : ~\E i \in db : i[1] = "ln" /\ SamePair(r, i[2])})]
++   /\ wpc' = [wpc EXCEPT ![w] = "read"]
++   /\ UNCHANGED <<clock, db, del, target, queue, batch, seen, forget, faults, ghosts>>
++ 
++ \* The entries of the batch's users, and of the browsers of its rows without a user.
++ ReadEntries(w) ==
++   /\ wpc[w] = "read"
++   /\ UNCHANGED seen
+
+mutation the writer does not ask for entries
+detects Erased
+only inv queued
+-        IF \E r \in batch[w] : (k = "user" /\ U(r) = "x") \/ (k = B(r) /\ U(r) = "") THEN forgot[k] ELSE None]]
++        IF \E r \in batch[w] : (k = "user" /\ U(r) = "x") \/ (k = B(r) /\ U(r) = "") THEN None ELSE None]]
+
+mutation the writer asks for the users of its batch only, not for the browsers
+detects Erased
+only inv anonymous
+-        IF \E r \in batch[w] : (k = "user" /\ U(r) = "x") \/ (k = B(r) /\ U(r) = "") THEN forgot[k] ELSE None]]
++        IF \E r \in batch[w] : (k = "user" /\ U(r) = "x") THEN forgot[k] ELSE None]]
+
+mutation the writer commits its rows, then reads and deletes in a second transaction
+detects Erased
+only inv queued
+-   /\ UNCHANGED <<clock, data, queue, batch, forget, faults, ghosts>>
++   /\ db' = db \cup ins[w]
++   /\ ins' = [ins EXCEPT ![w] = {}]
++   /\ UNCHANGED <<clock, del, target, queue, batch, forget, faults, ghosts>>
+
+mutation Forget deletes before its entries are committed, all in one transaction
+detects Erased
+only inv queued
+-   /\ forgot' = pend
+-   /\ pend' = NoEntries
+-   /\ userAt' = takenAt
+-   /\ soloAt' = [b \in Browsers |-> IF b \in solo THEN takenAt ELSE soloAt[b]]
+-   /\ fpc' = "delete"
+-   /\ UNCHANGED <<clock, data, writer, solo, calls, faults, before, asked, owed, shared, takenAt, wrong>>
+- 
+- \* Step 3: delete what all entries of the user cover.
+- ForgetStart ==
+-   /\ fpc = "delete"
+-   /\ target' = [target EXCEPT !["F"] = Find("F", "ev", forgot)]
+-   /\ fpc' = "events"
+-   /\ UNCHANGED <<clock, db, ins, del, writer, forgot, pend, solo, calls, faults, ghosts>>
+- 
+- ForgetEvents ==
+-   /\ fpc = "events"
+-   /\ ~Blocked("F")
+-   /\ del' = [del EXCEPT !["F"] = Deleted("F")]
+-   /\ target' = [target EXCEPT !["F"] = Find("F", "ln", forgot)]
+-   /\ fpc' = "unlink"
+-   /\ UNCHANGED <<clock, db, ins, writer, forgot, pend, solo, calls, faults, ghosts>>
+- 
+- ForgetLinks ==
+-   /\ fpc = "unlink"
+-   /\ ~Blocked("F")
+-   /\ del' = [del EXCEPT !["F"] = Deleted("F")]
+-   /\ target' = [target EXCEPT !["F"] = {}]
+-   /\ fpc' = "commit"
+-   /\ UNCHANGED <<clock, db, ins, writer, forgot, pend, solo, calls, faults, ghosts>>
+- 
+- \* The call returns without an error. Its promise also holds for the browsers whose link was queued in this
+- \* process when it began, if the link was written.
+- Queued == {r \in before : /\ U(r) = "" /\ B(r) \notin shared
+-                           /\ \E m \in before : /\ U(m) = "x" /\ W(m) = "w1" /\ B(m) = B(r)
+-                                                /\ <<"ln", m>> \in del["F"]}
+- Return ==
+-   /\ fpc = "commit"
+-   /\ Commit("F")
+-   /\ owed' = owed \cup asked \cup Queued
+-   /\ asked' = {}
+-   /\ fpc' = "ok"
+-   /\ UNCHANGED <<clock, writer, forgot, pend, solo, calls, faults, before, shared, takenAt, userAt, soloAt>>
++   /\ UNCHANGED <<forgot, pend>>
++   /\ userAt' = takenAt
++   /\ soloAt' = [b \in Browsers |-> IF b \in solo THEN takenAt ELSE soloAt[b]]
++   /\ fpc' = "delete"
++   /\ UNCHANGED <<clock, data, writer, solo, calls, faults, before, asked, owed, shared, takenAt, wrong>>
++ 
++ \* Step 3: delete what all entries of the user cover.
++ ForgetStart ==
++   /\ fpc = "delete"
++   /\ target' = [target EXCEPT !["F"] = Find("F", "ev", pend)]
++   /\ fpc' = "events"
++   /\ UNCHANGED <<clock, db, ins, del, writer, forgot, pend, solo, calls, faults, ghosts>>
++ 
++ ForgetEvents ==
++   /\ fpc = "events"
++   /\ ~Blocked("F")
++   /\ del' = [del EXCEPT !["F"] = Deleted("F")]
++   /\ target' = [target EXCEPT !["F"] = Find("F", "ln", pend)]
++   /\ fpc' = "unlink"
++   /\ UNCHANGED <<clock, db, ins, writer, forgot, pend, solo, calls, faults, ghosts>>
++ 
++ ForgetLinks ==
++   /\ fpc = "unlink"
++   /\ ~Blocked("F")
++   /\ del' = [del EXCEPT !["F"] = Deleted("F")]
++   /\ target' = [target EXCEPT !["F"] = {}]
++   /\ fpc' = "commit"
++   /\ UNCHANGED <<clock, db, ins, writer, forgot, pend, solo, calls, faults, ghosts>>
++ 
++ \* The call returns without an error. Its promise also holds for the browsers whose link was queued in this
++ \* process when it began, if the link was written.
++ Queued == {r \in before : /\ U(r) = "" /\ B(r) \notin shared
++                           /\ \E m \in before : /\ U(m) = "x" /\ W(m) = "w1" /\ B(m) = B(r)
++                                                /\ <<"ln", m>> \in del["F"]}
++ Return ==
++   /\ fpc = "commit"
++   /\ Commit("F")
++   /\ owed' = owed \cup asked \cup Queued
++   /\ asked' = {}
++   /\ fpc' = "ok"
++   /\ forgot' = pend
++   /\ pend' = NoEntries
++   /\ UNCHANGED <<clock, writer, solo, calls, faults, before, shared, takenAt, userAt, soloAt>>
+
+mutation the user's entry is committed before the links are read
+detects Erased
+only inv queued
+-   /\ UNCHANGED <<clock, data, writer, forgot, pend, solo, calls, faults, ghosts>>
++   /\ forgot' = [forgot EXCEPT !["user"] = now + SkewF]
++   /\ UNCHANGED <<clock, data, writer, pend, solo, calls, faults, ghosts>>
+
+mutation a repeat ignores the browsers entered by an earlier call
+detects Erased
+only inv repeat
+-   /\ target' = [target EXCEPT !["F"] = Find("F", "ev", forgot)]
++   /\ target' = [target EXCEPT !["F"] = Find("F", "ev", [k \in Keys |-> IF k \in Alone \cup {"user"} THEN forgot[k] ELSE None])]
+
+mutation a repeat does not move the time of earlier entries
+detects Erased
+only inv repeat later
+-   /\ solo' = Alone \cup {b \in Browsers : forgot[b] # None /\ Users(b) = {}}
++   /\ solo' = Alone
+
+mutation a repeat moves the entry of a browser that is shared by now
+detects OnlyCovered
+only inv shared since
+-   /\ pend' = [k \in Keys |-> IF k = "user" \/ k \in solo' THEN now + SkewF ELSE forgot[k]]
++   /\ pend' = [k \in Keys |-> IF k = "user" \/ k \in solo' \/ (k \in Browsers /\ forgot[k] # None) THEN now + SkewF ELSE forgot[k]]
+
+mutation the links are not covered
+detects Erased
+only inv queued
+-   \/ U(i[2]) = "x" /\ CoveredBy(e["user"], i[2])
++   \/ i[1] = "ev" /\ U(i[2]) = "x" /\ CoveredBy(e["user"], i[2])
+
+mutation an anon entry also deletes rows with a user
+detects OnlyCovered
+only inv login
+-   \/ i[1] = "ev" /\ U(i[2]) = "" /\ CoveredBy(e[B(i[2])], i[2])
++   \/ i[1] = "ev" /\ CoveredBy(e[B(i[2])], i[2])
+
+mutation a shared browser is entered as well
+detects OnlyCovered
+only inv queued
+-   /\ pend' = [k \in Keys |-> IF k = "user" \/ k \in solo' THEN now + SkewF ELSE forgot[k]]
++   /\ pend' = [k \in Keys |-> IF k = "user" \/ k \in solo' \/ "x" \in Users(k) THEN now + SkewF ELSE forgot[k]]
+
+mutation the entries have no margin for the clocks
+detects Erased
+only inv skew writer
+- CoveredBy(time, r) == time # None /\ at[r] + Skew(W(r)) <= time + 1
++ CoveredBy(time, r) == time # None /\ at[r] + Skew(W(r)) <= time
+
+mutation the entries cover one second more
+detects OnlyCovered
+only inv skew forget
+- CoveredBy(time, r) == time # None /\ at[r] + Skew(W(r)) <= time + 1
++ CoveredBy(time, r) == time # None /\ at[r] + Skew(W(r)) <= time + 2
+
+mutation the entries cover rows of any time
+detects OnlyCovered
+only inv returns
+- CoveredBy(time, r) == time # None /\ at[r] + Skew(W(r)) <= time + 1
++ CoveredBy(time, r) == time # None
+
+mutation Forget does not wait for the writer of its own process
+detects Erased
+only inv here
+-   /\ queue["w1"] \cap before = {} /\ batch["w1"] \cap before = {}
+-   /\ fpc' = "read"
++   /\ fpc' = "read"
+
+mutation a delete does not see the uncommitted rows of others
+detects Erased
+only inv queued
+- Find(t, kind, e) == {i \in (db \cup UNION {ins[u] : u \in Tx}) \ del[t] : i[1] = kind /\ Covers(e, i)}
++ Find(t, kind, e) == {i \in (db \cup ins[t]) \ del[t] : i[1] = kind /\ Covers(e, i)}
+
+mutation the insert of a link does not ignore a stored pair
+detects TypeOK
+only inv queued
+-        /\ ins' = [ins EXCEPT ![w] = @ \cup ({"ln"} \X {r \in S : ~\E i \in db : i[1] = "ln" /\ SamePair(r, i[2])})]
++        /\ ins' = [ins EXCEPT ![w] = @ \cup ({"ln"} \X S)]
+
+mutation the links are deleted whatever their time
+detects Linked
+only linked new
+-   \/ U(i[2]) = "x" /\ CoveredBy(e["user"], i[2])
++   \/ U(i[2]) = "x" /\ e["user"] # None /\ (i[1] = "ln" \/ CoveredBy(e["user"], i[2]))
+
+mutation a lost batch ends the writer, nobody answers Close
+detects ForgetReturns
+only live
+-   /\ LoseBatch(w)
++   /\ Rollback({w})
++   /\ wpc' = [wpc EXCEPT ![w] = "stopped"]
++   /\ UNCHANGED <<clock, queue, batch, seen, forget, ghosts>>
+
+mutation the database does not end a deadlock
+detects ForgetReturns
+only live
+- Tangled(t) == \E u \in Tx : (Waits(t, u) /\ Blocked(u)) \/ (Waits(u, t) /\ Blocked(t))
++ Tangled(t) == FALSE /\ \E u \in Tx : (Waits(t, u) /\ Blocked(u)) \/ (Waits(u, t) /\ Blocked(t))
