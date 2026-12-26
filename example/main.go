@@ -45,7 +45,7 @@ func main() {
 
 // service updates the tables and returns the routes and the guarded handle.
 func service() (*gin.Engine, *gorm.DB, error) {
-	g := db.MustGet() // shared: migrations, sessions, users
+	g := db.Get() // shared: migrations, sessions, users
 	if err := g.AutoMigrate(&access.User{}, &access.Member{}, &course.Course{}); err != nil {
 		return nil, nil, err
 	}
