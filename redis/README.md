@@ -1,17 +1,6 @@
-# Redis Module
+# redis
 
-Redis module for qtoolkit providing Redis client management, caching utilities, and broadcast services.
-
-## Features
-
-- **Redis Client Management**: Single Redis client with singleton pattern
-- **Cache Operations**: JSON-based caching with TTL support
-- **Hash Operations**: Redis hash field operations
-- **Distributed Locking**: Atomic distributed lock implementation
-- **Broadcast Service**: WebSocket and HTTP long-polling support
-- **Pub/Sub**: Redis publish/subscribe functionality
-
-## Installation
+The service's Redis client, a JSON cache, and a broadcast to WebSocket clients across replicas.
 
 ```bash
 go get github.com/wordgate/qtoolkit/redis
@@ -19,9 +8,8 @@ go get github.com/wordgate/qtoolkit/redis
 
 ## Configuration
 
-### Configuration File
-
-Create a `redis_config.yml` file:
+Read from viper on the first use, see `redis_config.yml`. Without `redis.addr`, `Client` panics with
+`redis.addr is required`.
 
 ```yaml
 redis:
@@ -30,227 +18,67 @@ redis:
   db: 0
 ```
 
-### Environment Variables
-
-```bash
-export REDIS_ADDR="localhost:6379"
-export REDIS_PASSWORD="your_password"
-```
-
-
-## Usage
-
-### Basic Redis Operations
+## Client and cache
 
 ```go
-import "github.com/wordgate/qtoolkit/redis"
+redis.Client() // *redis.Client of go-redis, for everything that is not below
 
-// Get Redis client
-client := redis.Client()
-
-// Publish/Subscribe
-ch := redis.Subscribe("notifications")
-redis.Publish("notifications", "Hello World")
+err := redis.CacheSet(ctx, "user:1", user, time.Hour) // as JSON; 0 = no expiry
+found, err := redis.CacheGet(ctx, "user:1", &user)
+found, err := redis.CacheGetDel(ctx, "code:1", &code)            // of many callers one gets it
+found, err := redis.CacheGetEx(ctx, "session:1", &s, time.Hour)  // and a new expiry
+err := redis.CacheDel(ctx, "user:1")
 ```
 
-### Cache Operations
+A ttl below 1 ms is an error: `CacheSet(ctx, key, val, 60)` means 60 ns, not 60 s.
+
+## Broadcast
 
 ```go
-// Basic cache operations
-data := map[string]interface{}{"name": "test", "age": 25}
-redis.CacheSet("user:1", data, 3600) // Cache for 1 hour
+b := redis.NewBroadcast("chat", redis.WithSubscribedFrame(gin.H{"type": "subscribed"}))
+go b.Run(ctx) // returns ctx.Err() when ctx ends
 
-var result map[string]interface{}
-exists, err := redis.CacheGet("user:1", &result)
-
-// Hash operations
-redis.CacheHSet("user:settings", "theme", "dark")
-var theme string
-exists, err := redis.CacheHGet("user:settings", "theme", &theme)
-```
-
-### Distributed Locking
-
-```go
-// Try to acquire lock
-acquired, err := redis.TryLock("resource:1", 30) // 30 seconds TTL
-if acquired {
-    defer redis.ReleaseLock("resource:1")
-    // Critical section
-}
-```
-
-### Broadcast Service
-
-```go
-import "github.com/gin-gonic/gin"
-
-// Create broadcast instance
-broadcast := redis.NewBroadcast(10) // 10 seconds cache
-
-// Run broadcast service (in goroutine)
-go broadcast.Run()
-
-// WebSocket subscription endpoint
-router.GET("/ws/:channel", broadcast.WsSub("channel"))
-
-// HTTP long-polling endpoint
-router.GET("/sub/:channel", broadcast.HttpSub("channel"))
-
-// Publish message
-ctx := context.Background()
-broadcast.Pub(ctx, "notifications", map[string]interface{}{
-    "type": "user_update",
-    "user_id": 123,
+router.GET("/ws/:room", func(c *gin.Context) {
+	if err := b.WsSubChannel(c, c.Param("room")); err != nil {
+		slog.Info("subscriber left", "err", err)
+	}
 })
 
-// Get metrics
-router.GET("/metrics", broadcast.GetMetrics)
+err := b.Pub(ctx, "room-42", gin.H{"text": "hello"}) // from any replica
+b.SubscriberCount("room-42")                         // in this process only
 ```
 
-#### Namespaces, slow consumers, shutdown
+A client reads frames of the form `{"channel": "room-42", "timestamp": 1766707200000, "payload": {...}}`.
 
-Redis pub/sub ignores the `db` number, and `NewBroadcast` always uses the key
-`broadcast` — every service using it on the same Redis sees every other
-service's messages. New services should use a namespace:
+Replicas with the same namespace share messages through the Redis channel `broadcast:<namespace>`. Redis pub/sub
+ignores `redis.db`, so services on one Redis need different namespaces.
 
-```go
-// Pub/sub key "broadcast:chat", late-message cache keys "broadcast:chat/<channel>".
-// Instances sharing a namespace (multi-node deployments) see each other;
-// different namespaces (and legacy NewBroadcast users) are isolated.
-broadcast := redis.NewNamedBroadcast("chat", 30,
-    redis.WithSubscriberBuffer(64), // per-subscriber buffer, default 64
-    redis.WithCheckOrigin(func(r *http.Request) bool { // default: allow all
-        return r.Header.Get("Origin") == "https://example.com"
-    }),
-)
+| Option | Default |
+|---|---|
+| `WithSubscribedFrame(payload)`: the first frame of every subscription | none |
+| `WithSubscriberBuffer(n)`: messages that wait for a slow client before it is closed | 64 |
+| `WithCheckOrigin(fn)`: check of the `Origin` header | all pass |
 
-ctx, cancel := context.WithCancel(context.Background())
-go broadcast.RunContext(ctx) // returns ctx.Err() once ctx is cancelled
-defer cancel()
+### What a client can rely on
 
-broadcast.SubscriberCount("room-42") // subscribers on THIS instance only
-```
+After the subscribed frame a client gets every message of its channel, or its socket is closed. It never stays open
+with a gap. So a client fetches the current state after that frame, and on any close it reconnects, with a backoff and
+jitter, and fetches the state again.
 
-Delivery rules (both constructors):
+| Answer | Meaning |
+|---|---|
+| HTTP 503 before the upgrade | Redis has not confirmed our subscription: `Run` does not run, or Redis is down |
+| Close code 1012 | A message may have been lost, or `Run` has ended |
+| Close code 1013 | The client reads too slowly and its buffer is full |
 
-- Each subscriber has its own buffered queue and the `Run` loop never blocks.
-  A subscriber whose queue is full is a slow consumer: it is unsubscribed, its
-  WebSocket is closed (close code 1013 when possible) and `messages_dropped`
-  is incremented. Clients are expected to reconnect and resync.
-- `WsSubChannel` reads from the client (frames are discarded) so a closed or
-  dead peer is detected: pings go out every 30s, and a connection that sends
-  no pong/frame for 70s is dropped. Writes time out after 10s.
-- `Delete(channel)` closes that channel's WebSockets with a normal close frame.
+When Redis drops the connection, all clients of the service get 1012 at about the same time. A half-open connection to
+Redis is found within 15 s.
 
-## API Reference
+A client that answers no ping (sent every 30 s) for 70 s is closed, and so is one that blocks a write for 10 s.
 
-### Redis Client Management
+The algorithm is modelled in `spec/Broadcast.tla`; change it together with the code.
 
-- `Client() *redis.Client` - Get Redis client
-- `Close() error` - Close Redis connection
+## Tests
 
-### Cache Operations
-
-- `CacheGet(key string, val interface{}) (bool, error)`
-- `CacheSet(key string, value interface{}, seconds int) error`
-- `CacheDel(key string) error`
-- `CacheHSet(key, field string, value interface{}) error`
-- `CacheHGet(key, field string, val interface{}) (bool, error)`
-- `CacheHKeys(key string) ([]string, error)`
-
-### Distributed Locking
-
-- `TryLock(key string, expireSeconds int) (bool, error)`
-- `ReleaseLock(key string) error`
-
-### Pub/Sub
-
-- `Subscribe(channel string) chan string`
-- `Publish(channel, payload string) error`
-
-### Broadcast Service
-
-```go
-type Broadcast struct {
-    // Methods
-    Pub(ctx context.Context, channel string, payload interface{}) error
-    WsSubChannel(c *gin.Context, channel string) error
-    WsSub(paramName string) gin.HandlerFunc
-    HttpSub(paramName string) gin.HandlerFunc
-    Run()
-    RunContext(ctx context.Context) error
-    SubscriberCount(channel string) int
-    GetMetrics(c *gin.Context)
-    Delete(channel string)
-}
-```
-
-## Testing
-
-Broadcast tests (`broadcast_test.go`) run against an in-process
-[miniredis](https://github.com/alicebob/miniredis) and never skip. The other
-tests need a Redis server on `localhost:6379` and skip without one:
-
-```bash
-cd redis
-go test ./...
-```
-
-Skip tests if Redis is not available:
-
-```bash
-export REDIS_TEST_SKIP=1
-go test ./...
-```
-
-## Configuration Reference
-
-### Redis Configuration
-
-| Field | Type | Description | Default |
-|-------|------|-------------|---------|
-| `addr` | string | Redis server address | `localhost:6379` |
-| `password` | string | Redis password | `""` |
-| `db` | int | Redis database number | `0` |
-
-### Broadcast Configuration
-
-| Field | Type | Description | Default |
-|-------|------|-------------|---------|
-| `cacheSecondsForLated` | int64 | Message cache duration for late subscribers | `10` |
-| `namespace` (`NewNamedBroadcast`) | string | Pub/sub key suffix; must be non-empty | - |
-| `WithSubscriberBuffer(n)` | int | Per-subscriber queue size before a slow consumer is kicked | `64` |
-| `WithCheckOrigin(fn)` | func | WebSocket origin check | allow all |
-
-## Architecture
-
-This module follows the qtoolkit v1.0 modular architecture:
-
-- **Independent Module**: Has its own `go.mod` with minimal dependencies
-- **Configuration-Driven**: Can be enabled/disabled through configuration
-- **Single Redis Instance**: Simple singleton pattern for Redis connection
-- **KISS Principle**: Simplified architecture with single Redis instance
-- **Graceful Shutdown**: Proper cleanup of connections and resources
-
-## Dependencies
-
-- `github.com/redis/go-redis/v9` - Redis client
-- `github.com/gin-gonic/gin` - HTTP framework (for broadcast)
-- `github.com/gorilla/websocket` - WebSocket support (for broadcast)
-- `gopkg.in/yaml.v3` - YAML configuration parsing
-
-## Migration from v0.x
-
-The module maintains backward compatibility with the original qtoolkit Redis functions:
-
-- `RedisDefault()` → `redis.Client()`
-- `Redis(app)` → `redis.Client()` (simplified, no app parameter)
-- `RedisSubscribe(app, channel)` → `redis.Subscribe(channel)` (simplified)
-- `RedisPublish(app, channel, payload)` → `redis.Publish(channel, payload)` (simplified)
-- Cache functions remain the same
-- Broadcast service: `NewBroadcast(app, cache)` → `NewBroadcast(cache)` (simplified)
-
-## License
-
-Part of the qtoolkit project.
+They run against miniredis and a scripted server. One needs a real Redis and is skipped without
+`QTOOLKIT_TEST_REDIS=host:port`; it drops all pub/sub connections of that server.

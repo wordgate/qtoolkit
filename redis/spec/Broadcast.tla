@@ -1,15 +1,19 @@
 ---- MODULE Broadcast ----
-(* The new Broadcast of the redis module: one loop per service that reads the
-   Redis subscription itself and fans messages out to local WebSocket
-   subscribers, and closes them when a message may have been lost.
+(* Broadcast of the redis module: one loop per service that reads the Redis
+   subscription itself and fans messages out to local WebSocket subscribers,
+   and closes them when a message may have been lost.
 
-   Models the design, not code: the code does not exist yet. The design at ad61266 was
-   changed to "the design that passes" below.
+   Models code, transcribed by hand; it was checked as a design first, see
    docs/superpowers/specs/2026-12-26-db-redis-asynq-design.md, sections redis
-   and Verification. Today's loop, subscribe, deliver and kick are in
-   redis/broadcast.go:51-128 and 356-396. Source read at ad61266. Covers
-   RunContext (the loop), subscribe, deliver, kick and WsSubChannel; the shared
-   state is the confirmed flag, the subscriber set and each subscriber's buffer.
+   and Verification. Source read at 58ad42d, redis/broadcast.go:
+   - 301-330 Run: HandleError and Lose after receive returns, Stop
+   - 337-370 receive: Connect, Receive, HandleSubscription, HandlePong
+   - 374-385 ping: what makes PingAnswered and ReceiveTimedOut happen
+   - 123-140 confirm, lose; 143-148 end: Closed
+   - 160-179 subscribe: Register; 188-199 deliver: Deliver
+   - 212-282 WsSubChannel: Register (503), Read, Deadline
+   The shared state is the confirmed flag, the subscriber set and each
+   subscriber's buffer. The tests of the losses are in redis/loss_test.go.
 
    go-redis v9.23.0 (~/go/pkg/mod), read on 2026-12-26; "measured" lines were
    also run that day against a scripted TCP server (RESP2, go1.26):
@@ -39,7 +43,7 @@
      nothing and still answers pings. Client.Subscribe drops the error
      (redis.go:2961-2965). Read, not measured.
 
-   The design that passes:
+   The algorithm:
    - The loop calls ReceiveTimeout; another goroutine calls Ping more often
      than the timeout, so a healthy connection never times out.
    - Every receive error, a timeout included, is a loss. So is a *Subscription

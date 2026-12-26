@@ -1,79 +1,38 @@
+// Package redis has the service's one Redis client, a JSON cache on it, and Broadcast, which
+// sends messages to the WebSocket clients of all replicas.
+//
+//	redis.CacheSet(ctx, "user:1", user, time.Hour)
+//	found, err := redis.CacheGet(ctx, "user:1", &user)
+//	redis.Client().SetNX(ctx, "alert:disk", 1, time.Hour) // everything else is go-redis
+//
+// The keys redis.addr, redis.password and redis.db come from viper on the first use.
 package redis
 
 import (
-	"context"
 	"sync"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
 )
 
-// 全局单例客户端
 var (
 	defaultClient *redis.Client
 	clientOnce    sync.Once
 )
 
-// initClient initializes the singleton client from viper configuration (lazy load)
-func initClient() *redis.Client {
-	clientOnce.Do(func() {
-		addr := viper.GetString("redis.addr")
-		password := viper.GetString("redis.password")
-		db := viper.GetInt("redis.db")
-
-		if addr == "" {
-			return
-		}
-
-		defaultClient = redis.NewClient(&redis.Options{
-			Addr:     addr,
-			Password: password,
-			DB:       db,
-		})
-	})
-	return defaultClient
-}
-
-// Client 获取Redis客户端
-// Configuration is automatically loaded from viper on first use
+// Client returns the client of redis.addr. It panics when that key is missing.
 func Client() *redis.Client {
-	client := initClient()
-	if client == nil {
-		panic("redis client not configured")
-	}
-	return client
-}
-
-// Subscribe 订阅Redis频道
-func Subscribe(channel string) chan string {
-	rds := Client()
-	ctx := context.Background()
-	pubsub := rds.Subscribe(ctx, channel)
-	payloadCH := make(chan string)
-	go func() {
-		defer close(payloadCH)
-		for {
-			msg, err := pubsub.ReceiveMessage(ctx)
-			if err != nil {
-				continue
-			}
-			payloadCH <- msg.Payload
+	clientOnce.Do(func() {
+		if addr := viper.GetString("redis.addr"); addr != "" {
+			defaultClient = redis.NewClient(&redis.Options{
+				Addr:     addr,
+				Password: viper.GetString("redis.password"),
+				DB:       viper.GetInt("redis.db"),
+			})
 		}
-	}()
-	return payloadCH
-}
-
-// Publish 发布消息到Redis频道
-func Publish(channel string, payload string) error {
-	rds := Client()
-	ctx := context.Background()
-	return rds.Publish(ctx, channel, payload).Err()
-}
-
-// Close 关闭Redis连接
-func Close() error {
-	if defaultClient != nil {
-		return defaultClient.Close()
+	})
+	if defaultClient == nil {
+		panic("redis.addr is required")
 	}
-	return nil
+	return defaultClient
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +15,8 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
-	goredis "github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
 )
-
-// These tests run against an in-process miniredis: no external Redis, never skipped.
 
 // useMiniredis starts a miniredis and points the package singleton client at it.
 func useMiniredis(t *testing.T) *miniredis.Miniredis {
@@ -43,14 +39,6 @@ func useMiniredis(t *testing.T) *miniredis.Miniredis {
 	return mr
 }
 
-// ownClient gives b its own connection pool, simulating a separate process/machine.
-func ownClient(t *testing.T, b *Broadcast, mr *miniredis.Miniredis) {
-	t.Helper()
-	c := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { c.Close() })
-	b.rds = c
-}
-
 func eventually(t *testing.T, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -61,52 +49,6 @@ func eventually(t *testing.T, timeout time.Duration, what string, cond func() bo
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out after %v waiting for: %s", timeout, what)
-}
-
-// startRun runs b.RunContext in the background and waits until its Redis
-// subscription is live, so that a following Pub cannot be lost.
-func startRun(t *testing.T, b *Broadcast) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	numSub := func() int64 {
-		m, err := b.rds.PubSubNumSub(context.Background(), b.broadcastKey()).Result()
-		if err != nil {
-			t.Fatalf("PubSubNumSub: %v", err)
-		}
-		return m[b.broadcastKey()]
-	}
-	before := numSub()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		b.RunContext(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("RunContext did not return after cancel")
-		}
-	})
-	eventually(t, 5*time.Second, "redis subscription established", func() bool {
-		return numSub() > before
-	})
-}
-
-// wsServer serves b.WsSub at /ws/:channel and b.HttpSub at /sub/:channel.
-func wsServer(t *testing.T, b *Broadcast) (wsURL func(channel string) string, httpURL string) {
-	t.Helper()
-	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.GET("/ws/:channel", b.WsSub("channel"))
-	r.GET("/sub/:channel", b.HttpSub("channel"))
-	srv := httptest.NewServer(r)
-	t.Cleanup(srv.Close)
-	return func(channel string) string {
-		return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/" + channel
-	}, srv.URL
 }
 
 func dial(t *testing.T, url string) *websocket.Conn {
@@ -120,22 +62,11 @@ func dial(t *testing.T, url string) *websocket.Conn {
 	return conn
 }
 
-func recvOrTimeout(t *testing.T, ch <-chan *BroadcastMessage, timeout time.Duration) *BroadcastMessage {
-	t.Helper()
-	select {
-	case m := <-ch:
-		return m
-	case <-time.After(timeout):
-		t.Fatalf("no message within %v", timeout)
-		return nil
-	}
-}
-
 func TestBroadcast_WebSocketEndToEnd(t *testing.T) {
 	useMiniredis(t)
-	b := NewNamedBroadcast("e2e", 10)
+	b := NewBroadcast("e2e")
 	startRun(t, b)
-	wsURL, _ := wsServer(t, b)
+	wsURL := wsServer(t, b)
 
 	conn := dial(t, wsURL("room-1"))
 	eventually(t, 2*time.Second, "subscriber registered", func() bool {
@@ -173,200 +104,14 @@ func TestBroadcast_WebSocketEndToEnd(t *testing.T) {
 	}
 }
 
-// A subscriber that never reads must not stall delivery to anyone else, and
-// must be kicked once its buffer fills. Runs for both constructors.
-func TestBroadcast_SlowConsumerDoesNotBlock(t *testing.T) {
-	cases := []struct {
-		name string
-		new  func() *Broadcast
-	}{
-		{"legacy constructor, default buffer", func() *Broadcast { return NewBroadcast(10) }},
-		{"named constructor, small buffer", func() *Broadcast {
-			return NewNamedBroadcast("slow", 10, WithSubscriberBuffer(4))
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			useMiniredis(t)
-			b := tc.new()
-			// Take the write deadline out of the picture: on a loaded machine it
-			// could evict the stalled connection first. Only the non-blocking
-			// kick path may remove the slow subscriber in this test.
-			b.writeWait = time.Hour
-			startRun(t, b)
-			wsURL, _ := wsServer(t, b)
-
-			slow := dial(t, wsURL("room")) // never reads
-			fast := dial(t, wsURL("room"))
-			eventually(t, 2*time.Second, "both subscribers registered", func() bool {
-				return b.SubscriberCount("room") == 2
-			})
-
-			got := make(chan struct{}, 4096)
-			go func() {
-				for {
-					if _, _, err := fast.ReadMessage(); err != nil {
-						return
-					}
-					got <- struct{}{}
-				}
-			}()
-
-			// Large payloads so the slow connection's TCP buffers fill quickly.
-			payload := strings.Repeat("x", 256*1024)
-			const maxMessages = 600
-			kickedAt := -1
-			sent := 0
-			for i := 0; i < maxMessages; i++ {
-				if err := b.Pub(context.Background(), "room", payload); err != nil {
-					t.Fatalf("Pub %d: %v", i, err)
-				}
-				sent++
-				select {
-				case <-got:
-				case <-time.After(15 * time.Second):
-					t.Fatalf("fast subscriber starved at message %d (head-of-line blocking)", i)
-				}
-				if kickedAt < 0 && b.SubscriberCount("room") == 1 {
-					kickedAt = i
-				}
-				// keep going a little after the kick to prove delivery continues
-				if kickedAt >= 0 && i >= kickedAt+5 {
-					break
-				}
-			}
-			if kickedAt < 0 {
-				t.Fatalf("slow subscriber still subscribed after %d messages", sent)
-			}
-			t.Logf("slow subscriber kicked after %d messages; fast subscriber received all %d", kickedAt+1, sent)
-
-			if n := b.SubscriberCount("room"); n != 1 {
-				t.Errorf("SubscriberCount = %d, want 1 (only the fast subscriber)", n)
-			}
-			if d := b.metrics.messagesDropped.Load(); d != 1 {
-				t.Errorf("messagesDropped = %d, want 1", d)
-			}
-
-			// The kicked connection must actually be closed by the server:
-			// draining it ends in a non-timeout error.
-			slow.SetReadDeadline(time.Now().Add(30 * time.Second))
-			for {
-				_, _, err := slow.ReadMessage()
-				if err == nil {
-					continue
-				}
-				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() {
-					t.Fatalf("slow connection was not closed by server: %v", err)
-				}
-				break
-			}
-		})
-	}
-}
-
-func TestBroadcast_NamespaceIsolation(t *testing.T) {
-	mr := useMiniredis(t)
-
-	a1 := NewNamedBroadcast("svc-a", 10)
-	a2 := NewNamedBroadcast("svc-a", 10) // same namespace, "second machine"
-	other := NewNamedBroadcast("svc-b", 10)
-	legacy := NewBroadcast(10)
-	for _, b := range []*Broadcast{a1, a2, other, legacy} {
-		ownClient(t, b, mr)
-		startRun(t, b)
-	}
-
-	subA1 := a1.subscribe("room", nil)
-	subA2 := a2.subscribe("room", nil)
-	subOther := other.subscribe("room", nil)
-	subLegacy := legacy.subscribe("room", nil)
-
-	if err := a1.Pub(context.Background(), "room", "from-a"); err != nil {
-		t.Fatalf("Pub: %v", err)
-	}
-
-	// same namespace: both instances deliver
-	for name, sub := range map[string]*subscriber{"a1": subA1, "a2": subA2} {
-		m := recvOrTimeout(t, sub.ch, 3*time.Second)
-		if m.Payload != "from-a" {
-			t.Errorf("%s payload = %v, want from-a", name, m.Payload)
-		}
-	}
-	// different namespace / legacy key: nothing. a1+a2 already got it, so the
-	// publish has fully fanned out; a short grace period is enough.
-	for name, sub := range map[string]*subscriber{"svc-b": subOther, "legacy": subLegacy} {
-		select {
-		case m := <-sub.ch:
-			t.Errorf("%s received cross-namespace message: %+v", name, m)
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-
-	// and the reverse direction: legacy traffic does not leak into a namespace
-	if err := legacy.Pub(context.Background(), "room", "from-legacy"); err != nil {
-		t.Fatalf("Pub: %v", err)
-	}
-	if m := recvOrTimeout(t, subLegacy.ch, 3*time.Second); m.Payload != "from-legacy" {
-		t.Errorf("legacy payload = %v", m.Payload)
-	}
-	select {
-	case m := <-subA1.ch:
-		t.Errorf("svc-a received legacy message: %+v", m)
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
-func TestBroadcast_Keys(t *testing.T) {
-	useMiniredis(t)
-
-	legacy := NewBroadcast(30)
-	if got := legacy.broadcastKey(); got != "broadcast" {
-		t.Errorf("legacy pubsub key = %q, want %q (must stay compatible)", got, "broadcast")
-	}
-	if got := legacy.messageCacheKey("room"); got != "broadcast/room" {
-		t.Errorf("legacy cache key = %q, want %q (must stay compatible)", got, "broadcast/room")
-	}
-
-	named := NewNamedBroadcast("chat", 30)
-	if got := named.broadcastKey(); got != "broadcast:chat" {
-		t.Errorf("named pubsub key = %q, want %q", got, "broadcast:chat")
-	}
-	if got := named.messageCacheKey("room"); got != "broadcast:chat/room" {
-		t.Errorf("named cache key = %q, want %q", got, "broadcast:chat/room")
-	}
-
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("NewNamedBroadcast(\"\") did not panic")
-			}
-		}()
-		NewNamedBroadcast("", 30)
-	}()
-}
-
-func TestBroadcast_Options(t *testing.T) {
-	useMiniredis(t)
-
-	if b := NewBroadcast(10); cap(b.subscribe("c", nil).ch) != 64 {
-		t.Errorf("default subscriber buffer != 64")
-	}
-	if b := NewNamedBroadcast("o", 10, WithSubscriberBuffer(3)); cap(b.subscribe("c", nil).ch) != 3 {
-		t.Errorf("WithSubscriberBuffer(3) not applied")
-	}
-	if b := NewNamedBroadcast("o", 10, WithSubscriberBuffer(0)); cap(b.subscribe("c", nil).ch) != 64 {
-		t.Errorf("WithSubscriberBuffer(0) should keep the default")
-	}
-}
-
 func TestBroadcast_CheckOrigin(t *testing.T) {
 	useMiniredis(t)
 	hdr := http.Header{"Origin": []string{"https://evil.example"}}
 
-	// default: allow all (backward compatible)
-	open := NewNamedBroadcast("origin-open", 10)
-	openURL, _ := wsServer(t, open)
+	// default: allow all
+	open := NewBroadcast("origin-open")
+	startRun(t, open)
+	openURL := wsServer(t, open)
 	conn, resp, err := websocket.DefaultDialer.Dial(openURL("room"), hdr)
 	if err != nil {
 		t.Fatalf("default CheckOrigin rejected a cross-origin handshake: %v", err)
@@ -374,10 +119,11 @@ func TestBroadcast_CheckOrigin(t *testing.T) {
 	resp.Body.Close()
 	conn.Close()
 
-	strict := NewNamedBroadcast("origin-strict", 10, WithCheckOrigin(func(r *http.Request) bool {
+	strict := NewBroadcast("origin-strict", WithCheckOrigin(func(r *http.Request) bool {
 		return r.Header.Get("Origin") == "https://good.example"
 	}))
-	strictURL, _ := wsServer(t, strict)
+	startRun(t, strict)
+	strictURL := wsServer(t, strict)
 	_, resp, err = websocket.DefaultDialer.Dial(strictURL("room"), hdr)
 	if err == nil {
 		t.Fatal("WithCheckOrigin did not reject a disallowed origin")
@@ -399,8 +145,9 @@ func TestBroadcast_CheckOrigin(t *testing.T) {
 
 func TestBroadcast_ClientCloseCleansUpSubscription(t *testing.T) {
 	useMiniredis(t)
-	b := NewNamedBroadcast("close", 10)
-	wsURL, _ := wsServer(t, b)
+	b := NewBroadcast("close")
+	startRun(t, b)
+	wsURL := wsServer(t, b)
 
 	for name, closeFn := range map[string]func(*websocket.Conn){
 		"close frame": func(c *websocket.Conn) {
@@ -418,9 +165,6 @@ func TestBroadcast_ClientCloseCleansUpSubscription(t *testing.T) {
 			eventually(t, 3*time.Second, "subscription cleaned up after client close", func() bool {
 				return b.SubscriberCount("room") == 0
 			})
-			if n := b.metrics.activeChannels.Load(); n != 0 {
-				t.Errorf("activeChannels = %d, want 0", n)
-			}
 		})
 	}
 }
@@ -429,10 +173,11 @@ func TestBroadcast_ClientCloseCleansUpSubscription(t *testing.T) {
 // read deadline; a healthy peer that answers pings is kept past that deadline.
 func TestBroadcast_PongKeepsAliveAndDeadPeerIsReaped(t *testing.T) {
 	useMiniredis(t)
-	b := NewNamedBroadcast("ping", 10)
+	b := NewBroadcast("ping")
 	b.pingInterval = 50 * time.Millisecond
 	b.pongWait = 400 * time.Millisecond
-	wsURL, _ := wsServer(t, b)
+	startRun(t, b)
+	wsURL := wsServer(t, b)
 
 	healthy := dial(t, wsURL("healthy"))
 	go func() { // reading is what makes gorilla answer pings
@@ -456,203 +201,14 @@ func TestBroadcast_PongKeepsAliveAndDeadPeerIsReaped(t *testing.T) {
 	}
 }
 
-func TestBroadcast_DeleteClosesSubscribers(t *testing.T) {
-	useMiniredis(t)
-	b := NewNamedBroadcast("delete", 10)
-	wsURL, _ := wsServer(t, b)
-
-	conn := dial(t, wsURL("room"))
-	eventually(t, 2*time.Second, "subscriber registered", func() bool {
-		return b.SubscriberCount("room") == 1
-	})
-	if _, ok := b.Load("room"); !ok {
-		t.Error("Load(room) = false, want true")
-	}
-
-	b.Del("room")
-
-	if n := b.SubscriberCount("room"); n != 0 {
-		t.Errorf("SubscriberCount after Delete = %d, want 0", n)
-	}
-	if _, ok := b.Load("room"); ok {
-		t.Error("Load(room) = true after Delete")
-	}
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, _, err := conn.ReadMessage()
-	if !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
-		t.Errorf("client read after Delete = %v, want normal closure", err)
-	}
-	b.Delete("room") // idempotent
-	if n := b.metrics.activeChannels.Load(); n != 0 {
-		t.Errorf("activeChannels = %d, want 0", n)
-	}
-}
-
-func TestBroadcast_RunContextReturnsOnCancel(t *testing.T) {
-	useMiniredis(t)
-	b := NewNamedBroadcast("run", 10)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- b.RunContext(ctx) }()
-
-	eventually(t, 5*time.Second, "redis subscription established", func() bool {
-		m, _ := b.rds.PubSubNumSub(context.Background(), b.broadcastKey()).Result()
-		return m[b.broadcastKey()] == 1
-	})
-	select {
-	case err := <-errCh:
-		t.Fatalf("RunContext returned before cancel: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	cancel()
-	select {
-	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("RunContext error = %v, want context.Canceled", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("RunContext did not return within 3s of cancel")
-	}
-}
-
-func TestBroadcast_HttpSubLongPoll(t *testing.T) {
-	useMiniredis(t)
-	b := NewNamedBroadcast("http", 10)
-	startRun(t, b)
-	_, httpURL := wsServer(t, b)
-
-	type result struct {
-		body []byte
-		err  error
-	}
-	resCh := make(chan result, 1)
-	go func() {
-		resp, err := http.Get(httpURL + "/sub/room?timeout=10000")
-		if err != nil {
-			resCh <- result{err: err}
-			return
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		resCh <- result{body: body, err: err}
-	}()
-
-	eventually(t, 3*time.Second, "long-poll subscriber registered", func() bool {
-		return b.SubscriberCount("room") == 1
-	})
-	if err := b.Pub(context.Background(), "room", "ping"); err != nil {
-		t.Fatalf("Pub: %v", err)
-	}
-
-	select {
-	case r := <-resCh:
-		if r.err != nil {
-			t.Fatalf("long poll: %v", r.err)
-		}
-		var got struct {
-			Code int `json:"code"`
-			Data struct {
-				Channel string `json:"channel"`
-				Payload string `json:"payload"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(r.body, &got); err != nil {
-			t.Fatalf("unmarshal %q: %v", r.body, err)
-		}
-		if got.Code != 0 || got.Data.Channel != "room" || got.Data.Payload != "ping" {
-			t.Errorf("long poll response = %s", r.body)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("long poll did not return")
-	}
-	eventually(t, 2*time.Second, "long-poll subscription cleaned up", func() bool {
-		return b.SubscriberCount("room") == 0
-	})
-}
-
-// Delivery racing with subscribe / unsubscribe / kick / Delete must never
-// panic (send on closed channel) or trip the race detector.
-func TestBroadcast_ConcurrentDeliverAndUnsubscribe(t *testing.T) {
-	useMiniredis(t)
-	b := NewNamedBroadcast("race", 10, WithSubscriberBuffer(1))
-
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-
-	for i := 0; i < 4; i++ { // deliverers (stand-ins for the Run loop)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					b.deliver(&BroadcastMessage{Channel: "room", Payload: "x"})
-				}
-			}
-		}()
-	}
-	for i := 0; i < 8; i++ { // churning subscribers, some of which consume
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				sub := b.subscribe("room", func() {})
-				if i%2 == 0 {
-					select {
-					case <-sub.ch:
-					case <-sub.done:
-					case <-time.After(time.Millisecond):
-					}
-				}
-				b.unsubscribe("room", sub)
-				b.unsubscribe("room", sub) // idempotent
-			}
-		}(i)
-	}
-	wg.Add(1)
-	go func() { // channel deleter
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-				b.Delete("room")
-				b.SubscriberCount("room")
-				time.Sleep(time.Millisecond)
-			}
-		}
-	}()
-
-	time.Sleep(500 * time.Millisecond)
-	close(stop)
-	wg.Wait()
-
-	if n := b.SubscriberCount("room"); n != 0 {
-		t.Errorf("SubscriberCount = %d after all subscribers left, want 0", n)
-	}
-	if n := b.metrics.activeChannels.Load(); n != 0 {
-		t.Errorf("activeChannels = %d after all subscribers left, want 0", n)
-	}
-}
-
 // With WithSubscribedFrame, the first frame on a new WebSocket is the given payload, and it
 // is sent only after the subscription is registered: a Pub made after the client has read
 // that frame always reaches the client. Without the option no such frame is sent.
 func TestBroadcast_SubscribedFrame(t *testing.T) {
 	useMiniredis(t)
-	b := NewNamedBroadcast("hello", 10, WithSubscribedFrame(map[string]any{"type": "subscribed"}))
+	b := NewBroadcast("hello", WithSubscribedFrame(map[string]any{"type": "subscribed"}))
 	startRun(t, b)
-	wsURL, _ := wsServer(t, b)
+	wsURL := wsServer(t, b)
 
 	type frame struct {
 		Channel string         `json:"channel"`
@@ -691,9 +247,9 @@ func TestBroadcast_SubscribedFrame(t *testing.T) {
 		eventually(t, 2*time.Second, "subscriber gone", func() bool { return b.SubscriberCount("box-1") == 0 })
 	}
 
-	plain := NewNamedBroadcast("plain", 10)
+	plain := NewBroadcast("plain")
 	startRun(t, plain)
-	plainURL, _ := wsServer(t, plain)
+	plainURL := wsServer(t, plain)
 	conn := dial(t, plainURL("box-2"))
 	eventually(t, 2*time.Second, "plain subscriber registered", func() bool { return plain.SubscriberCount("box-2") == 1 })
 	if err := plain.Pub(context.Background(), "box-2", map[string]any{"type": "pull"}); err != nil {
@@ -702,4 +258,285 @@ func TestBroadcast_SubscribedFrame(t *testing.T) {
 	if got := read(conn); got.Payload["type"] != "pull" {
 		t.Fatalf("without the option the first frame = %+v, want the published one", got)
 	}
+}
+
+// startRun runs b.Run until the test ends or stop is called, and waits until Redis confirmed.
+func startRun(t *testing.T, b *Broadcast) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return after cancel")
+		}
+	})
+	t.Cleanup(stop)
+	eventually(t, 5*time.Second, "Redis confirmed the subscription", b.isConfirmed)
+	return stop
+}
+
+// wsServer serves b.WsSubChannel at /ws/:channel.
+func wsServer(t *testing.T, b *Broadcast) (wsURL func(channel string) string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/ws/:channel", func(c *gin.Context) { b.WsSubChannel(c, c.Param("channel")) })
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	return func(channel string) string {
+		return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/" + channel
+	}
+}
+
+func readPayload(t *testing.T, conn *websocket.Conn) any {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var m BroadcastMessage
+	if err := conn.ReadJSON(&m); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return m.Payload
+}
+
+// A subscriber that never reads must not stall delivery to anyone else, and must be closed once
+// its buffer is full.
+func TestBroadcast_SlowConsumerDoesNotBlock(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("slow", WithSubscriberBuffer(4))
+	// Without this the write deadline could close the stalled connection first on a loaded machine.
+	b.writeWait = time.Hour
+	startRun(t, b)
+	wsURL := wsServer(t, b)
+
+	slow := dial(t, wsURL("room")) // never reads
+	fast := dial(t, wsURL("room"))
+	eventually(t, 2*time.Second, "both subscribers registered", func() bool {
+		return b.SubscriberCount("room") == 2
+	})
+
+	got := make(chan struct{}, 4096)
+	go func() {
+		for {
+			if _, _, err := fast.ReadMessage(); err != nil {
+				return
+			}
+			got <- struct{}{}
+		}
+	}()
+
+	payload := strings.Repeat("x", 256*1024) // fills the TCP buffers of the slow one soon
+	closedAt := -1
+	for i := 0; closedAt < 0 || i < closedAt+5; i++ {
+		if i == 600 {
+			t.Fatalf("the slow subscriber is still there after %d messages", i)
+		}
+		if err := b.Pub(context.Background(), "room", payload); err != nil {
+			t.Fatalf("Pub %d: %v", i, err)
+		}
+		select {
+		case <-got:
+		case <-time.After(15 * time.Second):
+			t.Fatalf("the fast subscriber got no message %d", i)
+		}
+		if closedAt < 0 && b.SubscriberCount("room") == 1 {
+			closedAt = i
+		}
+	}
+
+	slow.SetReadDeadline(time.Now().Add(30 * time.Second))
+	for {
+		_, _, err := slow.ReadMessage()
+		if err == nil {
+			continue
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatalf("the slow connection was not closed: %v", err)
+		}
+		break
+	}
+}
+
+// The full buffer closes only its own subscriber, with 1013.
+func TestBroadcast_FullBufferClosesWith1013(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("full", WithSubscriberBuffer(1))
+	b.confirm()
+	codes := make(chan int, 2)
+	hangUp := func(code int, _ string) { codes <- code }
+	slow := b.subscribe("room", hangUp)
+	fast := b.subscribe("room", hangUp)
+
+	b.deliver(&BroadcastMessage{Channel: "room", Payload: 1})
+	<-fast.ch
+	b.deliver(&BroadcastMessage{Channel: "room", Payload: 2})
+
+	select {
+	case <-slow.done:
+	default:
+		t.Fatal("the subscriber with the full buffer is still open")
+	}
+	if code := <-codes; code != websocket.CloseTryAgainLater {
+		t.Errorf("close code = %d, want 1013", code)
+	}
+	if n := b.SubscriberCount("room"); n != 1 || len(fast.ch) != 1 {
+		t.Errorf("SubscriberCount = %d, buffered for the fast one %d; want 1 and 1", n, len(fast.ch))
+	}
+}
+
+func TestBroadcast_NamespaceIsolation(t *testing.T) {
+	useMiniredis(t)
+	a1 := NewBroadcast("svc-a")
+	a2 := NewBroadcast("svc-a") // a second replica
+	other := NewBroadcast("svc-b")
+	conns := map[*Broadcast]*websocket.Conn{}
+	for _, b := range []*Broadcast{a1, a2, other} {
+		startRun(t, b)
+		conns[b] = dial(t, wsServer(t, b)("room"))
+		eventually(t, 2*time.Second, "subscriber registered", func() bool { return b.SubscriberCount("room") == 1 })
+	}
+
+	if err := a1.Pub(context.Background(), "room", "from-a"); err != nil {
+		t.Fatalf("Pub: %v", err)
+	}
+	if err := other.Pub(context.Background(), "room", "from-b"); err != nil {
+		t.Fatalf("Pub: %v", err)
+	}
+	// from-b was published last: whoever is to miss from-a reads from-b first.
+	for b, want := range map[*Broadcast]string{a1: "from-a", a2: "from-a", other: "from-b"} {
+		if got := readPayload(t, conns[b]); got != want {
+			t.Errorf("%s got %v, want %s", b.key, got, want)
+		}
+	}
+	if a1.key != "broadcast:svc-a" {
+		t.Errorf("key = %q: replicas of the last version listen on broadcast:svc-a", a1.key)
+	}
+}
+
+func TestBroadcast_EmptyNamespacePanics(t *testing.T) {
+	useMiniredis(t)
+	defer func() {
+		if recover() == nil {
+			t.Error("NewBroadcast(\"\") did not panic")
+		}
+	}()
+	NewBroadcast("")
+}
+
+func TestBroadcast_SubscriberBuffer(t *testing.T) {
+	useMiniredis(t)
+	for want, b := range map[int]*Broadcast{
+		64: NewBroadcast("o"),
+		3:  NewBroadcast("o", WithSubscriberBuffer(3)),
+	} {
+		b.confirm()
+		if got := cap(b.subscribe("c", nil).ch); got != want {
+			t.Errorf("buffer = %d, want %d", got, want)
+		}
+	}
+}
+
+// Delivery, registration, leaving and losses at the same time: no panic, no data race.
+func TestBroadcast_ConcurrentDeliverAndUnsubscribe(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("race", WithSubscriberBuffer(1))
+	b.confirm()
+
+	deadline := time.Now().Add(300 * time.Millisecond)
+	var wg sync.WaitGroup
+	loop := func(n int, f func(i int)) {
+		for i := range n {
+			wg.Go(func() {
+				for time.Now().Before(deadline) {
+					f(i)
+				}
+			})
+		}
+	}
+	loop(4, func(int) { b.deliver(&BroadcastMessage{Channel: "room", Payload: "x"}) })
+	loop(1, func(int) { b.lose(); b.confirm() })
+	loop(8, func(i int) {
+		sub := b.subscribe("room", func(int, string) {})
+		if sub == nil { // refused
+			return
+		}
+		if i%2 == 0 {
+			select {
+			case <-sub.ch:
+			case <-sub.done:
+			case <-time.After(time.Millisecond):
+			}
+		}
+		b.unsubscribe("room", sub)
+		b.unsubscribe("room", sub) // again: no effect
+	})
+	wg.Wait()
+
+	if n := b.SubscriberCount("room"); n != 0 || len(b.channels) != 0 {
+		t.Errorf("after all left: %d subscribers, %d channels", n, len(b.channels))
+	}
+}
+
+// The frame is in the buffer when the subscriber becomes visible to deliver.
+func TestBroadcast_FrameIsQueuedAtRegistration(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("frame", WithSubscriberBuffer(1), WithSubscribedFrame("subscribed"))
+	b.confirm()
+	sub := b.subscribe("room", func(int, string) {})
+	if len(sub.ch) != 1 {
+		t.Fatalf("%d messages in the buffer after the registration, want the frame", len(sub.ch))
+	}
+	if m := <-sub.ch; m.Channel != "room" || m.Payload != "subscribed" {
+		t.Errorf("first message = %+v, want the frame", m)
+	}
+}
+
+func TestBroadcast_PubReturnsTheEncodingError(t *testing.T) {
+	useMiniredis(t)
+	if err := NewBroadcast("encode").Pub(context.Background(), "room", make(chan int)); err == nil {
+		t.Error("Pub of a payload that JSON cannot hold returned no error")
+	}
+}
+
+func TestBroadcast_BadMessageIsSkipped(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("bad")
+	startRun(t, b)
+	conn := dial(t, wsServer(t, b)("room"))
+	eventually(t, 2*time.Second, "subscriber registered", func() bool { return b.SubscriberCount("room") == 1 })
+
+	for _, bad := range []string{`no json`, `{"channel":"room","timestamp":"x","payload":"bad"}`} {
+		if err := b.rds.Publish(context.Background(), b.key, bad).Err(); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+	}
+	if err := b.Pub(context.Background(), "room", "good"); err != nil {
+		t.Fatalf("Pub: %v", err)
+	}
+	if got := readPayload(t, conn); got != "good" {
+		t.Errorf("got %v, want the message after the bad ones", got)
+	}
+}
+
+func TestBroadcast_SecondRunIsAnError(t *testing.T) {
+	useMiniredis(t)
+	b := NewBroadcast("twice")
+	stop := startRun(t, b)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := b.Run(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("second Run = %v, want an error at once", err)
+	}
+	if !b.isConfirmed() {
+		t.Error("the second Run disturbed the first")
+	}
+	stop()
+	startRun(t, b) // after the first has ended it may run again
 }
