@@ -40,7 +40,7 @@ Keys are `<module>.*`, except:
 | `db`, `growth`'s database | `database.*` |
 | `asynq` | `asynq.*`; the connection from `redis.*` |
 | `riverqueue` | `river.*`; the service passes the pool, usually from `pg` |
-| `slogger` | `slog.*` |
+| `log`, `util` | also the top-level `is_dev` |
 | `auth/oidc` | `auth.oidc.*`; the issuer and the session lifetime from `auth.*` |
 | `exchange` | `exchange_rate.api_key`, nothing else |
 | `openai/filesearch` | `openai.filesearch.*` → `ai.providers.openai.*` |

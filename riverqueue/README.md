@@ -43,7 +43,7 @@ river.AddWorker(workers, &SendEmailWorker{})
 
 client, err := riverqueue.New(pool, &river.Config{
 	Workers: workers,
-	Logger:  slogger.Get(),
+	Logger:  slog.Default(),
 })
 if err != nil {
 	return err

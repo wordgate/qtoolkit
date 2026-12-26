@@ -12,7 +12,7 @@
 //
 //	client, err := riverqueue.New(pool, &river.Config{
 //		Workers: workers,
-//		Logger:  slogger.Get(),
+//		Logger:  slog.Default(),
 //	})
 //	if err != nil { ... }
 //	if err := client.Start(ctx); err != nil { ... }
