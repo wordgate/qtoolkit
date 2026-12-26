@@ -241,12 +241,9 @@ func (c *Client) SendWithRetry(action string, params interface{}, maxRetries int
 
 // retry retries a failed message (internal method)
 func (c *Client) retry(msg Message) error {
-	if msg.RetryCount >= msg.MaxRetries {
-		return fmt.Errorf("message has reached max retries: %d", msg.MaxRetries)
-	}
-
 	msg.RetryCount++
-	delaySeconds := int32(math.Pow(2, float64(msg.RetryCount-1))) * 60
+	// SQS refuses a delay over 900 seconds. Capped before the conversion, which a high count overflows.
+	delaySeconds := int32(min(math.Pow(2, float64(msg.RetryCount-1))*60, 900))
 
 	msgBt, _ := json.Marshal(msg)
 	ctx := context.Background()
@@ -288,16 +285,21 @@ func (c *Client) Consume(handler MessageHandler) {
 		for _, message := range result.Messages {
 			var msg Message
 			if err := json.Unmarshal([]byte(*message.Body), &msg); err != nil {
-				fmt.Printf("unmarshal message error: %v\n", err)
+				// The error of encoding/json quotes the body.
+				fmt.Printf("message %s is not a valid Message\n", awsv2.ToString(message.MessageId))
 				continue
 			}
 
 			// Process message
 			if err := handler(msg); err != nil {
 				// If processing failed, retry
-				retryErr := c.retry(msg)
-				if retryErr != nil {
+				if msg.RetryCount >= msg.MaxRetries {
+					// Given up: deleted below, or SQS would deliver it forever.
+					fmt.Printf("message %s failed after %d retries, deleting it\n", awsv2.ToString(message.MessageId), msg.RetryCount)
+				} else if retryErr := c.retry(msg); retryErr != nil {
+					// Not deleted, so SQS delivers it again instead of losing it.
 					fmt.Printf("retry message failed: %v\n", retryErr)
+					continue
 				}
 			}
 
@@ -369,11 +371,10 @@ func (c *Client) ConsumeQueue(queueUrl string, msgCh chan *Message) {
 		msg := &Message{}
 		msgStr := *msgResult.Messages[0].Body
 
-		fmt.Printf("get queue message:%s", msgStr)
-
 		err = json.Unmarshal([]byte(msgStr), msg)
 		if err != nil {
-			fmt.Printf("error queue message: %v", err)
+			// The error of encoding/json quotes the body.
+			fmt.Printf("message %s is not a valid Message\n", awsv2.ToString(msgResult.Messages[0].MessageId))
 			continue
 		}
 		msgCh <- msg

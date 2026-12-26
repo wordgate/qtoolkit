@@ -114,9 +114,6 @@ Each queue can override global settings by specifying values in its own configur
 ## Error Handling
 
 - Failed messages are automatically retried with exponential backoff
-- Retry delays: 1min, 2min, 4min, etc.
-- After max retries, errors are logged (implement dead-letter queue as needed)
-
-## Examples
-
-See `sqs_test.go` for more examples.
+- Retry delays: 1min, 2min, 4min, 8min, then 15min (the longest delay SQS takes)
+- If a retry cannot be sent, the message is not deleted and SQS delivers it again
+- After the last retry the message is deleted, and a line names its id and the retry count
