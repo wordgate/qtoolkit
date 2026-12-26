@@ -239,3 +239,6 @@ to their column width.
 
 DB tests need a real MySQL: `GROWTH_TEST_DSN='root:pw@tcp(127.0.0.1:3306)/growth?parseTime=true&loc=UTC' go test ./...`.
 Without it they skip locally and fail in CI.
+
+`spec/Forget.tla` describes `Forget` and the writers by hand: change it with the code, then run its
+`.matrix` and `.mutations`.

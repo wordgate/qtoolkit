@@ -119,6 +119,7 @@ platform, meet and nextpay: nothing. k2app:
 - Its signal handler flushes while the server still serves: stop the server first.
 
 Order: batches 2 and 3 are pushed together, because the release workflow builds every module in workspace mode and the
-old `growth` does not compile beside the new `db`. A second push then raises `db` in `growth/go.mod`; until it is out,
-the published `growth` does not build with `GOWORK=off`, and neither does the `go` suite. Left to the builder:
+old `growth` does not compile beside the new `db`. The new `growth` uses only `db.Get`, which the published `db` has
+too, so it also builds with `GOWORK=off` before `db` is raised in `growth/go.mod` (the `go` suite passes). A later push
+raises it. Left to the builder:
 the indexes of `growth_forgotten`, and how `kit-test.sh` gives `growth` its database.

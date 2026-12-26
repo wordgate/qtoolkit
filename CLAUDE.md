@@ -66,5 +66,5 @@ the exception: it points at its siblings with `replace`, so it always builds aga
 ## Design documents
 
 Specs and plans are in `docs/superpowers/{specs,plans}/`. The TLA+ models are in `auth/spec/`,
-`redis/spec/` (the broadcast) and `asynq/spec/` (the cron): change the model with the code it describes. How to run
+`redis/spec/` (the broadcast), `asynq/spec/` (the cron) and `growth/spec/` (Forget): change the model with the code it describes. How to run
 them: `auth/README.md` for the login kit, the `formal-verify` skill with `.matrix` and `.mutations` for the others.
