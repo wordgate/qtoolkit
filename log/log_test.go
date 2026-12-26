@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/viper"
@@ -25,9 +26,10 @@ func TestLine(t *testing.T) {
 	var buf bytes.Buffer
 	SetOutput(&buf)
 	Warnf(context.Background(), "a<b & c")
-	WithFields(ginContext("req-1"), map[string]any{"z": "<&>", "a": 1, "level": "mine", "msg": 2, "time": "now"}).Info("x")
+	WithFields(ginContext("req-1"), map[string]any{"z": "<&>", "a": 1, "level": "mine", "msg": 2, "time": "now",
+		"at": time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)}).Info("x")
 	want := `{"time":"","level":"warning","msg":"a<b & c","reqId":"background"}
-{"time":"","level":"info","msg":"x","reqId":"req-1","a":1,"level":"mine","msg":2,"time":"","z":"<&>"}
+{"time":"","level":"info","msg":"x","reqId":"req-1","a":1,"at":"2026-01-02T03:04:05.000006Z","level":"mine","msg":2,"time":"","z":"<&>"}
 `
 	if got := stamp.ReplaceAllString(buf.String(), `"time":""`); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

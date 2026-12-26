@@ -135,6 +135,7 @@ func TestNesting_TakesNoTime(t *testing.T) {
 		"JSON in strings":       post("/u/7", "application/json", nestJSON(chain(small), 8)),
 		"JSON in a form value":  post("/u/7", formType, "a="+url.QueryEscape(nestJSON(chain(small/3), 8))),
 		"escaped again":         post("/u/7", formType, escaped),
+		"escaped percent":       post("/u/7", "application/json", `{"a":"b=%`+strings.Repeat("25", limit/2-8)+`"}`),
 		"many small parameters": post("/u/7", "application/json", `{"a":"`+strings.Repeat("a=b&", limit/4-2)+`"}`),
 		"deep arrays":           post("/u/7", "application/json", `{"a":`+strings.Repeat("[", 9000)+strings.Repeat("]", 9000)+`}`),
 	} {
@@ -373,7 +374,7 @@ func TestBodyReadError_ReachesHandler(t *testing.T) {
 	cut := errors.New("connection lost")
 	for _, contentType := range []string{formType, "application/json"} {
 		req := post("/u/7", contentType, "")
-		req.Body = io.NopCloser(io.MultiReader(strings.NewReader("a=1&token=S3CR"), errReader{cut}))
+		req.Body = io.NopCloser(io.MultiReader(strings.NewReader("a=1&token=S3CR"), &errReader{cut}))
 		req.ContentLength = 100
 		var parseErr error
 		var received string
@@ -486,9 +487,14 @@ func TestRequestId_DerivedContext(t *testing.T) {
 	}
 }
 
+// errReader reports its error once, then the end: a reader need not repeat an error.
 type errReader struct{ err error }
 
-func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+func (r *errReader) Read([]byte) (int, error) {
+	err := r.err
+	r.err = io.EOF
+	return 0, err
+}
 
 // Decoded, the masked text must be the decoded text with its secrets masked; bytes may change only where a value did.
 func FuzzMaskJSON(f *testing.F) {
