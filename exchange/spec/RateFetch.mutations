@@ -1,0 +1,93 @@
+# Planted bugs for mutate.py: each names the one check that must fail on it.
+
+mutation a second fetch starts beside the running one
+detects OneFetch
+only callers=2 calls=1
+-      ELSE IF running # 0
++      ELSE IF running # 0 /\ FALSE
+
+mutation the end of a fetch leaves it noted as running
+detects OneFetch
+only callers=1 calls=1
+-   /\ running' = 0
++   /\ running' = running
+
+mutation whoever gives up gets ctx.Err() despite cached rates, as before 6680f91
+detects CachedGetsRates
+only callers=1 calls=2
+-   /\ Return(c, Stale(last[c]), "ctx")
++   /\ Return(c, "cause", "ctx")
+
+mutation a failed fetch answers without the cached rates
+detects CachedGetsRates
+only callers=1 calls=2
+-      ELSE Return(c, Stale(last[c]), "failure")
++      ELSE Return(c, "cause", "failure")
+
+mutation the back-off answers without the cached rates
+detects CachedGetsRates
+only callers=1 calls=3
+-      THEN /\ Return(c, Stale(cache # "none"), "backoff")
++      THEN /\ Return(c, "cause", "backoff")
+
+mutation a failed fetch forgets the last good rates
+detects CachedGetsRates
+only callers=1 calls=3
+-   /\ cache' = IF fetch[i] = "good" THEN "fresh" ELSE cache
++   /\ cache' = IF fetch[i] = "good" THEN "fresh" ELSE "none"
+
+mutation the fetch runs on the context of its first caller, as before 6680f91
+detects NotCancelled
+only callers=1 calls=1
+-           /\ ctxOf' = [ctxOf EXCEPT ![NewId] = Own]
++           /\ ctxOf' = [ctxOf EXCEPT ![NewId] = c]
+
+mutation no back-off: a failure is not noted, as before 6680f91
+detects NoFetchInBackOff
+only callers=1 calls=2
+-   /\ backOff' = (fetch[i] = "bad")
++   /\ backOff' = FALSE
+
+mutation the back-off is noted but not looked at
+detects NoFetchInBackOff
+only callers=1 calls=2
+-      ELSE IF backOff
++      ELSE IF backOff /\ FALSE
+
+mutation the caller that starts a fetch has no call to wait for
+detects TypeOK
+only callers=1 calls=1
+-           /\ call' = [call EXCEPT ![c] = NewId]
++           /\ call' = call
+
+mutation a failed or panicking fetch does not wake its waiters
+detects EveryCallerReturns
+only live callers=1 calls=2
+-   /\ done' = [done EXCEPT ![i] = TRUE]
++   /\ done' = [done EXCEPT ![i] = (fetch[i] = "good")]
+
+mutation a waiter does not look at the end of the fetch, only at its ctx
+detects EveryCallerReturns
+only live callers=1 calls=2
+-   /\ done[call[c]]
++   /\ done[call[c]] /\ ctxOver[c]
+
+mutation the fetch has no limit of its own
+detects FetchEnds
+only live callers=1 calls=2
+-         /\ \A i \in Ids : WF_vars(FetchCtxEnds(i))
++         /\ TRUE
+
+mutation a new caller does not join the running fetch
+detects reach:SharedFetch
+only callers=2 calls=1
+-           /\ pc' = [pc EXCEPT ![c] = "wait"]
+-           /\ UNCHANGED <<got, why, entry, fetches>>
++           /\ Return(c, Stale(cache # "none"), "backoff")
++           /\ UNCHANGED <<entry, fetches>>
+
+mutation the back-off never ends
+detects reach:FetchAfterBackOff
+only callers=1 calls=2
+-   /\ backOff' = FALSE
++   /\ backOff' = backOff

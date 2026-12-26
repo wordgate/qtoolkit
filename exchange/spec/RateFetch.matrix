@@ -1,0 +1,27 @@
+# The formal-verify skill's tlc-matrix.sh runs this file. How to run it: CLAUDE.md, "Design documents".
+
+# Safety, with every state the properties depend on shown to be reached.
+spec RateFetch.tla
+check INVARIANTS TypeOK OneFetch NoFetchInBackOff CachedGetsRates NotCancelled
+reach SharedFetch | callers=2 calls=1
+reach OutlivesCaller | callers=2 calls=1
+reach GaveUpWithout | callers=1 calls=1
+reach EndedByLimit | callers=1 calls=1
+reach GaveUpWithRates | callers=1 calls=2
+reach FailureWithRates | callers=1 calls=2
+reach BackOffWithout | callers=1 calls=2
+reach FetchAfterBackOff | callers=1 calls=2
+reach BackOffWithRates | callers=1 calls=3
+run callers=1 calls=1 | Callers={c1} Calls=1
+run callers=1 calls=2 | Callers={c1} Calls=2
+run callers=1 calls=3 | Callers={c1} Calls=3
+run callers=2 calls=1 | Callers={c1,c2} Calls=1
+run callers=2 calls=2 | Callers={c1,c2} Calls=2
+run callers=3 calls=1 | Callers={c1,c2,c3} Calls=1
+
+# Every call returns and every fetch ends, though the service may stay silent for ever.
+spec RateFetch.tla
+check PROPERTIES EveryCallerReturns FetchEnds
+run live callers=1 calls=2 | Callers={c1} Calls=2
+run live callers=2 calls=1 | Callers={c1,c2} Calls=1
+run live callers=2 calls=2 | Callers={c1,c2} Calls=2
