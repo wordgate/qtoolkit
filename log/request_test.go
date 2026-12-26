@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"runtime"
 	"strings"
@@ -65,17 +67,21 @@ func TestRequestBody_Masked(t *testing.T) {
 		"text in a string": {"/u/7", "application/json", `{"data":"[urgent] {help}"}`, map[string]any{"data": "[urgent] {help}"}},
 		"cut JSON in a string": {"/u/7", "application/json", `{"data":"{\"token\":\"S3CR3T"}`,
 			map[string]any{"data": "<16 bytes omitted>"}},
+		"cut JSON, escaped key": {"/u/7", "application/json", `{"data":"{\"\\u0074oken\":\"S3CR3T"}`,
+			map[string]any{"data": "<21 bytes omitted>"}},
 		"URL in a string": {"/u/7", "application/json", `{"url":"https://x.com/a?n=1&access_token=S3CR3T#id_token=S3CR3T"}`,
-			map[string]any{"url": "https://x.com/a?n=1&access_token=***#id_token=***"}},
+			map[string]any{"url": "https://x.com/a?n=1&access_token=***"}},
 		"broken JSON":         {"/u/7", "application/json", `{"token":"S3CR3T",`, "<18 bytes omitted>"},
 		"two JSON values":     {"/u/7", "application/json", `{"a":1}{"token":"S3CR3T"}`, "<25 bytes omitted>"},
 		"JSON, not an object": {"/u/7", "application/json", `[{"token":"S3CR3T"}]`, "<20 bytes omitted>"},
 		"form and query": {"/u/7?api_key=S3CR3T&q=1", formType, `user[password]=S3CR3T&password=S3CR3T&a=1`,
 			map[string]any{"api_key": "***", "q": []any{"1"}, "user[password]": "***", "password": "***", "a": []any{"1"}}},
-		"JSON in a form value":   {"/u/7", formType, `data=%7B%22token%22%3A%22S3CR3T%22%7D`, map[string]any{"data": []any{`{"token":"***"}`}}},
-		"JSON sent as a form":    {"/u/7", formType, `{"access_key":"a&b=S3CR3T"}`, "<27 bytes omitted>"},
-		"XML sent as a form":     {"/u/7", formType, `<token>S3CR3T</token>`, "<21 bytes omitted>"},
-		"form that is not valid": {"/u/7", formType, `a=%zz&token=S3CR3T`, "<18 bytes omitted>"},
+		"JSON in a form value":    {"/u/7", formType, `data=%7B%22token%22%3A%22S3CR3T%22%7D`, map[string]any{"data": []any{`{"token":"***"}`}}},
+		"JSON sent as a form":     {"/u/7", formType, `{"access_key":"a&b=S3CR3T"}`, "<27 bytes omitted>"},
+		"URL sent as a form":      {"/u/7", formType, `https%3A%2F%2Fx.com%2F%3Ftoken%3DS3CR3T`, "<39 bytes omitted>"},
+		"query that is not valid": {"/u/7?a=%zz", formType, `b=1`, "<5 bytes omitted>"},
+		"XML sent as a form":      {"/u/7", formType, `<token>S3CR3T</token>`, "<21 bytes omitted>"},
+		"form that is not valid":  {"/u/7", formType, `a=%zz&token=S3CR3T`, "<18 bytes omitted>"},
 		"JSON in multipart": {"/u/7?token=S3CR3T", multipart,
 			"--B\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\n\r\n{\"token\":\"S3CR3T\"}\r\n--B--\r\n",
 			map[string]any{"token": "***"}},
@@ -93,6 +99,138 @@ func TestRequestBody_Masked(t *testing.T) {
 				t.Errorf("the handler got %q", received)
 			}
 		})
+	}
+}
+
+// nestJSON puts s into JSON in a string in JSON, n times.
+func nestJSON(s string, n int) string {
+	for range n {
+		quoted, _ := json.Marshal(s)
+		s = `{"a":` + string(quoted) + `}`
+	}
+	return s
+}
+
+// Any client can send text that nests as deep as 64 KB allow. Each level read again cost seconds, and a stack frame.
+func TestNesting_TakesNoTime(t *testing.T) {
+	const limit = 64 << 10
+	chain := func(n int) string { return strings.Repeat("a=", (n-len("token=S3CR3T"))/2) + "token=S3CR3T" }
+	small, big := 0, limit
+	for big-small > 1 {
+		if n := (small + big) / 2; len(nestJSON(chain(n), 8)) <= limit {
+			small = n
+		} else {
+			big = n
+		}
+	}
+	escaped := "token=S3CR3T"
+	for len(escaped) < limit-1000 {
+		escaped = "a=" + url.QueryEscape(escaped)
+	}
+	for name, req := range map[string]*http.Request{
+		"JSON value":            post("/u/7", "application/json", `{"a":"`+chain(limit-8)+`"}`),
+		"form value":            post("/u/7", formType, chain(limit)),
+		"query":                 post("/u/7?"+chain(limit), formType, ""),
+		"path parameter":        httptest.NewRequest(http.MethodGet, "/u/"+chain(limit), nil),
+		"JSON in strings":       post("/u/7", "application/json", nestJSON(chain(small), 8)),
+		"JSON in a form value":  post("/u/7", formType, "a="+url.QueryEscape(nestJSON(chain(small/3), 8))),
+		"escaped again":         post("/u/7", formType, escaped),
+		"many small parameters": post("/u/7", "application/json", `{"a":"`+strings.Repeat("a=b&", limit/4-2)+`"}`),
+		"deep arrays":           post("/u/7", "application/json", `{"a":`+strings.Repeat("[", 9000)+strings.Repeat("]", 9000)+`}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			exchange(t, req, func(c *gin.Context) {})
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("took %v", took)
+			}
+		})
+	}
+}
+
+// However deep a secret is, and however its key is escaped, it is masked or the text around it is omitted.
+func TestNesting_HidesSecrets(t *testing.T) {
+	for n := range 10 {
+		escaped, mixed := "%74oken=S3CR3T", `{"\u0074oken":"S3CR3T"}`
+		for range n {
+			escaped = "a=" + url.QueryEscape(escaped)
+			mixed = nestJSON("a="+url.QueryEscape(mixed), 1)
+		}
+		for name, text := range map[string]string{
+			"chain":           strings.Repeat("a=", n) + "%74oken=S3CR3T",
+			"escaped":         escaped,
+			"JSON":            nestJSON(`{"\u0074oken":"S3CR3T"}`, n),
+			"JSON and escape": mixed,
+		} {
+			t.Run(fmt.Sprintf("%s %d", name, n), func(t *testing.T) {
+				body, _ := json.Marshal(map[string]string{"text": text})
+				exchange(t, post("/u/7", "application/json", string(body)), func(c *gin.Context) {
+					c.Data(200, "application/json", body)
+				})
+			})
+		}
+	}
+}
+
+// A value may be unescaped more than once: what was %20, %26 or %23 in it does not end the secret.
+func TestSecretWithSeparators_Hidden(t *testing.T) {
+	for _, text := range []string{
+		"a=token%3Dabc%20S3CR3T", "a=token%3Dabc%26S3CR3T", "a=token%3Dabc%23S3CR3T", "token%3Dabc%20S3CR3T",
+		"/l?next=%2Fx%3Ftoken%3Dabc%2520S3CR3T%2526S3CR3T%2523S3CR3T&b=1", "/l?next=/x?token=abc%20S3CR3T%26S3CR3T",
+		"password=two S3CR3T", "password = S3CR3T", "a=1&password=x&S3CR3T#S3CR3T", "x%3Ftoken%3DS3CR3T=1",
+		`a={"b":"c&d", "token":"S3CR3T"}`, `a={"token": "x S3CR3T"}`, "a=100%&%74oken=S3CR3T", "a=100%25%26%2574oken%3DS3CR3T",
+	} {
+		body, _ := json.Marshal(map[string]string{"text": text})
+		escaped := url.QueryEscape(text)
+		for name, req := range map[string]*http.Request{
+			"JSON value":     post("/u/7", "application/json", string(body)),
+			"form value":     post("/u/7", formType, "text="+escaped),
+			"form":           post("/u/7", formType, text),
+			"query":          post("/u/7?text="+escaped, formType, ""),
+			"path parameter": httptest.NewRequest(http.MethodGet, "/u/"+url.PathEscape(strings.ReplaceAll(text, "/", ".")), nil),
+			"location":       httptest.NewRequest(http.MethodGet, "/u/7", nil),
+		} {
+			if name == "form" && !strings.HasPrefix(text, "a=token") {
+				continue // S3CR3T is a field of its own there
+			}
+			t.Run(name+" "+text, func(t *testing.T) {
+				exchange(t, req, func(c *gin.Context) {
+					if name == "location" {
+						c.Header("Location", text)
+						c.Status(http.StatusFound)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Words that only look like a secret's name stay readable.
+func TestHarmlessText_Logged(t *testing.T) {
+	for _, text := range []string{"reset your password", "/reset-password?lang=de&n=1#top", "50% off: a=b", "a b&c=d%20e", "x==", "[50%] {a=b}"} {
+		body, _ := json.Marshal(map[string]string{"text": text})
+		request, _ := exchange(t, post("/u/7", "application/json", string(body)), func(c *gin.Context) {})
+		if got := request["body"].(map[string]any)["text"]; got != text {
+			t.Errorf("%q is logged as %q", text, got)
+		}
+	}
+}
+
+func TestLongParameters_Omitted(t *testing.T) {
+	const size = 64<<10 + 1
+	long := strings.Repeat("x", size)
+	request, response := exchange(t, post("/u/"+long+"?"+long, formType, "a=1"), func(c *gin.Context) {
+		c.Redirect(http.StatusFound, "/"+long[1:])
+	})
+	want := "<65537 bytes omitted>"
+	if got := request["params"].(map[string]any)["id"]; got != want {
+		t.Errorf("path parameter: %.99v", got)
+	}
+	if got := request["body"]; got != want {
+		t.Errorf("query: %.99v", got)
+	}
+	if got := response["location"]; got != want {
+		t.Errorf("location: %.99v", got)
 	}
 }
 
@@ -129,9 +267,9 @@ func TestResponse_Masked(t *testing.T) {
 func TestLocation_Masked(t *testing.T) {
 	for location, want := range map[string]string{
 		"https://x.com/cb?state=1&access_token=S3CR3T": "https://x.com/cb?state=1&access_token=***",
-		"/cb#id%5Ftoken=S3CR3T":                        "/cb#id%5Ftoken=***",
+		"/cb#id%5Ftoken=S3CR3T":                        "/cb#***",
 		"/login?next=https://x.com/a?token=S3CR3T":     "/login?next=https://x.com/a?token=***",
-		"/login?next=%2Fa%3Ftoken%3DS3CR3T%26b%3D1":    "/login?next=%2Fa%3Ftoken%3D%2A%2A%2A%26b%3D1",
+		"/login?next=%2Fa%3Ftoken%3DS3CR3T%26b%3D1":    "/login?next=***",
 	} {
 		_, response := exchange(t, httptest.NewRequest(http.MethodGet, "/u/7", nil), func(c *gin.Context) {
 			c.Redirect(http.StatusFound, location)
@@ -363,7 +501,7 @@ func FuzzMaskJSON(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var v any
 		valid := json.Unmarshal(data, &v) == nil
-		masked, ok := maskJSON(data)
+		masked, ok := maskJSON(data, 0)
 		if !json.Valid(data) {
 			if ok {
 				t.Fatalf("%q is not JSON", data)
@@ -389,7 +527,7 @@ func FuzzMaskJSON(f *testing.F) {
 func maskDecoded(v any) any {
 	switch v := v.(type) {
 	case string:
-		return maskText(v)
+		return maskText(v, 1)
 	case []any:
 		for i := range v {
 			v[i] = maskDecoded(v[i])

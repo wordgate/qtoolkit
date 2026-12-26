@@ -18,8 +18,8 @@ const maxBody = 64 << 10
 // MiddlewareRequestLog logs a line for each request when it is answered: at error level for a status from 500, at
 // warning from 400, else at info. logResponseContent adds the body of a JSON answer.
 //
-// The value of a key that names a secret (see secretKeys) is logged as ***. A body over 64 KB, or one that is not what
-// its content type says, is replaced by its size.
+// The value of a key that names a secret (see secretKeys) is logged as ***. Over 64 KB, a body, the query, a path
+// parameter or the location is replaced by its size, and so is a body that is not what its content type says.
 func MiddlewareRequestLog(logResponseContent bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		RequestId(c)
@@ -57,7 +57,7 @@ func MiddlewareRequestLog(logResponseContent bool) gin.HandlerFunc {
 			response["body"] = w.text()
 		}
 		if status >= 300 && status < 400 {
-			response["location"] = maskText(c.Writer.Header().Get("Location"))
+			response["location"] = maskText(c.Writer.Header().Get("Location"), 0)
 		}
 
 		entry := WithFields(c, map[string]any{"request": request, "response": response})
@@ -112,7 +112,7 @@ func requestBody(c *gin.Context) any {
 	if len(body) == 0 {
 		return fields
 	}
-	masked, ok := maskJSON(body)
+	masked, ok := maskJSON(body, 0)
 	if !ok || json.Unmarshal(masked, &fields) != nil {
 		return omitted(len(body))
 	}
@@ -124,14 +124,17 @@ func requestBody(c *gin.Context) any {
 func formFields(body, query string) any {
 	fields := map[string]any{}
 	for _, encoded := range []string{body, query} {
+		if len(encoded) > maxBody {
+			return omitted(len(encoded))
+		}
 		values, err := url.ParseQuery(encoded)
 		if err != nil {
-			return omitted(len(body))
+			return omitted(len(encoded))
 		}
 		for key, vs := range values {
-			// JSON or XML sent as a form: its text, with the secrets, has become a key.
-			if strings.ContainsAny(key, "{}<>\"\n") {
-				return omitted(len(body))
+			// JSON, XML or a URL sent as a form: its text, with the secrets, has become a key.
+			if strings.ContainsAny(key, "{}<>=%\"\n") {
+				return omitted(len(encoded))
 			}
 			if isSecret(key) {
 				fields[key] = "***"
@@ -139,7 +142,7 @@ func formFields(body, query string) any {
 			}
 			list, _ := fields[key].([]string)
 			for _, v := range vs {
-				list = append(list, maskText(v))
+				list = append(list, maskText(v, 0))
 			}
 			fields[key] = list
 		}
@@ -190,7 +193,7 @@ func (w *responseLog) text() string {
 	if w.size == 0 {
 		return ""
 	}
-	masked, ok := maskJSON(w.body)
+	masked, ok := maskJSON(w.body, 0)
 	if !ok {
 		return omitted(w.size)
 	}
