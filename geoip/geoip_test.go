@@ -322,14 +322,16 @@ func TestCountry_OldFileAnswersWhileRefreshed(t *testing.T) {
 // A process that runs for weeks must refresh too, not only one that restarts.
 func TestCountry_FileThatAgesWhileRunningIsRefreshed(t *testing.T) {
 	url, hits := mirror(t, serve("AU"))
-	use(t, url, cached(t, mmdb("US"), 24*time.Hour-500*time.Millisecond))
+	use(t, url, cached(t, mmdb("US"), 0))
 
 	want(t, "US")
 	wait()
 	if hits.Load() != 0 {
 		t.Fatalf("%d downloads before the file is a day old", hits.Load())
 	}
-	time.Sleep(700 * time.Millisecond)
+	current.mu.Lock()
+	current.saved = time.Now().Add(-25 * time.Hour) // as if a day had passed
+	current.mu.Unlock()
 	country(t, "8.8.8.8")
 	wait()
 	want(t, "AU")
