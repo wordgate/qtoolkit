@@ -74,23 +74,27 @@ one TypeScript file: the types, and `server`, one call per route named after its
 file; the front end's check runs the command again and fails on a difference
 (`git diff --exit-code`).
 
-- A route is `GET POST PUT PATCH DELETE` on a gin router, with the group prefixes, whose handler is a
-  function of the loaded packages. A handler made by a call (a kit's, such as the login) is left out:
-  write that call by hand.
+- A route is `GET POST PUT PATCH DELETE` on a gin router, with the group prefixes joined as gin joins
+  them (`Group("v1")` is `/v1`), whose handler is a function of the loaded packages. A handler made by a
+  call (a kit's, such as the login) is left out: write that call by hand.
 - In the handler and the functions it hands its `*gin.Context` to: `api.Bind` is the body, `api.OK`,
   `api.Answer` and `api.List` the answer, `api.PageFrom` a `PageQuery` argument.
-- Types follow `encoding/json`. A body field is optional unless `binding:"required"`; an answer field
-  is optional with `omitempty`, `| null` as a pointer. Package-level structs and string types are
-  declared under their Go name (a string type with constants is their union); local structs are
-  inline, so give a name to what a page names. Interfaces and types with their own `MarshalJSON` are
-  `unknown`. A nil slice is sent as `null` but typed as an array: answer with an empty one.
+- Types follow `encoding/json`: of several embedded fields with one name the outer one counts, a number
+  with the option `string` is a `string`, `[4]byte` is `number[]` and `[]byte` a `string`. A name that is
+  no identifier is quoted (`'user-id'`). A body field is optional unless `binding:"required"`; an
+  answer field is optional with `omitempty`, `| null` as a pointer. Package-level structs and string
+  types are declared under their Go name (a string type with constants is their union); local structs
+  are inline, so give a name to what a page names. Interfaces and types with their own `MarshalJSON`
+  are `unknown`. A nil slice is sent as `null` but typed as an array: answer with an empty one.
 - The file imports `request<T>(method, path, body?)` from `./client`, which sends the JSON and returns
   the `data` of the answer.
 
 It writes nothing, and names the place, when a route cannot be read: a handler that answers with none
 of `api.OK`, `api.Answer`, `api.List` or with two types, a GET that binds a body, a function literal as
-handler, a path that is not a constant, two routes with one handler, two Go types with one name, a body
-or local type that holds itself, or a `crud` resource (not supported yet).
+handler, a path or a `gin.H` key that is not a constant, a router variable, parameter or field that
+gets a second router (assigned twice, or a mount function called with two groups), two routes with one
+handler, two Go types with one name, a Go type `Page` or `PageQuery` (the file declares its own), a
+body or local type that holds itself, or a `crud` resource (not supported yet).
 
 ## MCP
 
